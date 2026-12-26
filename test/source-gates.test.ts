@@ -113,12 +113,12 @@ test('одно логическое имя в двух расширениях �
 
 test('слой операций: модуль `.ts` импортирует только ./declare (в любом расширении); реестр, ядро, встроенные модули, лишний или второй импорт и имя не по SDK — отказ', () => {
   const cases: Record<string, [string, RegExp]> = {
-    registry: ["import { REGISTRY } from '../registry.ts';\nimport { declare } from './declare.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/registry",".\/declare"\]/],
-    kernel: ["import { run } from '../kernel/session.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/kernel\/session"\]/],
-    builtin: ["import { readFileSync } from 'node:fs';\nimport { declare } from './declare.ts';\n", /imports \["node:fs",".\/declare"\]/],
-    'type import of another module': ["import type { X } from './Alpha.ts';\nimport { declare } from './declare.ts';\n", /imports \["\.\/Alpha",".\/declare"\]/],
+    registry: ["import { REGISTRY } from '../registry.ts';\nimport { declare } from './declare.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/registry\.ts","\.\/declare\.ts"\]/],
+    kernel: ["import { run } from '../kernel/session.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/kernel\/session\.ts"\]/],
+    builtin: ["import { readFileSync } from 'node:fs';\nimport { declare } from './declare.ts';\n", /imports \["node:fs","\.\/declare\.ts"\]/],
+    'type import of another module': ["import type { X } from './Alpha.ts';\nimport { declare } from './declare.ts';\n", /imports \["\.\/Alpha\.ts","\.\/declare\.ts"\]/],
     none: ['export const declaration = 1;\n', /imports \[\]/],
-    twice: ["import { declare } from './declare.ts';\nexport { declare } from './declare.ts';\n", /imports \["\.\/declare","\.\/declare"\]/],
+    twice: ["import { declare } from './declare.ts';\nexport { declare } from './declare.ts';\n", /imports \["\.\/declare\.ts","\.\/declare\.ts"\]/],
   };
   for (const [name, [text, expected]] of Object.entries(cases)) {
     withTree(tree({ 'operations/Beta.ts': text }), (root) => {
@@ -127,8 +127,40 @@ test('слой операций: модуль `.ts` импортирует то�
     });
   }
   withTree(tree({ 'operations/lowercase.ts': "import { declare } from './declare.ts';\n" }), (root) => assert.ok(operationModuleProblems(loadSourceTree(root)).some((line) => line.includes('operations/lowercase.ts: not an <SdkName> module'))));
-  // Тот же модуль в старом расширении импортирует ./declare.mjs: логически это то же самое.
-  withTree(tree({ 'operations/Alpha.ts': "import { declare } from './declare.mjs';\nexport const declaration = declare();\n" }), (root) => assert.deepEqual(operationModuleProblems(loadSourceTree(root)), []));
+  // Путь к служебному модулю — точный: с расширением найденного файла. Без расширения, с чужим расширением, каталог и другой регистр — отказ.
+  for (const [name, spec] of [['без расширения', './declare'], ['расширение другого вида', './declare.mjs'], ['каталог вместо файла', './declare/'], ['другой регистр', './Declare.ts']] as const) {
+    withTree(tree({ 'operations/Alpha.ts': `import { declare } from '${spec}';\nexport const declaration = declare();\n` }), (root) => {
+      const problems = operationModuleProblems(loadSourceTree(root));
+      assert.ok(problems.some((line) => line.includes(`operations/Alpha.ts: imports ["${spec}"] instead of only ./declare.ts`)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Служебный модуль только в старом расширении: `.ts`-путь к нему — отказ, а точный `.mjs`-путь проходит.
+  const { 'operations/declare.ts': _declare, ...withoutDeclare } = CLEAN;
+  const declareMjs = 'export const declare = (): number => 1;\n';
+  withTree({ ...withoutDeclare, 'operations/declare.mjs': declareMjs }, (root) => {
+    assert.ok(operationModuleProblems(loadSourceTree(root)).some((line) => line.includes('operations/Alpha.ts: imports ["./declare.ts"] instead of only ./declare.mjs')));
+  });
+  withTree({ ...withoutDeclare, 'operations/declare.mjs': declareMjs, 'operations/Alpha.ts': "import { declare } from './declare.mjs';\nexport const declaration = declare();\n" }, (root) => assert.deepEqual(operationModuleProblems(loadSourceTree(root)), []));
+  // Служебного модуля нет совсем: правило сообщает об этом, а не принимает любой путь.
+  withTree(withoutDeclare, (root) => assert.ok(operationModuleProblems(loadSourceTree(root)).includes('operations/declare: the module is missing')));
+});
+
+test('извлечение импортов не зависит от алфавита имён: привязка в Unicode, строковое имя, несколько строк и комментарии между словами', () => {
+  const dangerous = 'node:child_process';
+  for (const text of [
+    `import процесс from '${dangerous}';`, `import { процесс as запуск } from '${dangerous}';`, `import * as 进程 from '${dangerous}';`, `import ñandú, { ü } from "${dangerous}";`,
+    `import {\n  a,\n  b as c,\n} from\n  '${dangerous}';`, `import { 'string name' as x } from '${dangerous}';`, `import /* c */ x from '${dangerous}';`, `import x // c\n  from '${dangerous}';`,
+    `export { процесс } from '${dangerous}';`, `export * as 进程 from '${dangerous}';`, `import x from '${dangerous}' with { type: 'json' };`, `import '${dangerous}';`,
+  ]) assert.deepEqual(specifiers(text), [dangerous], text);
+  // Не является спецификатором: строки в теле, `import.meta`, динамический импорт, объявления `export`.
+  for (const text of ["const a = 'from';\nconst b = 'node:fs';", 'export const a = 1;', 'export function f(): string { return "x from y"; }', 'const u = import.meta.url;', "const m = import('node:fs');", "export default 'node:fs';"]) assert.deepEqual(specifiers(text), [], text);
+  assert.deepEqual(specifiers("import a from './a.ts';\nexport { a };\nimport b from './b.ts';\nexport * from './c.ts';"), ['./a.ts', './b.ts', './c.ts']);
+  // Запрещённый модуль в такой записи ловится обоими правилами дерева.
+  withTree(tree({ 'kernel/session.ts': `import процесс from '${dangerous}';\nexport const run = (): unknown => процесс;\n` }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.ok(forbiddenCodeProblems(loaded).includes(`kernel/session.ts: forbidden module ${dangerous}`));
+    assert.ok(builtinImportProblems(loaded).some((line) => line.startsWith('kernel/session.ts: forbidden module')));
+  });
 });
 
 test('извлечение импортов и логические имена: расширения не различаются, типовые формы читаются', () => {

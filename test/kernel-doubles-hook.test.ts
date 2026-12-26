@@ -73,3 +73,47 @@ test('контроль режимов на настоящей загрузке: 
     Reflect.deleteProperty(globalThis, MARK);
   });
 });
+
+test('хук подмены: `?запрос`, `#фрагмент` и процентная запись имени не уводят подменяемый модуль от двойника (расширения `.mjs` и `.ts`); соседние имена с теми же суффиксами не подменяются', () => {
+  return withTree({ 'shims/xml.ts': '', 'shims/types.mjs': '' }, (root) => {
+    const resolve = hookFor(root);
+    const urlOf = (...parts: string[]): string => pathToFileURL(join(root, ...parts)).href;
+    const next = (specifier: string): { url: string; format: string } => asResolved(specifier);
+    for (const suffix of ['?sample', '#sample', '?a=1&b=2#c', '?']) {
+      assert.equal(resolve(`${urlOf('kernel', 'xml.ts')}${suffix}`, {}, next).url, urlOf('shims', 'xml.ts'), `xml.ts${suffix}`);
+      assert.equal(resolve(`${urlOf('kernel', 'xml.mjs')}${suffix}`, {}, next).url, urlOf('shims', 'xml.ts'), `xml.mjs${suffix}`);
+      assert.equal(resolve(`${urlOf('kernel', 'types.mjs')}${suffix}`, {}, next).url, urlOf('shims', 'types.mjs'), `types.mjs${suffix}`);
+      assert.equal(resolve(`${urlOf('kernel', 'types.ts')}${suffix}`, {}, next).url, urlOf('shims', 'types.mjs'), `types.ts${suffix}`);
+    }
+    assert.equal(resolve(`${urlOf('kernel')}/x%6Dl.ts`, {}, next).url, urlOf('shims', 'xml.ts'), 'процентная запись буквы имени');
+    for (const untouched of [`${urlOf('kernel', 'xml-helpers.ts')}?sample`, `${urlOf('kernel', 'sub', 'xml.ts')}#sample`, `${urlOf('other', 'xml.ts')}?sample`, `${urlOf('kernel', 'xml.json')}?sample`]) {
+      assert.equal(resolve(untouched, {}, next).url, untouched, untouched);
+    }
+  });
+});
+
+for (const extension of ['mjs', 'ts'] as const) {
+  for (const suffix of ['?sample', '#sample']) {
+    test(`контроль на настоящей загрузке: реальный \`kernel/xml.${extension}${suffix}\` не выполняется при двойнике и выполняется без хука`, async () => {
+      const files = {
+        [`kernel/xml.${extension}`]: `Reflect.set(globalThis, '${MARK}', true);\nexport const kind = 'real';\n`,
+        'shims/xml.ts': "export const kind: string = 'double';\n",
+        [`consumer-${extension}.ts`]: `import { kind } from './kernel/xml.${extension}${suffix}';\nexport { kind };\n`,
+        [`plain-${extension}.ts`]: `import { kind } from './kernel/xml.${extension}${suffix}';\nexport { kind };\n`,
+      };
+      await withTree(files, async (root) => {
+        Reflect.deleteProperty(globalThis, MARK);
+        const handle = registerHooks({ resolve: hookFor(root) });
+        try {
+          const doubled: { kind: string } = await import(pathToFileURL(join(root, `consumer-${extension}.ts`)).href);
+          assert.equal(doubled.kind, 'double', 'потребитель получил двойник');
+          assert.equal(Reflect.get(globalThis, MARK), undefined, 'реальный модуль не выполнялся');
+        } finally { handle.deregister(); }
+        const real: { kind: string } = await import(pathToFileURL(join(root, `plain-${extension}.ts`)).href);
+        assert.equal(real.kind, 'real');
+        assert.equal(Reflect.get(globalThis, MARK), true, 'без хука реальный модуль выполнился');
+        Reflect.deleteProperty(globalThis, MARK);
+      });
+    });
+  }
+}

@@ -1,7 +1,7 @@
 // Discovery of the project's own source files while the code moves from `.mjs` to `.ts`. Exactly two extensions are source: `.mjs` and `.ts` (declaration files `.d.ts`
 // and `.d.mts` are not modules and are never listed). A module may exist in one extension only: two files with the same logical name in one directory are an error, never a choice.
 // Every gate that enumerates sources (the hygiene tests, the contours of the release check, the generators) uses this module, so that a rename cannot make a gate see nothing.
-import { existsSync, readdirSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +12,10 @@ export const CONTOUR_MASK = /^([A-Za-z0-9_][A-Za-z0-9_./-]*)\/\*\.test\.\{mjs,ts
 /** The one mask each contour script of `package.json` must use: both source extensions in one mask, so that a renamed test file stays in its contour. */
 export const CONTOUR_MASKS: Readonly<Record<string, string>> = Object.freeze({ test: 'test/*.test.{mjs,ts}', 'test:acceptance': 'acceptance/*.test.{mjs,ts}', 'test:docs': 'test/docs/*.test.{mjs,ts}' });
 const TEST_FILE = /\.test\.(?:mjs|ts)$/;
+/** The one accepted shape of a test file name, written so that the runner's glob (case and leading dot rules differ by platform) and the release check cannot disagree on it. */
+export const STRICT_TEST_FILE = /^[a-z0-9][a-z0-9.-]*\.test\.(?:mjs|ts)$/;
+/** Anything that a glob or a human could take for a test file, in any case. */
+const TEST_LIKE = /\.test\.(?:mjs|ts)$/i;
 
 /** `.mjs` or `.ts` for a source path, otherwise null (`.d.ts`, `.mts`, `.js`, `.json`, ... are not sources here). */
 export function sourceExtension(path: string): SourceExtension | null {
@@ -31,7 +35,8 @@ export function collisions(paths: readonly string[]): string[][] {
   const groups = new Map<string, string[]>();
   for (const path of paths) {
     if (sourceExtension(path) === null) continue;
-    const key = logicalName(path);
+    // The key ignores case: `a.mjs` and `A.ts` are one name on a case-insensitive file system and a trap on every other.
+    const key = logicalName(path).toLowerCase();
     groups.set(key, [...(groups.get(key) ?? []), path]);
   }
   return [...groups.values()].filter((group) => group.length > 1).map((group) => group.toSorted());
@@ -50,9 +55,11 @@ export function listSourceFiles(root: string | URL, { recursive = true }: { recu
   const base = asPath(root);
   const found: string[] = [];
   for (const entry of readdirSync(base, { withFileTypes: true, recursive })) {
-    if (!entry.isFile()) continue;
     const path = relative(base, join(entry.parentPath, entry.name)).split(sep).join('/');
-    if (sourceExtension(path) !== null) found.push(path);
+    if (sourceExtension(path) === null) continue;
+    // A link with a source name is never followed and never quietly skipped: the module it names would be loaded by the runtime but not seen by the gates.
+    if (entry.isSymbolicLink()) throw new Error(`${path}: a link with a source extension is not allowed`);
+    if (entry.isFile()) found.push(path);
   }
   found.sort();
   assertNoCollisions(found, `${base.split(sep).filter((part) => part !== '').at(-1) ?? base}/`);
@@ -60,19 +67,32 @@ export function listSourceFiles(root: string | URL, { recursive = true }: { recu
 }
 
 /**
- * The module `<base>.mjs` or `<base>.ts` under `root` (`base` is a `/`-separated path without extension). Exactly one of them must exist: none or both is an error,
- * so a path printed for the module always names a file that exists.
+ * The module `<base>.mjs` or `<base>.ts` under `root` (`base` is a `/`-separated path without extension). It is chosen among the regular files that the directory listing
+ * reports, by their exact names (the listing is not followed through links, and the case is the case of the real name, never the case that was asked for): exactly one must
+ * exist. None, two extensions, a link or a folder with the name, or a file whose name differs only in case (`a.mjs` and `A.ts` — a collision on any file system) is an error,
+ * so a path printed for the module always names a file that exists under that very name, and the enumerator and the resolver agree on what a module is.
  */
-export function resolveSourceModule(root: string | URL, base: string, exists: (path: string) => boolean = existsSync): string {
-  const present = SOURCE_EXTENSIONS.map((extension) => `${base}${extension}`).filter((path) => exists(join(asPath(root), ...path.split('/'))));
-  if (present.length === 0) throw new Error(`No module ${base}.(${SOURCE_EXTENSIONS.map((extension) => extension.slice(1)).join('|')}).`);
-  if (present.length > 1) throw new Error(`The module ${base} exists in two extensions: ${present.join(' + ')}.`);
-  return present[0] as string;
+export function resolveSourceModule(root: string | URL, base: string): string {
+  const parts = base.split('/');
+  const name = parts.at(-1) ?? '';
+  const directory = join(asPath(root), ...parts.slice(0, -1));
+  let entries: Dirent[] = [];
+  try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error; }
+  const related = entries.filter((entry) => sourceExtension(entry.name) !== null && logicalName(entry.name).toLowerCase() === name.toLowerCase());
+  const shape = `${base}.(${SOURCE_EXTENSIONS.map((extension) => extension.slice(1)).join('|')})`;
+  const odd = related.filter((entry) => logicalName(entry.name) === name && !entry.isFile());
+  if (odd.length > 0) throw new Error(`The module ${base}: ${odd.map((entry) => entry.name).join(', ')} is not a regular file.`);
+  const exact = related.filter((entry) => logicalName(entry.name) === name).map((entry) => `${base}${sourceExtension(entry.name) ?? ''}`).sort();
+  const cased = related.filter((entry) => logicalName(entry.name) !== name).map((entry) => `${parts.slice(0, -1).concat(entry.name).join('/')}`).sort();
+  if (cased.length > 0) throw new Error(exact.length > 0 ? `The module ${base} collides by case with ${cased.join(', ')}.` : `No module ${shape}: the name differs only in case from ${cased.join(', ')}.`);
+  if (exact.length === 0) throw new Error(`No module ${shape}.`);
+  if (exact.length > 1) throw new Error(`The module ${base} exists in two extensions: ${exact.join(' + ')}.`);
+  return exact[0] as string;
 }
 
 /** The absolute path of the module `<name>.mjs|ts` in a directory given as a `file:` URL (a child process is started with this path and granted read access to exactly it). */
-export function resolveSourcePath(directory: URL, name: string, exists: (path: string) => boolean = existsSync): string {
-  return fileURLToPath(new URL(resolveSourceModule(directory, name, exists), directory));
+export function resolveSourcePath(directory: URL, name: string): string {
+  return fileURLToPath(new URL(resolveSourceModule(directory, name), directory));
 }
 
 /**
@@ -85,7 +105,12 @@ export function contourFiles(root: string | URL, mask: string, exists: (path: st
   if (directory === undefined) throw new Error(`The test mask ${JSON.stringify(mask)} is not of the form <directory>/*.test.{mjs,ts}.`);
   const base = join(asPath(root), ...directory.split('/'));
   if (!exists(base)) throw new Error(`The test directory ${directory}/ does not exist.`);
-  const files = readdirSync(base, { withFileTypes: true }).filter((entry) => entry.isFile() && TEST_FILE.test(entry.name)).map((entry) => `${directory}/${entry.name}`).sort();
+  const entries = readdirSync(base, { withFileTypes: true });
+  // The runner's own glob (`node --test "<mask>"`) and this list must name the same files. They differ on a name with a leading dot, on the case of `.test` and of the extension,
+  // and on a link, so a name that looks like a test but is not exactly `^[a-z0-9][a-z0-9.-]*\.test\.(mjs|ts)$` of a regular file is refused instead of being run by one and skipped by the other.
+  const doubtful = entries.filter((entry) => TEST_LIKE.test(entry.name) && !(STRICT_TEST_FILE.test(entry.name) && entry.isFile())).map((entry) => entry.name).sort();
+  if (doubtful.length > 0) throw new Error(`${directory}/: ambiguous test file names (a test must be a regular file named like ${STRICT_TEST_FILE.source}): ${doubtful.join(', ')}`);
+  const files = entries.filter((entry) => entry.isFile() && TEST_FILE.test(entry.name)).map((entry) => `${directory}/${entry.name}`).sort();
   if (files.length === 0) throw new Error(`The mask ${mask} matches no test file.`);
   assertNoCollisions(files, `${directory}/`);
   for (const file of files) if (!exists(join(asPath(root), ...file.split('/')))) throw new Error(`The listed test file ${file} is missing.`);

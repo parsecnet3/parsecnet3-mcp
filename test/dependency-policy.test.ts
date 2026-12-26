@@ -3,12 +3,13 @@
 // настоящих файлов; последние три проходят и через сам release-check в копии дерева.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { APPROVED_DEV_DEPENDENCIES, APPROVED_PACKAGES, dependencyProblems, lockProblems, manifestProblems } from '../scripts/lib/dependency-policy.ts';
+import { ALLOWED_PACKAGE_FIELDS, APPROVED_DEV_DEPENDENCIES, APPROVED_PACKAGES, dependencyProblems, LIFECYCLE_SCRIPTS, lockProblems, manifestProblems, rootFileProblems } from '../scripts/lib/dependency-policy.ts';
 
 type Json = Record<string, unknown>;
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -24,7 +25,7 @@ const lock = await parse('package-lock.json');
 /** Копии файлов, испорченные обратным вызовом; настоящие объекты не меняются. */
 const broken = (change: (copy: { pkg: Json; lock: Json }) => void): string[] => { const copy = { pkg: structuredClone(pkg), lock: structuredClone(lock) }; change(copy); return dependencyProblems(copy.pkg, copy.lock); };
 
-test('настоящие package.json и package-lock.json проходят политику; одобренные значения — те, что проверены по реестру 2026-12-27', () => {
+test('настоящие package.json и package-lock.json проходят политику; одобренные значения закреплены в политике', () => {
   assert.deepEqual(dependencyProblems(pkg, lock), []);
   assert.deepEqual(APPROVED_DEV_DEPENDENCIES, { '@types/node': '26.6.12', typescript: '6.0.3' });
   assert.deepEqual(Object.keys(APPROVED_PACKAGES).sort(), ['@types/node', 'typescript', 'undici-types']);
@@ -125,43 +126,167 @@ test('пакет не закрыт: `private` не true — отказ; не о�
   assert.deepEqual(lockProblems(undefined, pkg), ['package-lock.json: missing (the committed lock file is required)']);
 });
 
-test('проверка выпуска в копии дерева без установленных пакетов (как задача hygiene): чистая копия проходит шаг политики; испорченный lock-файл, пин с `^`, лишний пакет и скрипт установки — FAIL с причиной', async () => {
+test('поля package.json: только перечисленные; `overrides`, `resolutions`, `workspaces`, `bin`, `directories`, `files` и прочие, влияющие на установку, — отказ по каждому', () => {
+  assert.deepEqual(Object.keys(pkg).filter((key) => !ALLOWED_PACKAGE_FIELDS.includes(key)), [], 'настоящий package.json — внутри перечня');
+  const forbidden: Record<string, unknown> = {
+    overrides: { typescript: '6.0.4' }, resolutions: { typescript: '6.0.4' }, workspaces: ['packages/*'], bin: { tool: 'bin/tool.mjs' }, directories: { bin: 'bin' }, files: ['src'], main: 'src/server.mjs',
+    exports: './src/server.mjs', imports: { '#x': './x.mjs' }, publishConfig: { registry: 'https://example.com/' }, packageManager: 'pnpm@10.0.0', config: { x: '1' }, gypfile: true, os: ['win32'],
+    peerDependenciesMeta: {}, dependenciesMeta: {}, pnpm: {}, scripts2: {},
+  };
+  for (const [key, value] of Object.entries(forbidden)) {
+    const problems = broken(({ pkg: p }) => { p[key] = value; });
+    assert.ok(problems.some((line) => line.includes(`package.json: the field "${key}" is not allowed`)), `${key}: ${problems.join(' | ') || 'нет замечаний'}`);
+  }
+});
+
+test('жизненные скрипты: все события npm и `pre`/`post` любого существующего скрипта — отказ; обычные скрипты проекта и `start`/`test`/`test:*` допустимы', () => {
+  const hooks = [...LIFECYCLE_SCRIPTS, 'preprepare', 'postprepare', 'pretest', 'posttest', 'prestart', 'poststop', 'prerestart', 'preversion', 'postpublish', 'pretypecheck', 'posttypecheck', 'pretest:acceptance', 'postdocs:check', 'prerelease:check'];
+  for (const name of hooks) {
+    const problems = broken(({ pkg: p }) => { at(p, 'scripts')[name] = 'node -e 0'; });
+    assert.ok(problems.some((line) => line.includes(`the lifecycle script "${name}" is not allowed`)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+  }
+  for (const name of ['preinstall', 'install', 'postinstall', 'prepare', 'preprepare', 'postprepare', 'prepublishOnly', 'prepack', 'postpack', 'prepublish', 'publish', 'postpublish', 'prestart', 'poststart', 'prestop', 'poststop', 'prerestart', 'postrestart', 'pretest', 'posttest', 'preversion', 'version', 'postversion']) {
+    assert.ok(LIFECYCLE_SCRIPTS.includes(name), `${name} в перечне событий`);
+  }
+  assert.ok(broken(({ pkg: p }) => { at(p, 'scripts')['lint'] = 42; }).some((line) => /the script "lint" must be a string/.test(line)));
+  assert.ok(broken(({ pkg: p }) => { p['scripts'] = 'node -e 0'; }).some((line) => /"scripts" must be an object/.test(line)));
+  for (const fine of ['start', 'test', 'typecheck', 'test:acceptance', 'docs:check', 'release:check', 'lint', 'prepared-notes', 'testing']) {
+    assert.deepEqual(broken(({ pkg: p }) => { at(p, 'scripts')[fine] = 'node -e 0'; }), [], fine);
+  }
+});
+
+test('записи lock-файла: `bin` пакета закреплён точно (`tsc`, `tsserver` и их пути), у остальных его нет; лицензия, `engines` и посторонние поля — отказ', () => {
+  const binPath = ['packages', 'node_modules/typescript'] as const;
+  assert.deepEqual(at(lock, ...binPath, 'bin'), { tsc: 'bin/tsc', tsserver: 'bin/tsserver' }, 'настоящий lock-файл записывает именно эти пути');
+  const cases: Record<string, (l: Json) => void> = {
+    'другой путь tsc': (l) => { at(l, ...binPath, 'bin')['tsc'] = 'bin/evil.js'; },
+    'лишний исполняемый файл': (l) => { at(l, ...binPath, 'bin')['evil'] = 'bin/evil.js'; },
+    'нет tsserver': (l) => { delete at(l, ...binPath, 'bin')['tsserver']; },
+    'нет bin совсем': (l) => { delete at(l, ...binPath)['bin']; },
+    'bin не объект': (l) => { at(l, ...binPath)['bin'] = 'bin/tsc'; },
+  };
+  for (const [label, change] of Object.entries(cases)) {
+    const problems = broken(({ lock: l }) => { change(l); });
+    assert.ok(problems.some((line) => line.includes('node_modules/typescript has other executables ("bin")')), `${label}: ${problems.join(' | ') || 'нет замечаний'}`);
+  }
+  for (const name of ['@types/node', 'undici-types']) {
+    const problems = broken(({ lock: l }) => { at(l, 'packages', `node_modules/${name}`)['bin'] = { evil: 'x.js' }; });
+    assert.ok(problems.some((line) => line.includes(`node_modules/${name} has other executables ("bin")`)), `${name}: ${problems.join(' | ')}`);
+  }
+  assert.ok(broken(({ lock: l }) => { at(l, ...binPath)['license'] = 'GPL-3.0'; }).some((line) => /node_modules\/typescript license "GPL-3\.0" differs/.test(line)));
+  assert.ok(broken(({ lock: l }) => { at(l, ...binPath)['engines'] = { node: '>=1' }; }).some((line) => /node_modules\/typescript has other "engines"/.test(line)));
+  assert.ok(broken(({ lock: l }) => { at(l, 'packages', 'node_modules/undici-types')['engines'] = { node: '>=1' }; }).some((line) => /node_modules\/undici-types has other "engines"/.test(line)));
+  for (const key of ['funding', 'cpu', 'os', 'optional', 'peer', 'deprecated', 'devOptional', 'extraneous', 'overrides', 'workspaces']) {
+    const problems = broken(({ lock: l }) => { at(l, 'packages', 'node_modules/typescript')[key] = true; });
+    assert.ok(problems.some((line) => line.includes(`node_modules/typescript has the unexpected field "${key}"`)), `${key}: ${problems.join(' | ')}`);
+  }
+  for (const key of ['bin', 'workspaces', 'overrides', 'scripts', 'funding']) {
+    const problems = broken(({ lock: l }) => { at(l, 'packages', '')[key] = { x: 'y' }; });
+    assert.ok(problems.some((line) => line.includes(`the root entry has the unexpected field "${key}"`)), `корень ${key}: ${problems.join(' | ')}`);
+  }
+  assert.ok(broken(({ lock: l }) => { l['workspaces'] = ['x']; }).some((line) => line.includes('the file has the unexpected field "workspaces"')));
+  assert.ok(broken(({ lock: l }) => { delete l['requires']; }).some((line) => /"requires" must be true/.test(line)));
+  assert.ok(broken(({ lock: l }) => { at(l, 'packages', '')['engines'] = { node: '>=1' }; }).some((line) => /root entry differs from package\.json in "engines"/.test(line)));
+});
+
+test('второй lock-файл и настройки установки в корне: `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock*`, `.npmrc` и им подобные — отказ; обычные файлы корня — нет', () => {
+  for (const name of ['npm-shrinkwrap.json', 'NPM-SHRINKWRAP.JSON', 'yarn.lock', 'pnpm-lock.yaml', 'pnpm-lock.yml', 'pnpm-workspace.yaml', 'bun.lock', 'bun.lockb', '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs']) {
+    const problems = rootFileProblems(['package.json', 'package-lock.json', name, 'README.md']);
+    assert.equal(problems.length, 1, `${name}: ${problems.join(' | ')}`);
+    assert.ok(problems[0]?.startsWith(`${name}: not allowed in the root`), name);
+  }
+  assert.deepEqual(rootFileProblems(['package.json', 'package-lock.json', 'tsconfig.json', '.gitignore', '.node-version', '.editorconfig', 'docs', 'src', 'node_modules']), []);
+  assert.deepEqual(rootFileProblems(readdirSync(root)), [], 'настоящий корень чист');
+});
+
+test('в job `checks` проверка политики идёт до установки, и эта строка — отдельный шаг без установленных пакетов; ни на одной системе установка не стоит раньше', async () => {
+  const text = await readFile(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const start = text.indexOf('\n  checks:');
+  assert.ok(start > 0, 'job checks на месте');
+  const checks = text.slice(start);
+  assert.match(checks, /os: \[ubuntu-latest, windows-latest\]/, 'обе системы в одной матрице одного списка шагов');
+  const policy = checks.indexOf('run: node scripts/check-dependency-policy.ts');
+  const install = checks.indexOf('run: npm ci --ignore-scripts');
+  const checkout = checks.indexOf('actions/checkout@');
+  assert.ok(checkout > 0 && policy > checkout, 'после получения кода');
+  assert.ok(policy > 0 && install > policy, 'политика — до npm ci');
+  assert.equal((checks.match(/check-dependency-policy/g) ?? []).length, 1);
+  // Шаг не зависит от установки: сценарий импортирует только встроенные модули Node и модуль политики.
+  const script = await readFile(join(root, 'scripts', 'check-dependency-policy.ts'), 'utf8');
+  assert.deepEqual([...script.matchAll(/^import .*from '([^']+)';$/gm)].map((match) => match[1]), ['node:path', 'node:url', './lib/dependency-policy.ts']);
+  const policyModule = await readFile(join(root, 'scripts', 'lib', 'dependency-policy.ts'), 'utf8');
+  assert.deepEqual([...policyModule.matchAll(/^import .*from '([^']+)';$/gm)].map((match) => match[1]), ['node:fs/promises', 'node:path']);
+});
+
+/** Явный перечень публичных файлов, нужных политике и её сценарию: дерево собирается из них, а не копированием рабочей копии (в неё могли попасть игнорируемые локальные данные). */
+const POLICY_FILES = ['package.json', 'package-lock.json', 'tsconfig.json', 'scripts/check-dependency-policy.ts', 'scripts/lib/dependency-policy.ts'] as const;
+
+test('сценарий политики в минимальном дереве без установленных пакетов (как перед `npm ci` в CI): чистое дерево проходит; каждая порча — FAIL с причиной и кодом 1', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pn3-policy-'));
   try {
     const tree = join(dir, 'tree');
-    // Каталог node_modules и .git не копируются: шаг политики читает lock-файл как данные и ничего не устанавливает.
-    await cp(root, tree, { recursive: true, filter: (source) => !/[\\/](?:\.git|node_modules)$/.test(source) });
-    const run = () => spawnSync(process.execPath, ['scripts/release-check.mjs', '--skip-tests'], { cwd: tree, encoding: 'utf8', timeout: 600_000 });
+    for (const file of POLICY_FILES) {
+      await mkdir(dirname(join(tree, file)), { recursive: true });
+      await copyFile(join(root, file), join(tree, file));
+    }
+    assert.deepEqual(readdirSync(tree).sort(), ['package-lock.json', 'package.json', 'scripts', 'tsconfig.json'], 'в дереве только перечисленное, без node_modules, .git и локальных данных');
+    const run = () => spawnSync(process.execPath, ['scripts/check-dependency-policy.ts'], { cwd: tree, encoding: 'utf8', timeout: 120_000 });
     const packagePath = join(tree, 'package.json');
     const lockPath = join(tree, 'package-lock.json');
     const originalPackage = await readFile(packagePath, 'utf8');
     const originalLock = await readFile(lockPath, 'utf8');
-    const edit = async (change: (copy: { pkg: Json; lock: Json }) => void): Promise<void> => {
+    const reset = async (change: (copy: { pkg: Json; lock: Json }) => void = () => {}): Promise<void> => {
       const copy = { pkg: JSON.parse(originalPackage) as Json, lock: JSON.parse(originalLock) as Json };
       change(copy);
+      await rm(lockPath, { recursive: true, force: true });
       await writeFile(packagePath, `${JSON.stringify(copy.pkg, null, 2)}\n`);
       await writeFile(lockPath, `${JSON.stringify(copy.lock, null, 2)}\n`);
     };
     const expectFailure = (message: RegExp, label: string): void => {
       const result = run();
       assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`);
-      assert.match(result.stdout, /FAIL {2}package and settings invariants/, label);
+      assert.match(result.stdout, /FAIL {2}dependency policy/, label);
       assert.match(result.stdout, message, label);
     };
-    await edit(() => {});
+    await reset();
     const clean = run();
-    assert.match(clean.stdout, /PASS {2}package and settings invariants/, clean.stdout + clean.stderr);
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.match(clean.stdout, /PASS {2}dependency policy/);
+    // Второй lock-файл: npm ci возьмёт его, а не package-lock.json.
+    for (const name of ['npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', '.npmrc']) {
+      await reset();
+      await writeFile(join(tree, name), name.endsWith('.json') ? originalLock : '');
+      expectFailure(new RegExp(`${name.replaceAll('.', '\\.')}: not allowed in the root`), name);
+      await rm(join(tree, name));
+    }
+    await reset();
     await rm(lockPath);
     expectFailure(/package-lock\.json: missing/, 'нет lock-файла');
-    await edit(({ lock: l }) => { at(l, 'packages', 'node_modules/typescript')['integrity'] = 'sha512-AAAA'; });
+    await reset();
+    await rm(lockPath);
+    await mkdir(lockPath);
+    expectFailure(/package-lock\.json: must be a regular file/, 'lock-файл — каталог');
+    await rm(lockPath, { recursive: true });
+    await reset();
+    await writeFile(lockPath, '{ not json');
+    expectFailure(/package-lock\.json: not valid JSON/, 'lock-файл не JSON');
+    await reset(({ lock: l }) => { at(l, 'packages', 'node_modules/typescript')['integrity'] = 'sha512-AAAA'; });
     expectFailure(/node_modules\/typescript integrity differs/, 'другая целостность');
-    await edit(({ pkg: p }) => { at(p, 'devDependencies')['typescript'] = '^6.0.3'; });
+    await reset(({ pkg: p }) => { at(p, 'devDependencies')['typescript'] = '^6.0.3'; });
     expectFailure(/"devDependencies" must be exactly/, 'пин с ^');
-    await edit(({ lock: l }) => { at(l, 'packages')['node_modules/left-pad'] = { version: '1.3.0', dev: true }; });
+    await reset(({ lock: l }) => { at(l, 'packages')['node_modules/left-pad'] = { version: '1.3.0', dev: true }; });
     expectFailure(/unexpected package node_modules\/left-pad/, 'лишний пакет');
-    await edit(({ lock: l }) => { at(l, 'packages', 'node_modules/undici-types')['hasInstallScript'] = true; });
+    await reset(({ lock: l }) => { at(l, 'packages', 'node_modules/undici-types')['hasInstallScript'] = true; });
     expectFailure(/node_modules\/undici-types has an install script/, 'скрипт установки');
-    await edit(({ pkg: p }) => { p['dependencies'] = { 'left-pad': '1.3.0' }; });
+    await reset(({ pkg: p }) => { p['dependencies'] = { 'left-pad': '1.3.0' }; });
     expectFailure(/package\.json: "dependencies" is not allowed/, 'runtime-зависимость');
+    await reset(({ pkg: p }) => { p['overrides'] = { typescript: '6.0.4' }; });
+    expectFailure(/package\.json: the field "overrides" is not allowed/, 'overrides');
+    await reset(({ pkg: p }) => { at(p, 'scripts')['preprepare'] = 'node -e 0'; });
+    expectFailure(/the lifecycle script "preprepare" is not allowed/, 'хук preprepare');
+    await reset(({ lock: l }) => { at(l, 'packages', 'node_modules/typescript', 'bin')['tsc'] = 'bin/evil.js'; });
+    expectFailure(/node_modules\/typescript has other executables \("bin"\)/, 'bin у typescript');
+    await reset();
+    assert.equal(run().status, 0, 'после восстановления снова проходит');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

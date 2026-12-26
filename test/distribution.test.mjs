@@ -564,7 +564,7 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(checks, /REQUIRE_LOOPBACK_TLS: '1'/);
   for (const command of ['npm ci --ignore-scripts', 'npm run typecheck', 'npm run test', 'npm run test:acceptance', 'npm run docs:check', 'npm run release:check']) assert.match(checks, new RegExp(`run: ${command}\\s*$`, 'm'), command);
   // The packages are installed from the committed lock file without install scripts, right after Node is set up, and the types are checked before any test runs.
-  assert.match(checks, /- name: Set up Node\.js\n {8}uses: [^\n]+\n {8}with:\n {10}node-version: '26\.14\.0'\n {10}package-manager-cache: false\n {6}- name: Install the development tools from the lock file\n {8}run: npm ci --ignore-scripts\n {6}- name: Check the types\n {8}run: npm run typecheck\n {6}- name: Run tests\n/);
+  assert.match(checks, /- name: Set up Node\.js\n {8}uses: [^\n]+\n {8}with:\n {10}node-version: '26\.14\.0'\n {10}package-manager-cache: false\n(?: {6}# [^\n]*\n)* {6}- name: Check the dependency policy before installing\n {8}run: node scripts\/check-dependency-policy\.ts\n {6}- name: Install the development tools from the lock file\n {8}run: npm ci --ignore-scripts\n {6}- name: Check the types\n {8}run: npm run typecheck\n {6}- name: Run tests\n/);
   assert.equal((checks.match(/npm (?:ci|install)\b/g) ?? []).length, 1, 'одна установка, строго по lock-файлу');
   assert.doesNotMatch(checks, /npx\b/);
   // The `hygiene` job installs nothing: the release check reads the lock file as data.

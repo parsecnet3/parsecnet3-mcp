@@ -31,14 +31,67 @@ export const fileOf = (tree: SourceTree, name: string): string | undefined => tr
 /** The specifier of a relative import without its source extension (`./declare.ts` and `./declare.mjs` are both `./declare`). */
 export const logicalSpecifier = (spec: string): string => logicalName(spec);
 
-/** Static imports and re-exports of a text: both kinds of quotes, side-effect imports, `export * from`, named and `export type {…} from`. */
-export function specifiers(text: string): string[] {
-  const out: string[] = [];
-  for (const match of text.matchAll(/\bimport\s*(?:[\w$*{}\s,]+?\s*from\s*)?(['"])([^'"\n]+)\1/g)) { const spec = match[2]; if (spec !== undefined) out.push(spec); }
-  for (const match of text.matchAll(/\bexport\s*(?:type\s+)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(['"])([^'"\n]+)\1/g)) { const spec = match[2]; if (spec !== undefined) out.push(spec); }
-  return out;
+const WORD = /[\p{L}\p{N}_$]/u;
+
+/**
+ * The specifier of the static import or re-export clause that starts right after the keyword at `from`, with the position of its opening quote; null when the statement
+ * has no module specifier (`export const …`, `import(…)`, `import.meta`). The clause is read token by token, so the names it binds may be written in any alphabet
+ * (`import процесс from 'node:child_process'`), as `{ 'string name' as x }` or over several lines; the specifier is the string right after the word `from`, or the first
+ * token of an `import` (the side-effect form).
+ */
+function clauseSpecifier(text: string, keyword: 'import' | 'export', from: number): { spec: string; at: number } | null {
+  let previousWord = '';
+  let first = true;
+  for (let index = from; index < text.length;) {
+    const char = text.charAt(index);
+    if (/\s/.test(char)) { index += 1; continue; }
+    if (text.startsWith('//', index)) { const end = text.indexOf('\n', index); index = end < 0 ? text.length : end; continue; }
+    if (text.startsWith('/*', index)) { const end = text.indexOf('*/', index + 2); index = end < 0 ? text.length : end + 2; continue; }
+    if (char === '\'' || char === '"') {
+      let end = index + 1;
+      while (end < text.length && text.charAt(end) !== char && text.charAt(end) !== '\n') end += text.charAt(end) === '\\' ? 2 : 1;
+      if (text.charAt(end) !== char) return null;
+      if ((keyword === 'import' && first) || previousWord === 'from') return { spec: text.slice(index + 1, end), at: index };
+      previousWord = '';
+      first = false;
+      index = end + 1;
+      continue;
+    }
+    if (WORD.test(char)) {
+      let end = index;
+      while (end < text.length && WORD.test(text.charAt(end))) end += 1;
+      const word = text.slice(index, end);
+      if (word === 'import' || word === 'export') return null;
+      previousWord = word;
+      first = false;
+      index = end;
+      continue;
+    }
+    if (char === ';' || char === '(' || char === '=' || char === '`' || char === '.') return null;
+    previousWord = '';
+    first = false;
+    index += 1;
+  }
+  return null;
 }
 
+/**
+ * Static imports and re-exports of a text, in the order imports first, then re-exports: both kinds of quotes, side-effect imports, `export * from`, named and
+ * `export type {…} from`, whatever the alphabet of the bound names. Dynamic `import(…)` has no clause and is refused by its own rules.
+ */
+export function specifiers(text: string): string[] {
+  const imports: string[] = [];
+  const reexports: string[] = [];
+  const seen = new Set<number>();
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}_$.])(import|export)(?![\p{L}\p{N}_$])/gu)) {
+    const keyword = match[1] === 'import' ? 'import' : 'export';
+    const found = clauseSpecifier(text, keyword, match.index + keyword.length);
+    if (found === null || seen.has(found.at)) continue;
+    seen.add(found.at);
+    (keyword === 'import' ? imports : reexports).push(found.spec);
+  }
+  return [...imports, ...reexports];
+}
 /** Normalisation of built-in modules: `node:fs/promises`, `fs/promises`, `node:fs` → `fs`. Relative and absolute specifiers → null. */
 export function builtin(spec: string): string | null {
   if (spec.startsWith('.') || spec.startsWith('/')) return null;
@@ -96,13 +149,19 @@ const SERVICE_MODULES = ['declare', 'bind', 'index'];
 /** The operation modules of the layer (`operations/<SdkName>.<ext>`), as paths relative to `operations/`. */
 export const operationModules = (tree: SourceTree): string[] => tree.files.filter((file) => file.startsWith('operations/')).map((file) => file.slice('operations/'.length)).filter((name) => !SERVICE_MODULES.includes(logicalName(name)));
 
-/** Problems of the layer rule: an operation module is named after an SDK name (capital letter, no subfolders) and imports only `./declare`. */
+/**
+ * Problems of the layer rule: an operation module is named after an SDK name (capital letter, no subfolders) and imports only `./declare`, written with the extension of the
+ * file that exists (`./declare.mjs` when the tree has `declare.mjs`, `./declare.ts` when it has `declare.ts`): a path to a file that is not there, or without an extension, is an error.
+ */
 export function operationModuleProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
+  const declareFile = fileOf(tree, 'operations/declare');
+  if (declareFile === undefined) problems.push('operations/declare: the module is missing');
+  const expected = declareFile === undefined ? undefined : `./${declareFile.slice('operations/'.length)}`;
   for (const name of operationModules(tree)) {
     if (!/^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/.test(name)) problems.push(`operations/${name}: not an <SdkName> module`);
-    const found = specifiers(tree.code(`operations/${name}`)).map(logicalSpecifier);
-    if (found.length !== 1 || found[0] !== './declare') problems.push(`operations/${name}: imports ${JSON.stringify(found)} instead of only ./declare`);
+    const found = specifiers(tree.code(`operations/${name}`));
+    if (expected !== undefined && (found.length !== 1 || found[0] !== expected)) problems.push(`operations/${name}: imports ${JSON.stringify(found)} instead of only ${expected}`);
   }
   return problems;
 }

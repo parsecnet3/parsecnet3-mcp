@@ -1,11 +1,12 @@
 // Обнаружение исходников в двух расширениях (scripts/lib/source-files.ts): `.mjs` и `.ts` — один вид исходников, ничего больше; модуль в двух расширениях — ошибка.
 // Все деревья синтетические и лежат во временном каталоге теста.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { assertNoCollisions, collisions, CONTOUR_MASKS, contourFiles, listSourceFiles, logicalName, resolveSourceModule, sourceExtension } from '../scripts/lib/source-files.ts';
+import { assertNoCollisions, collisions, CONTOUR_MASKS, contourFiles, listSourceFiles, logicalName, resolveSourceModule, resolveSourcePath, sourceExtension, STRICT_TEST_FILE } from '../scripts/lib/source-files.ts';
 
 const repository = new URL('../', import.meta.url);
 
@@ -96,4 +97,82 @@ test('контур тестов: маска другого вида, нет ка
   });
   withTree({ 'test/helper.mjs': '', 'test/notes.test.json': '' }, (root) => assert.throws(() => contourFiles(root, 'test/*.test.{mjs,ts}'), /The mask test\/\*\.test\.\{mjs,ts\} matches no test file/));
   withTree({ 'test/a.test.mjs': '', 'test/a.test.ts': '' }, (root) => assert.throws(() => contourFiles(root, 'test/*.test.{mjs,ts}'), /test\/: the same module exists in two extensions: test\/a\.test\.mjs \+ test\/a\.test\.ts/));
+});
+
+test('поиск модуля: имя берётся по точному имени обычного файла из листинга каталога; запрошенный регистр не принимается за настоящий, каталог с таким именем — не модуль', () => {
+  withTree({ 'src/server.mjs': '', 'src/Beta.ts': '' }, (root) => {
+    assert.equal(resolveSourceModule(root, 'src/server'), 'src/server.mjs');
+    assert.equal(resolveSourceModule(root, 'src/Beta'), 'src/Beta.ts');
+    // На Windows `existsSync` нашёл бы `src/Server.mjs` и вернул запрошенный регистр; листинг знает только настоящее имя.
+    assert.throws(() => resolveSourceModule(root, 'src/Server'), /No module src\/Server\.\(mjs\|ts\): the name differs only in case from src\/server\.mjs/);
+    assert.throws(() => resolveSourceModule(root, 'src/beta'), /differs only in case from src\/Beta\.ts/);
+  });
+  withTree({ 'src/dir.mjs/inner.txt': '', 'src/dir.ts': '' }, (root) => {
+    assert.throws(() => resolveSourceModule(root, 'src/dir'), /The module src\/dir: dir\.mjs is not a regular file/);
+    assert.equal(listSourceFiles(root).join(), 'src/dir.ts', 'перечислитель каталог с именем исходника не считает модулем');
+  });
+  withTree({ 'src/x.txt': '' }, (root) => {
+    assert.throws(() => resolveSourceModule(root, 'nowhere/x'), /No module nowhere\/x\.\(mjs\|ts\)\./, 'нет каталога — «нет модуля», а не сбой чтения');
+    assert.throws(() => resolveSourcePath(new URL(`file:///${root.replaceAll('\\', '/')}/src/`), 'Absent'), /No module Absent/);
+  });
+});
+
+test('поиск модуля и перечисление: имена, различающиеся только регистром (`a.mjs` и `A.ts`), — коллизия и там, и там', () => {
+  withTree({ 'src/a.mjs': '', 'src/A.ts': '' }, (root) => {
+    assert.throws(() => resolveSourceModule(root, 'src/a'), /The module src\/a collides by case with src\/A\.ts/);
+    assert.throws(() => resolveSourceModule(root, 'src/A'), /The module src\/A collides by case with src\/a\.mjs/);
+    assert.throws(() => listSourceFiles(root), /the same module exists in two extensions: src\/A\.ts \+ src\/a\.mjs/);
+  });
+  assert.deepEqual(collisions(['a/x.mjs', 'a/X.ts', 'b/x.ts']), [['a/X.ts', 'a/x.mjs']]);
+});
+
+test('ссылка с именем исходника не принимается молча: перечисление и поиск отказывают (если файловая система разрешает создать ссылку)', (t) => {
+  withTree({ 'src/real.mjs': '' }, (root) => {
+    try { symlinkSync(join(root, 'src', 'real.mjs'), join(root, 'src', 'alias.ts')); } catch (error) {
+      t.diagnostic(`ссылку создать нельзя (${(error as NodeJS.ErrnoException).code ?? 'ошибка'}): проверка ссылок пропущена на этой файловой системе`);
+      return;
+    }
+    assert.throws(() => listSourceFiles(root), /src\/alias\.ts: a link with a source extension is not allowed/);
+    assert.throws(() => resolveSourceModule(root, 'src/alias'), /alias\.ts is not a regular file/);
+  });
+});
+
+test('имена тестов: допустимы только `^[a-z0-9][a-z0-9.-]*\\.test\\.(mjs|ts)$` обычным файлом; ведущая точка, регистр, посторонние символы и каталог — отказ с перечнем имён', () => {
+  for (const good of ['a.test.mjs', 'b-c.test.ts', 'd.1.test.ts', '0x.test.mjs', 'a..b.test.ts']) assert.match(good, STRICT_TEST_FILE, good);
+  for (const bad of ['.probe.test.ts', 'probe.TEST.mjs', 'Probe.test.ts', 'probe.test.MJS', 'pro be.test.ts', 'prøbe.test.ts', 'a_b.test.ts', '-a.test.ts', '.test.ts']) {
+    assert.doesNotMatch(bad, STRICT_TEST_FILE, bad);
+    withTree({ 'test/a.test.mjs': '', [`test/${bad}`]: '' }, (root) => assert.throws(() => contourFiles(root, 'test/*.test.{mjs,ts}'), (error: unknown) => error instanceof Error && error.message.includes('ambiguous test file names') && error.message.includes(bad), bad));
+  }
+  // Файлы, которые тестами не выглядят, не мешают: помощники, JSON, `.mts`, тест в подкаталоге.
+  withTree({ 'test/a.test.mjs': '', 'test/Helper.mjs': '', 'test/.hidden.mjs': '', 'test/notes.test.json': '', 'test/x.test.mts': '', 'test/sub/Y.TEST.ts': '' }, (root) => {
+    assert.deepEqual(contourFiles(root, 'test/*.test.{mjs,ts}'), ['test/a.test.mjs']);
+  });
+  withTree({ 'test/real.test.mjs': '', 'test/dir.test.ts/inner.txt': '' }, (root) => assert.throws(() => contourFiles(root, 'test/*.test.{mjs,ts}'), /ambiguous test file names.*dir\.test\.ts/));
+});
+
+test('список release-check и набор, который запускает `node --test` по маске, совпадают на дереве с граничными именами; сомнительное имя до запуска не доходит', () => {
+  const mask = 'test/*.test.{mjs,ts}';
+  const body = (name: string): string => `import test from 'node:test';\ntest('${name}', () => {});\n`;
+  const strict = ['a.test.mjs', 'b-c.test.ts', 'd.1.test.ts', '0x.test.mjs', 'a..b.test.ts', 'zz.test.mjs'];
+  const tree: Record<string, string> = { 'test/helper.mjs': '', 'test/data.test.json': '', 'test/sub/in.test.ts': body('in-subdir'), 'test/x.test.mts': '' };
+  for (const name of strict) tree[`test/${name}`] = body(name);
+  withTree(tree, (root) => {
+    const listed = contourFiles(root, mask);
+    assert.deepEqual(listed, strict.map((name) => `test/${name}`).sort());
+    assert.deepEqual(globSync(mask, { cwd: root }).map((path) => path.replaceAll('\\', '/')).sort(), listed, 'glob платформы и список проекта совпадают');
+    // Запуск настоящим исполнителем Node 26.14.0: названия выполненных тестов — те же файлы.
+    // Вложенный запуск исполнителя не должен считать себя дочерним процессом текущего прогона.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT'));
+    const titles = (stdout: string): string[] => [...stdout.matchAll(/^✔ (\S+\.test\.(?:mjs|ts)) \(/gm)].map((match) => match[1] ?? '').sort();
+    const byList = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...listed], { cwd: root, encoding: 'utf8', env });
+    assert.equal(byList.status, 0, byList.stdout + byList.stderr);
+    assert.deepEqual(titles(byList.stdout), strict.slice().sort(), 'исполнитель выполнил ровно перечисленные файлы');
+    const byMask = spawnSync(process.execPath, ['--test', '--test-reporter=spec', mask], { cwd: root, encoding: 'utf8', env });
+    assert.equal(byMask.status, 0, byMask.stdout + byMask.stderr);
+    assert.deepEqual(titles(byMask.stdout), titles(byList.stdout), 'маска даёт тот же набор, что и перечень');
+  });
+  // Граничные имена: платформа и список расходились бы, поэтому дерево с ними отвергается до запуска.
+  for (const edge of ['probe.TEST.mjs', '.probe.test.ts', 'Probe.test.ts']) {
+    withTree({ ...tree, [`test/${edge}`]: body(edge) }, (root) => assert.throws(() => contourFiles(root, mask), (error: unknown) => error instanceof Error && error.message.includes('ambiguous test file names') && error.message.includes(edge), edge));
+  }
 });

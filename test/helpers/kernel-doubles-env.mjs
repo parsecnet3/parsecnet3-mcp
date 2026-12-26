@@ -21,16 +21,24 @@ const moduleUrl = (directory, name) => new URL(resolveSourceModule(directory, na
  * Корни и поиск двойника внедряются, чтобы поведение проверялось на синтетическом дереве `.ts` (test/kernel-doubles-hook.test.ts).
  */
 export function createResolveHook({ kernelRoot = kernelUrl.href, shimsRoot = shimsUrl, replaced = REPLACED } = {}) {
-  const root = kernelRoot.toLowerCase();
+  const root = decodeURIComponent(new URL(kernelRoot).pathname).toLowerCase();
   const directory = new URL(shimsRoot);
   return function resolve(specifier, context, next) {
     const resolved = next(specifier, context);
-    const url = resolved.url.toLowerCase();
-    if (url.startsWith(root)) {
-      const extension = sourceExtension(url);
+    // Цель определяется по пути разобранного `file:` URL: `?query` и `#fragment` не входят в путь, поэтому `xml.ts?sample` — тот же модуль, что `xml.ts`, и тоже заменяется двойником
+    // (двойник берётся без query и fragment, реальный модуль не исполняется ни в какой записи адреса).
+    let url;
+    try { url = new URL(resolved.url); } catch { return resolved; }
+    if (url.protocol !== 'file:') return resolved;
+    // Запись `x%6Dl.ts` Node читает как `xml.ts`: имя сравнивается после раскодирования процентов.
+    let path;
+    try { path = decodeURIComponent(url.pathname).toLowerCase(); } catch { return resolved; }
+    if (path.startsWith(root)) {
+      const extension = sourceExtension(path);
       if (extension !== null) {
-        const name = url.slice(root.length, -extension.length);
-        if (replaced.has(name)) return { ...resolved, url: moduleUrl(directory, name) };
+        const name = path.slice(root.length, -extension.length);
+        // Формат берётся загрузчиком по расширению двойника (`format` реального модуля к нему не относится: `.mjs` → `.ts` иначе читался бы как JavaScript).
+        if (replaced.has(name)) { const { format: _real, ...rest } = resolved; return { ...rest, url: moduleUrl(directory, name) }; }
       }
     }
     return resolved;

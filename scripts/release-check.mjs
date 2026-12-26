@@ -6,7 +6,7 @@ import { access, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { packageLinkProblems, publicationLinkProblems } from './lib/publication-links.mjs';
 import { auditTree, walkTree } from './lib/public-audit.mjs';
-import { dependencyProblems } from './lib/dependency-policy.ts';
+import { policyProblemsOf } from './lib/dependency-policy.ts';
 import { CONTOUR_MASKS, contourFiles } from './lib/source-files.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -25,13 +25,6 @@ const run = (args) => {
   return child.status === 0 && child.error === undefined ? [] : [`exit ${child.status ?? child.signal ?? child.error?.message}`, ...tail];
 };
 
-/** The parsed lock file; `null` when the file does not exist, a string (not an object) when it is not valid JSON: both are reported by the dependency policy. */
-async function readLock() {
-  const text = await readFile(`${ROOT}package-lock.json`, 'utf8').catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
-  if (text === null) return null;
-  try { return JSON.parse(text); } catch { return 'unparseable'; }
-}
-
 async function packageChecks() {
   const problems = [];
   const pkg = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8'));
@@ -40,8 +33,9 @@ async function packageChecks() {
   if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) problems.push(`version ${pkg.version} is not a release version`);
   if (pkg.license !== 'Apache-2.0') problems.push('package.json: license must be Apache-2.0');
   problems.push(...packageLinkProblems(pkg));
-  // The lock file is read as data: the policy check installs nothing (the `hygiene` job has no installed packages).
-  problems.push(...dependencyProblems(pkg, await readLock()));
+  // The root files, package.json and the lock file are read as data: the policy check installs nothing (the `hygiene` job has no installed packages). The same check runs on its own
+  // before `npm ci` in the `checks` job (scripts/check-dependency-policy.ts).
+  problems.push(...await policyProblemsOf(ROOT));
   const nodeVersion = (await readFile(`${ROOT}.node-version`, 'utf8')).trim();
   if (pkg.engines?.node !== nodeVersion) problems.push(`engines.node ${pkg.engines?.node} differs from .node-version ${nodeVersion}`);
   if (process.versions.node !== nodeVersion) problems.push(`running Node ${process.versions.node}, the pinned version is ${nodeVersion}`);
