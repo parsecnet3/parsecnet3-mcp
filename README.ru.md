@@ -9,7 +9,7 @@
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-6554c0?style=flat-square)](docs/ru/protocol.md)
 [![SDK 2026.09](https://img.shields.io/badge/SDK-2026.09-0e7490?style=flat-square)](docs/ru/catalog.md)
 [![156 операций](https://img.shields.io/badge/operations-156-0e7490?style=flat-square)](docs/ru/implementation-matrix.md)
-[![Статус 1.0.0](https://img.shields.io/badge/status-1.0.0-3178c6?style=flat-square)](CHANGELOG.md)
+[![Статус 1.0.1](https://img.shields.io/badge/status-1.0.1-3178c6?style=flat-square)](CHANGELOG.md)
 [![CI](https://github.com/parsecnet3/parsecnet3-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsecnet3/parsecnet3-mcp/actions/workflows/ci.yml)
 
 <a href="docs/ru/index.md"><img src="https://img.shields.io/badge/%D0%94%D0%BE%D0%BA%D1%83%D0%BC%D0%B5%D0%BD%D1%82%D0%B0%D1%86%D0%B8%D1%8F-%D1%87%D0%B8%D1%82%D0%B0%D1%82%D1%8C-0969da?style=for-the-badge" alt="Документация" height="34"></a>
@@ -202,7 +202,7 @@ node src/server.mjs --config=examples/offline.json --preview
 
 ## Состояние проекта и дорожная карта
 
-**1.0.0** покрывает весь каталог SDK 2026.09. Наличие адаптера и проверка его поведения — разные вещи: что не проверено, перечислено в [ограничениях](docs/ru/limitations.md). Изменения — в [истории версий](CHANGELOG.md), возможные следующие шаги без обещаний релизов — в [дорожной карте](docs/ru/roadmap.md).
+**1.0.1** покрывает весь каталог SDK 2026.09. Наличие адаптера и проверка его поведения — разные вещи: что не проверено, перечислено в [ограничениях](docs/ru/limitations.md). Изменения — в [истории версий](CHANGELOG.md), возможные следующие шаги без обещаний релизов — в [дорожной карте](docs/ru/roadmap.md).
 
 ## Участие, безопасность и лицензия
 
