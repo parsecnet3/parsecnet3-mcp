@@ -14,6 +14,8 @@ import { classifyCaPath } from '../src/kernel/config-file-path.mjs';
 import { describeRefusal } from '../src/kernel/config-help.mjs';
 import { LaunchRefusal } from '../src/kernel/errors.mjs';
 
+const WIN = process.platform === 'win32';
+
 const REFUSED = [
   ['буква диска без разделителя', 'C:foo'], ['буква диска без разделителя, подкаталог', 'C:foo\\bar.pem'], ['буква диска без разделителя, косая', 'C:foo/bar.pem'],
   ['только буква диска', 'C:'], ['только буква диска, строчная', 'c:'], ['ведущая обратная косая без диска', '\\foo\\ca.pem'], ['ведущая прямая косая без диска', '/foo/ca.pem'],
@@ -62,10 +64,12 @@ test('reader_not_called: при отказе классификации lstat/op
     assert.equal(lstat.mock.callCount(), 0, 'lstat не вызван при отказе');
     assert.equal(open.mock.callCount(), 0, 'open не вызван при отказе');
     // контроль: допустимые формы доходят до ФС (двойник бросает → config_unreadable), то есть двойник действительно подключён
+    // Формы с буквой диска доходят до ФС только на Windows: на POSIX результат разрешения содержит `:` и отвергается до lstat (продукт рассчитан на Windows, см. docs/*/configuration.md)
+    const reaching = WIN ? ['ca.pem', 'C:\\certs\\ca.pem', 'D:/certs/ca.pem'] : ['ca.pem'];
     for (const path of ['ca.pem', 'C:\\certs\\ca.pem', 'D:/certs/ca.pem']) {
       await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
     }
-    assert.equal(lstat.mock.callCount(), 3, 'допустимые формы дошли до lstat');
+    assert.equal(lstat.mock.callCount(), reaching.length, 'допустимые формы дошли до lstat');
   } finally {
     lstat.mock.restore();
     open.mock.restore();
@@ -92,7 +96,8 @@ test('device_components: --config и CA отвергают устройство 
     for (const path of ['C:\\x\\..\\y\\ca.pem', 'C:/x/ca.pem', 'a\\b.pem', '..\\x\\ca.pem', 'e:\\ca.pem', 'my.ca.pem', 'dir.v1\\ca.pem', 'CON\u00A0.pem']) {
       await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
     }
-    assert.equal(lstat.mock.callCount(), ok.length + 8, 'допустимые формы дошли до lstat');
+    // На POSIX три формы с буквой диска (`C:\x\..`, `C:/x`, `e:\`) превращаются в путь с `:` и отвергаются до lstat
+    assert.equal(lstat.mock.callCount(), ok.length + (WIN ? 8 : 5), 'допустимые формы дошли до lstat');
   } finally {
     lstat.mock.restore();
     open.mock.restore();
