@@ -297,6 +297,7 @@ export const STAGE_NAME_PATTERNS = Object.freeze([
   new RegExp(join2('pack', 'age-[a-z0-9]'), 'i'),
   new RegExp(join2('(^|[-_./])(?:rou', 'nd|candi', 'date)(?=[-_./\\d]|$)'), 'i'),
 ]);
+const TOOL_FILE_LOCK = 'package-lock.json';
 /** Directories whose files are tests: the test-name words are an error there. */
 const TEST_AREAS = ['test', 'acceptance'];
 /**
@@ -329,7 +330,9 @@ export async function walkTree(root) {
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
-      if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
+      // `.git` is a folder in a clone and a one-line file in a linked worktree; neither is part of the published tree. Only a regular file at the root is skipped as a file:
+      // a link named `.git` or a file `.git` deeper in the tree is still refused or audited.
+      if (SKIP_DIRS.has(entry.name) && (entry.isDirectory() || (entry.name === '.git' && dir === root && entry.isFile()))) continue;
       const info = await lstat(path);
       if (info.isSymbolicLink() || entry.isSymbolicLink()) links.push(rel(path));
       else if (info.isDirectory()) await walk(path);
@@ -360,7 +363,8 @@ export function auditPaths(paths) {
     if (Object.hasOwn(NAME_EXCEPTIONS, path)) continue;
     for (const pattern of PRIVATE_MARKERS) if (pattern.test(path)) violations.push(`${path}: private marker in the path name ${pattern.source}`);
     if (CODE_AREAS.includes(path.split('/')[0])) for (const pattern of CODE_MARKERS) if (pattern.test(path)) violations.push(`${path}: work tag in the path name ${pattern.source}`);
-    for (const pattern of STAGE_NAME_PATTERNS) if (pattern.test(path)) violations.push(`${path}: stage code in the path name ${pattern.source}`);
+    // The npm lock file at the root has a fixed name given by the tool; it is not a work-package label (`package-lock`), and no other path is exempt.
+    for (const pattern of STAGE_NAME_PATTERNS) if (path !== TOOL_FILE_LOCK && pattern.test(path)) violations.push(`${path}: stage code in the path name ${pattern.source}`);
     if (TEST_AREAS.includes(path.split('/')[0])) for (const pattern of TEST_NAME_WORDS) if (pattern.test(path)) violations.push(`${path}: test file named after a review or a slice (${pattern.source}); name it after the behaviour it verifies`);
   }
   return violations;

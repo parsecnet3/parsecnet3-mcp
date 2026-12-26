@@ -4,9 +4,11 @@
 // попыток и метку завершения: ни адресов, ни содержимого пакетов, ни реквизитов. Отсутствие или поломка измерителя — ошибка.
 // Нуль попыток относится только к наблюдаемому пути (net.Socket.prototype.connect) у процессов Node, запущенных этой оснасткой.
 import { spawn } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { resolveSourcePath } from '../../scripts/lib/source-files.ts';
 
-export const OBSERVER_FILE = fileURLToPath(new URL('./tcp-attempt-observer.mjs', import.meta.url));
+// Наблюдатель — `.mjs` или `.ts` (ровно один файл); ребёнку выдаётся право чтения именно на найденный файл.
+export const OBSERVER_FILE = resolveSourcePath(new URL('./', import.meta.url), 'tcp-attempt-observer');
 // Фиксированный признак отказа начальной записи в канал отчёта (наблюдатель завершается этим кодом и этой строкой stderr).
 export const CHANNEL_UNAVAILABLE = Object.freeze({ code: 71, stderr: 'tcp-attempt-observer: channel-unavailable\n' });
 

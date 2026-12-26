@@ -10,3 +10,4 @@ Both language versions record the same decisions. / Обе языковые ве
 | 0004 | [Public release snapshot](0004-public-release-snapshot.en.md) | [Публичный снимок релиза](0004-public-release-snapshot.ru.md) |
 | 0005 | [Licensing and exclusions](0005-licensing.en.md) | [Лицензия и исключения](0005-licensing.ru.md) |
 | 0006 | [Two verification tracks](0006-verification-tracks.en.md) | [Два контура проверки](0006-verification-tracks.ru.md) |
+| 0007 | [Native TypeScript without a build step](0007-native-typescript.en.md) | [Нативный TypeScript без сборки](0007-native-typescript.ru.md) |

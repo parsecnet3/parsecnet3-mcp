@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fault, request as expectedRequest, response } from './helpers/expected-xml.mjs';
-import { loadKernel } from './helpers/kernel-doubles-env.mjs';
+import { kernelModule, loadKernel } from './helpers/kernel-doubles-env.mjs';
 
 const kernel = await loadKernel();
 const typeLayer = kernel.typeLayer;
@@ -38,11 +38,11 @@ test('слой XML/типов → исполнитель: только отка�
 test('единый выбранный слой XML/типов: функции модулей src/kernel/{xml,soap,types,schema,wsdl-types}.mjs идентичны функциям kernel.typeLayer (двойник — подменой, реальный — собой); исполнитель операций остаётся настоящим', async () => {
   const names = { xml: ['parseXml', 'resolveQName'], soap: ['encodeSoap', 'decodeSoap'], types: ['compileTypes', 'encodeFields', 'decodeRecord'], schema: ['schemaFor', 'assertSchema', 'validateJson'], 'wsdl-types': ['WSDL_TYPES', 'KEY_FIELD_RULES'] };
   for (const [module, exported] of Object.entries(names)) {
-    const loaded = await import(`../src/kernel/${module}.mjs`);
+    const loaded = await kernelModule(module);
     for (const name of exported) assert.equal(loaded[name], typeLayer[name], `${module}.${name}`);
   }
   assert.equal(typeLayer.IS_DOUBLE === true, !kernel.realTypeLayer, 'режим выбранного слоя XML/типов');
-  assert.equal((await import('../src/kernel/errors.mjs')).KernelError, kernel.errors.KernelError);
+  assert.equal((await kernelModule('errors')).KernelError, kernel.errors.KernelError);
   assert.notEqual(kernel.operation.defineOperation, undefined);
   // таблица строится из ВЫБРАННОГО слоя XML/типов и привязывает поля именно к ней
   const bound = table.bind(record('ReqSelect', null, [field('x', xsd('string'))]));    // имя уникально: таблица, как у реального слоя XML/типов, не принимает другое объявление под занятым именем

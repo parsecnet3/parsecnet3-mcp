@@ -6,12 +6,14 @@ import { access, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { packageLinkProblems, publicationLinkProblems } from './lib/publication-links.mjs';
 import { auditTree, walkTree } from './lib/public-audit.mjs';
+import { dependencyProblems } from './lib/dependency-policy.ts';
+import { CONTOUR_MASKS, contourFiles } from './lib/source-files.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const STEP_TIMEOUT_MS = 30 * 60 * 1000;
 const REQUIRED_FILES = ['LICENSE', 'NOTICE', 'README.md', 'README.ru.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md',
   '.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/ci.yml', 'scripts/check-dco.sh',
-  '.node-version', 'package.json', 'data/function-risk.json', 'data/sdk-release.json', 'data/verification.json', 'data/README.md', 'docs/en/index.md', 'docs/ru/index.md'];
+  '.node-version', 'package.json', 'package-lock.json', 'tsconfig.json', 'data/function-risk.json', 'data/sdk-release.json', 'data/verification.json', 'data/README.md', 'docs/en/index.md', 'docs/ru/index.md'];
 const results = [];
 const record = (step, problems) => { results.push({ step, problems }); console.log(`${problems.length === 0 ? 'PASS' : 'FAIL'}  ${step}`); for (const problem of problems.slice(0, 80)) console.log(`        ${problem}`); if (problems.length > 80) console.log(`        … and ${problems.length - 80} more`); };
 const run = (args) => {
@@ -23,22 +25,31 @@ const run = (args) => {
   return child.status === 0 && child.error === undefined ? [] : [`exit ${child.status ?? child.signal ?? child.error?.message}`, ...tail];
 };
 
+/** The parsed lock file; `null` when the file does not exist, a string (not an object) when it is not valid JSON: both are reported by the dependency policy. */
+async function readLock() {
+  const text = await readFile(`${ROOT}package-lock.json`, 'utf8').catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (text === null) return null;
+  try { return JSON.parse(text); } catch { return 'unparseable'; }
+}
+
 async function packageChecks() {
   const problems = [];
   const pkg = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8'));
   const { SERVER_VERSION } = await import('../src/meta.mjs');
   if (pkg.version !== SERVER_VERSION) problems.push(`package.json version ${pkg.version} differs from the server version ${SERVER_VERSION}`);
   if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) problems.push(`version ${pkg.version} is not a release version`);
-  if (pkg.private !== true) problems.push('package.json: "private" must be true');
   if (pkg.license !== 'Apache-2.0') problems.push('package.json: license must be Apache-2.0');
   problems.push(...packageLinkProblems(pkg));
-  if (Object.hasOwn(pkg, 'dependencies') || Object.hasOwn(pkg, 'devDependencies')) problems.push('package.json: no dependencies are allowed');
+  // The lock file is read as data: the policy check installs nothing (the `hygiene` job has no installed packages).
+  problems.push(...dependencyProblems(pkg, await readLock()));
   const nodeVersion = (await readFile(`${ROOT}.node-version`, 'utf8')).trim();
   if (pkg.engines?.node !== nodeVersion) problems.push(`engines.node ${pkg.engines?.node} differs from .node-version ${nodeVersion}`);
   if (process.versions.node !== nodeVersion) problems.push(`running Node ${process.versions.node}, the pinned version is ${nodeVersion}`);
-  for (const name of ['start', 'test', 'test:acceptance', 'test:sdk', 'test:docs', 'docs:check', 'docs:generate', 'release:check']) if (typeof pkg.scripts?.[name] !== 'string') problems.push(`package.json: no script ${name}`);
+  for (const name of ['start', 'typecheck', 'test', 'test:acceptance', 'test:sdk', 'test:docs', 'docs:check', 'docs:generate', 'release:check']) if (typeof pkg.scripts?.[name] !== 'string') problems.push(`package.json: no script ${name}`);
   const ignore = (await readFile(`${ROOT}.gitignore`, 'utf8')).split(/\r?\n/).map((line) => line.trim());
   if (ignore.some((line) => /^\/?data\/?$/.test(line))) problems.push('.gitignore ignores the whole data/ directory, but data/function-risk.json, data/sdk-release.json and data/README.md are public files');
+  if (ignore.some((line) => /^\/?package-lock\.json$/.test(line))) problems.push('.gitignore ignores package-lock.json, but the lock file is committed');
+  for (const required of ['node_modules/', '.tools/']) if (!ignore.includes(required)) problems.push(`.gitignore does not ignore ${required}`);
   return problems;
 }
 
@@ -61,16 +72,25 @@ record('tree audit (private markers, internal tags in code, BOM/CR)', audit.viol
 console.log(`INFO  subject-word lines (owner/candidate in Russian text, to be explained by a human): ${audit.subject.length}`);
 record('generated pages (reference cards, catalog and implementation matrix)', run(['scripts/gen-reference.mjs', '--check', '--lang', 'all'])
   .concat(run(['scripts/gen-catalog.mjs', '--check', '--lang', 'all']), run(['scripts/gen-implementation-matrix.mjs', '--check', '--lang', 'all'])));
-/** Arguments of a package script of the form `node <args>`: the contours run with exactly the flags of `npm test`, `npm run test:acceptance`, `npm run test:docs`. */
-async function scriptArgs(name) {
+/**
+ * Arguments of a package script of the form `node <args>`: the contours run with exactly the flags of `npm test`, `npm run test:acceptance`, `npm run test:docs`.
+ * The mask is replaced by the files it names (listed here, passed as separate arguments, so no shell or runner glob decides what runs). An empty list, a missing
+ * directory, a test that exists in two extensions and a listed file that is gone are refusals, never a quiet run of nothing.
+ */
+async function contourArgs(name) {
   const script = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8')).scripts?.[name];
   if (typeof script !== 'string' || !script.startsWith('node ') || /&&|\|/.test(script)) throw new Error(`package.json: script ${name} must be a single "node <args>" command`);
-  return script.slice(5).trim().split(/\s+/).map((token) => token.replace(/^"(.*)"$/, '$1'));
+  const tokens = script.slice(5).trim().split(/\s+/).map((token) => token.replace(/^"(.*)"$/, '$1'));
+  const masks = tokens.filter((token) => token.includes('*'));
+  if (masks.length !== 1 || masks[0] !== CONTOUR_MASKS[name]) throw new Error(`package.json: script ${name} must name exactly the mask ${CONTOUR_MASKS[name]}`);
+  const files = contourFiles(ROOT, masks[0]);
+  return tokens.flatMap((token) => (token === masks[0] ? files : [token]));
 }
+const runContour = async (name) => { try { return run(await contourArgs(name)); } catch (error) { return [error.message]; } };
 if (!process.argv.includes('--skip-tests')) {
-  record('main contour (npm test)', run(await scriptArgs('test')));
-  record('acceptance contour (npm run test:acceptance)', run(await scriptArgs('test:acceptance')));
-  record('documentation contour (npm run test:docs)', run(await scriptArgs('test:docs')));
+  record('main contour (npm test)', await runContour('test'));
+  record('acceptance contour (npm run test:acceptance)', await runContour('test:acceptance'));
+  record('documentation contour (npm run test:docs)', await runContour('test:docs'));
 }
 const failed = results.filter((item) => item.problems.length > 0);
 console.log(failed.length === 0 ? '\nRelease checks passed.' : `\nRelease checks failed: ${failed.map((item) => item.step).join('; ')}`);

@@ -6,8 +6,13 @@ import { compilePolicy } from '../../src/kernel/config.mjs';
 export const LANGUAGES = Object.freeze(['en', 'ru']);
 export const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** @returns {Promise<Array<object>>} rows sorted by operation name. */
-export async function collectRows({ registry, revision, exists = async () => false }) {
+/**
+ * `modulePath(name)` gives the path of the declaration module of an operation; the default names the `.mjs` file without looking at the file system (the catalog does not print it).
+ * A caller that prints the path passes a resolver that looks at the file system and names the file that exists (`.mjs` or `.ts`, exactly one; a missing or doubled module is an error),
+ * see scripts/gen-implementation-matrix.mjs, so a nonexistent path is never printed.
+ * @returns {Promise<Array<object>>} rows sorted by operation name.
+ */
+export async function collectRows({ registry, revision, exists = async () => false, modulePath = (name) => `src/operations/${name}.mjs` }) {
   const policy = compilePolicy({ catalog: revision.catalog, 'allow-rule': ['all'], 'deny-rule': [] }, registry, revision);
   const admission = new Map(policy.rows.map((row) => [row.name, row]));
   const rows = [];
@@ -19,7 +24,7 @@ export async function collectRows({ registry, revision, exists = async () => fal
     if (entry.operation !== undefined) {
       const { operation } = entry;
       const executable = state.state === 'ready';
-      Object.assign(row, { module: `src/operations/${name}.mjs`, session: operation.sessionClass, effect: operation.effect, changesData: operation.changesData === true ? 'yes' : operation.changesData === false ? 'no' : 'unknown', deps: operation.internalDeps ?? [], refs: executable ? operation.refs.map(({ arg }) => arg) : [] });
+      Object.assign(row, { module: modulePath(name), session: operation.sessionClass, effect: operation.effect, changesData: operation.changesData === true ? 'yes' : operation.changesData === false ? 'no' : 'unknown', deps: operation.internalDeps ?? [], refs: executable ? operation.refs.map(({ arg }) => arg) : [] });
     }
     if (state.state === 'blocked') Object.assign(row, { deps: [], refs: [] });
     rows.push(row);

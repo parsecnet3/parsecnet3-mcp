@@ -1,0 +1,36 @@
+# 0007 — Native TypeScript on the pinned Node.js, without a build step
+
+[Русский](0007-native-typescript.ru.md)
+
+## Context
+
+The server is written as plain ES modules (`.mjs`). The shapes of the data that cross module boundaries (SOAP and XML codecs, operation declarations, the kernel contract) are described in comments and in the declaration file `contracts/kernel.d.mts`; no tool checks that the code and the declarations agree. The project pins Node.js 26.14.0, which runs TypeScript whose syntax can be erased (type annotations only) directly, without compiling it. The server has no runtime dependencies, and the operator of an instance installs nothing.
+
+## Decision
+
+Write all of the project's own code in TypeScript and run it directly on the pinned Node.js: erasable syntax only (no enums, namespaces or parameter properties), imports with the `.ts` extension, type-only imports marked `import type`, no build step, no `dist` directory, no runtime dependencies and no third-party loader. Node.js strips the types and does not check them, so `tsc --noEmit` is a required check for developers and in CI.
+
+The only packages the project installs are two development tools, pinned by exact version and by the integrity value in the committed lock file: `typescript@6.0.3` and `@types/node@26.6.12` (which depends only on `undici-types@8.9.0`). Any other package needs a new decision. The policy is checked by the release check, which reads the lock file as data; how the packages were verified is recorded in [Development](../en/development.md#supply-of-the-development-tools).
+
+The declaration file `contracts/kernel.d.mts` stays: it contains declarations, not code.
+
+Rejected alternatives:
+
+- Compiling into a `dist` directory. It adds a second artifact to verify, to keep in step with the sources and to run, and the code that is tested is no longer the code that is run.
+- Third-party loaders or runners. They add a runtime dependency and another code-execution path to a server that runs next to a physical access control system.
+
+The change is applied in stages. The checks and the dependency policy come first and already read both `.mjs` and `.ts` files; a module may exist in one extension only. The sources are then renamed in steps. At the end the launch path becomes `src/server.ts`.
+
+## Consequences
+
+Command line options, the JSON settings, the protocol, the schemas and the approved pins do not change. The only change visible to an operator is the launch path in the host configuration (`node src/server.ts` instead of `node src/server.mjs`) when the last stage lands; it is announced in the changelog. Running the server needs no `node_modules` and no installation.
+
+A type error does not stop the server, because Node.js does not check types; the gate is `npm run typecheck`. Only syntax that can be erased is allowed, which excludes the TypeScript features that need generated code.
+
+A developer runs `npm ci --ignore-scripts` once. CI installs from the lock file with install scripts disabled, then type-checks. The `hygiene` job installs nothing.
+
+To roll back, revert the pull request of the stage: the earlier files and the earlier checks return, and the development tools can be removed with them.
+
+## Status
+
+Accepted; applied in stages. Current stage: the type check, the dependency policy and the discovery of both extensions are in place; the sources of the server are still `.mjs` and it is started with `src/server.mjs`; new tests and the new scripts of the checks are already `.ts`.

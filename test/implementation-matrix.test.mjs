@@ -4,12 +4,12 @@
 // Имена SDK здесь не перечисляются: тест матрицы не учитывается в колонке «Файлов с упоминанием».
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.mjs';
 import { REVISION } from '../src/kernel/revision.mjs';
 import { collect, DICTIONARY, render } from '../scripts/gen-implementation-matrix.mjs';
+import { listSourceFiles, logicalName, resolveSourceModule } from '../scripts/lib/source-files.ts';
 
 const script = fileURLToPath(new URL('../scripts/gen-implementation-matrix.mjs', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 60_000 });
@@ -45,8 +45,9 @@ test('зависимости вызова: обязательные входны
 });
 
 test('сводка чисел равна независимому подсчёту по src/operations/*.mjs и редакции; риск по редакции; классы сеансов — по декларациям', () => {
-  const service = new Set(['bind.mjs', 'declare.mjs', 'index.mjs']);
-  const files = readdirSync(new URL('../src/operations/', import.meta.url)).filter((file) => file.endsWith('.mjs') && !service.has(file)).map((file) => file.slice(0, -4));
+  // Модули операций — `.mjs` или `.ts` (одно логическое имя — один файл); независимый подсчёт видит оба расширения.
+  const service = new Set(['bind', 'declare', 'index']);
+  const files = listSourceFiles(new URL('../src/operations/', import.meta.url), { recursive: false }).map(logicalName).filter((name) => !service.has(name));
   for (const lang of LANGS) {
     const t = DICTIONARY[lang];
     assert.equal(summary(lang, t.total), 156);
@@ -68,7 +69,7 @@ test('сводка чисел равна независимому подсчёт
     for (const entry of REGISTRY) classes.set(entry.operation.sessionClass, classes.get(entry.operation.sessionClass) + 1);
     for (const [cls, n] of classes) assert.match(pages[lang], new RegExp(`^\\| ${cls} \\| ${n} \\| 0 \\|$`, 'm'), `${lang} ${cls}`);
     for (const row of rowsOf(lang).filter((item) => files.includes(item.name))) {
-      assert.equal(row.module, `\`src/operations/${row.name}.mjs\``, row.name);
+      assert.equal(row.module, `\`${resolveSourceModule(new URL('../', import.meta.url), `src/operations/${row.name}`)}\``, row.name);
       assert.equal(row.reference, `[${t.yes}](reference/${row.name}.md)`, row.name);
     }
   }

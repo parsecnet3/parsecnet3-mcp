@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { listSourceFiles, logicalName } from '../scripts/lib/source-files.ts';
 import test from 'node:test';
 import { assertNoAttemptsBeforeCall, call, listAllTools, runKernelObserved, runKernelStdio } from './helpers/kernel-stdio.mjs';
 import { expectedHeaders, fault, request } from '../test/helpers/expected-xml.mjs';
@@ -97,8 +98,8 @@ for (const version of ['1.1', '1.2']) {
 test('полное tools/list в нескольких кадрах по 32000 байт без сети', async () => {
   // Опорный выбор all: имена файлов деклараций в src/operations (по алфавиту). В профиле с полным набором операторских сеансов все они исполнимы.
   // Ни текущий REGISTRY, ни компилятор выбора не строят ожидание.
-  const modern = readdirSync(new URL('../src/operations/', import.meta.url))
-    .filter((file) => /^[A-Z]\w*\.mjs$/.test(file)).map((file) => file.slice(0, -4)).sort();
+  const modern = listSourceFiles(new URL('../src/operations/', import.meta.url), { recursive: false })
+    .filter((file) => /^[A-Z]\w*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
   const modernSet = new Set(modern);
   assert.ok(NAMES.every((name) => modernSet.has(name)));
   assert.equal(modern.length, 156);

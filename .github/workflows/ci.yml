@@ -58,6 +58,10 @@ jobs:
         with:
           node-version: '26.14.0'
           package-manager-cache: false
+      - name: Install the development tools from the lock file
+        run: npm ci --ignore-scripts
+      - name: Check the types
+        run: npm run typecheck
       - name: Run tests
         run: npm run test
       - name: Run acceptance tests against local mocks

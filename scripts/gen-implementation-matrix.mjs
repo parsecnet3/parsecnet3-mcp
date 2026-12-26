@@ -4,15 +4,17 @@
 //   node scripts/gen-implementation-matrix.mjs --check [--lang en|ru|all] [--file=<path>]
 //   node scripts/gen-implementation-matrix.mjs --write [--lang en|ru|all]
 //   node scripts/gen-implementation-matrix.mjs --print --lang en|ru
-import { access, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { REGISTRY } from '../src/registry.mjs';
 import { REVISION } from '../src/kernel/revision.mjs';
 import { collectRows, compare, parseCli } from './lib/registry-view.mjs';
 import { loadVerification } from './lib/data-files.mjs';
+import { listSourceFiles, logicalName, resolveSourceModule } from './lib/source-files.ts';
 
 const ROOT = new URL('../', import.meta.url);
-const SELF_TEST = 'test/implementation-matrix.test.mjs';
+// The test of the matrix itself is excluded, whatever its extension.
+const SELF_TEST = 'test/implementation-matrix.test';
 const RISK_ORDER = Object.freeze(['read', 'session', 'write', 'security', 'destructive', 'hardware']);
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/g;
 const riskRank = (risk) => { const i = RISK_ORDER.indexOf(risk); return i < 0 ? RISK_ORDER.length : i; };
@@ -29,7 +31,7 @@ export const DICTIONARY = Object.freeze({
     howTo: '**How to read the summary.** It counts distinct names, not adapter files.',
     legend: '"State" and "Risk" follow admission and the labels of the pinned revision. `implemented` — an operation with a module in `src/operations/`; `blocked` — a required dependency is missing; `no adapter` — there is no direct handler. "Session" is the class S0–S3. "Effect" is the `effect` field of the declaration. "Changes data" is about business data, not session state.',
     dependencies: '"Dependencies" concern the method call, not the choice of a name or reading a local page. For S2/S3 the required input references are listed; the server does not obtain them automatically. For S1 the reference is optional: without it an internal sign-in is possible only when the settings allow it. Internal steps and blocking are marked separately.',
-    mentions: '"Files mentioning" is the number of `*.test.mjs` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.',
+    mentions: '"Files mentioning" is the number of `*.test.mjs` and `*.test.ts` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.',
     summary: 'Summary',
     summaryHeader: ['Indicator', 'Count'],
     total: 'SDK names in total', implemented: 'Implemented', blocked: 'Blocked', missing: 'No adapter',
@@ -56,7 +58,7 @@ export const DICTIONARY = Object.freeze({
     howTo: '**Как читать сводку.** Она считает разные имена, а не файлы адаптеров.',
     legend: '«Состояние» и «Риск» — по допуску и меткам закреплённой редакции. `реализовано` — операция с модулем в `src/operations/`; `заблокирована` — нет необходимой зависимости; `нет адаптера` — прямого обработчика нет. «Сеанс» — класс S0–S3. «Эффект» — поле `effect` декларации. «Изменяет данные» описывает бизнес-данные, а не состояние сеанса.',
     dependencies: '«Зависимости» относится к вызову метода, не к выбору имени и не к чтению локальной страницы. У S2/S3 указаны обязательные входные ссылки; сервер не получает их автоматически. У S1 ссылка необязательна: без неё внутренний вход возможен лишь при разрешении в настройках. Внутренние шаги и блокировка отмечаются отдельно.',
-    mentions: '«Файлов с упоминанием» — число файлов `*.test.mjs` в `test/` и `acceptance/`, где встречается точное имя, в том числе в комментарии. Тест самой матрицы исключён. Ненулевое число не доказывает покрытие, а ноль не исключает параметризованного теста.',
+    mentions: '«Файлов с упоминанием» — число файлов `*.test.mjs` и `*.test.ts` в `test/` и `acceptance/`, где встречается точное имя, в том числе в комментарии. Тест самой матрицы исключён. Ненулевое число не доказывает покрытие, а ноль не исключает параметризованного теста.',
     summary: 'Сводка',
     summaryHeader: ['Показатель', 'Число'],
     total: 'Имён SDK всего', implemented: 'Реализовано', blocked: 'Заблокировано', missing: 'Нет адаптера',
@@ -77,26 +79,37 @@ export const DICTIONARY = Object.freeze({
   }),
 });
 
-/** Test files (`*.test.mjs` under test/ and acceptance/, recursively, except the matrix test itself) → sets of identifiers. A name counts as a whole identifier. */
-async function testTokenSets(root = ROOT) {
+/**
+ * The test files counted by the matrix: `*.test.mjs` and `*.test.ts` under test/ and acceptance/ (recursively), except the matrix test itself, as `/`-separated paths, sorted.
+ * A test or helper that exists in both extensions is an error (a logical name has exactly one file).
+ */
+export function listTestFiles(root = ROOT) {
   const files = [];
   for (const dir of ['test', 'acceptance']) {
-    const names = await readdir(new URL(`${dir}/`, root), { recursive: true });
-    for (const name of names) {
-      const path = `${dir}/${String(name).replaceAll('\\', '/')}`;
-      if (path.endsWith('.test.mjs') && path !== SELF_TEST) files.push(path);
+    for (const name of listSourceFiles(new URL(`${dir}/`, root))) {
+      const path = `${dir}/${name}`;
+      if (/\.test\.(?:mjs|ts)$/.test(path) && logicalName(path) !== SELF_TEST) files.push(path);
     }
   }
-  files.sort(compare);
-  return Promise.all(files.map(async (path) => tokensOf(await readFile(new URL(path, root), 'utf8'))));
+  return files.sort(compare);
 }
 
-/** Data of the matrix: a row per registry entry, plus the number of test files that mention the name. */
-export async function collect({ lang, registry = REGISTRY, revision = REVISION, tests, verification = new Map(), referenceExists = (name) => exists(`docs/${lang}/reference/${name}.md`) } = {}) {
-  const sets = tests ?? await testTokenSets();
-  const rows = await collectRows({ registry, revision, exists: referenceExists });
+/** Test files (see listTestFiles) → sets of identifiers. A name counts as a whole identifier. */
+async function testTokenSets(root = ROOT) {
+  return Promise.all(listTestFiles(root).map(async (path) => tokensOf(await readFile(new URL(path, root), 'utf8'))));
+}
+
+/** @typedef {{ name: string, module: string | null, tests: number, [key: string]: unknown }} MatrixRow */
+/**
+ * Data of the matrix: a row per registry entry, plus the number of test files that mention the name. `root` is the repository (a test passes a synthetic one).
+ * @param {{ lang?: 'en' | 'ru', registry?: readonly object[], revision?: object, tests?: Array<Set<string>>, verification?: Map<string, { status: string }>, referenceExists?: (name: string) => Promise<boolean>, root?: URL }} [options]
+ * @returns {Promise<MatrixRow[]>}
+ */
+export async function collect({ lang, registry = REGISTRY, revision = REVISION, tests, verification = new Map(), referenceExists = (name) => exists(`docs/${lang}/reference/${name}.md`), root = ROOT } = {}) {
+  const sets = tests ?? await testTokenSets(root);
+  // The path of an operation module is the one of the file that exists: `src/operations/<name>.mjs` or `.ts` (exactly one), never a path that is not there.
+  const rows = await collectRows({ registry, revision, exists: referenceExists, modulePath: (name) => resolveSourceModule(root, `src/operations/${name}`) });
   for (const row of rows) {
-    if (row.module !== null && !await exists(row.module)) throw new Error(`No module ${row.module}.`);
     const declared = registry.find((entry) => entry.name === row.name).operation;
     if (declared !== undefined && declared.risk !== row.risk) throw new Error(`The risk of the declaration and of the revision differ for ${row.name}.`);
     row.tests = sets.filter((set) => set.has(row.name)).length;

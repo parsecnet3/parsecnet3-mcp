@@ -6,15 +6,17 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.mjs';
+import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
+import { CONTOUR_MASKS, listSourceFiles, resolveSourceModule } from '../scripts/lib/source-files.ts';
 import { ALLOWED_BINARY, auditFiles, auditPaths, auditTree, isTextPath, LABEL_EXCEPTIONS, labelFindings, labelHits, NAME_EXCEPTIONS, PROCESS_EXCEPTIONS, PROCESS_MARKERS, PRIVATE_MARKERS, walkTree } from '../scripts/lib/public-audit.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = p => readFile(new URL(p, root), 'utf8');
 
 test('в поставке нет альтернативных входов, все модули src достижимы из штатного входа', async () => {
-  const files = (await readdir(new URL('src/', root), {recursive:true,withFileTypes:true}))
-    .filter(x => x.isFile() && x.name.endsWith('.mjs'))
-    .map(x => pathToFileURL(join(x.parentPath,x.name)).href);
+  // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл); штатный вход — тот из двух файлов `src/server`, который существует.
+  const files = listSourceFiles(new URL('src/', root)).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
+  assert.ok(files.length > 0);
   const visited = new Set();
   async function visit(url) {
     if (visited.has(url.href)) return;
@@ -22,7 +24,7 @@ test('в поставке нет альтернативных входов, вс
     const text = await readFile(url,'utf8');
     for (const [,dep] of text.matchAll(/(?:\bfrom\s+|\bimport\s*)['"](\.[^'"]+)['"]/g)) await visit(new URL(dep,url));
   }
-  await visit(new URL('src/server.mjs',root));
+  await visit(new URL(resolveSourceModule(root,'src/server'),root));
   assert.deepEqual([...visited].sort(),files.sort());
 });
 
@@ -32,16 +34,22 @@ test('одно значение версии для пакета и метада
   assert.equal(version,'1.0.1');
 });
 
-test('package.json: лицензия, закрытый пакет, без зависимостей; сценарии двух контуров и проверки выпуска', async () => {
+test('package.json: лицензия, закрытый пакет, без runtime-зависимостей и только два одобренных dev-пина (политика зависимостей); сценарии двух контуров и проверки выпуска', async () => {
   const pkg = JSON.parse(await read('package.json'));
   assert.equal(pkg.license,'Apache-2.0');
   assert.equal(pkg.private,true);
   assert.equal(pkg.type,'module');
-  assert.equal(Object.hasOwn(pkg,'dependencies') || Object.hasOwn(pkg,'devDependencies'),false);
+  // Политика зависимостей — одна функция (scripts/lib/dependency-policy.ts), её же вызывает проверка выпуска; отрицательные примеры — test/dependency-policy.test.ts.
+  assert.deepEqual(dependencyProblems(pkg,JSON.parse(await read('package-lock.json'))),[]);
+  for (const key of ['dependencies','optionalDependencies','peerDependencies','bundledDependencies']) assert.equal(Object.hasOwn(pkg,key),false,key);
+  assert.deepEqual(pkg.devDependencies,{'@types/node':'26.6.12',typescript:'6.0.3'});
   assert.deepEqual(pkg.keywords,['mcp','parsecnet','parsecnet3','access-control','soap','stdio']);
   assert.match(pkg.description,/independent local MCP server/i);
   assert.match(pkg.description,/not affiliated/i);
-  for (const name of ['start','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
+  for (const name of ['start','typecheck','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
+  assert.equal(pkg.scripts.typecheck,'tsc --noEmit -p tsconfig.json','компилятор — локальный из node_modules, не npx');
+  // Одна проверенная маска на оба расширения в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).
+  for (const [name,mask] of Object.entries(CONTOUR_MASKS)) assert.ok(pkg.scripts[name].includes(`"${mask}"`),`${name}: маска ${mask}`);
   assert.doesNotMatch(pkg.scripts.test,/test\/sdk|test\/docs|test\/excerpts/,'основной контур не загружает второй контур и контур документации');
   // Without these flags the runner starts one file per core minus one and waits for a hung test forever: the suite is bound by process start-up and loopback
   // I/O, not by cores, and at the default width the time budgets of the transport tests are exceeded.
@@ -51,10 +59,10 @@ test('package.json: лицензия, закрытый пакет, без зав
   assert.match(pkg.scripts['docs:generate'],/gen-reference\.mjs --write/);
 });
 
-test('второй контур не попадает в основной набор: в test/*.test.mjs и acceptance/*.test.mjs нет обращений к SDK и docs', async () => {
+test('второй контур не попадает в основной набор: в test/*.test.{mjs,ts} и acceptance/*.test.{mjs,ts} нет обращений к SDK и docs', async () => {
   const dirs = ['test/','acceptance/'];
   for (const dir of dirs) {
-    for (const file of (await readdir(new URL(dir,root))).filter(name => name.endsWith('.test.mjs') && name !== 'distribution.test.mjs')) {
+    for (const file of (await readdir(new URL(dir,root))).filter(name => /\.test\.(?:mjs|ts)$/.test(name) && name !== 'distribution.test.mjs')) {
       const text = await readFile(new URL(`${dir}${file}`,root),'utf8');
       assert.doesNotMatch(text,/PARSECNET_SDK_WSDL|PARSECNET_EXCERPT_SOURCE|check-excerpts|\.\.\/docs\/|\.\.\/README|IntegrationService\.wsdl|SDK_Interation/,`${dir}${file}`);
     }
@@ -554,7 +562,14 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   const checks = section('checks');
   assert.match(checks, /os: \[ubuntu-latest, windows-latest\]/);
   assert.match(checks, /REQUIRE_LOOPBACK_TLS: '1'/);
-  for (const command of ['npm run test', 'npm run test:acceptance', 'npm run docs:check', 'npm run release:check']) assert.match(checks, new RegExp(`run: ${command}\\s*$`, 'm'), command);
+  for (const command of ['npm ci --ignore-scripts', 'npm run typecheck', 'npm run test', 'npm run test:acceptance', 'npm run docs:check', 'npm run release:check']) assert.match(checks, new RegExp(`run: ${command}\\s*$`, 'm'), command);
+  // The packages are installed from the committed lock file without install scripts, right after Node is set up, and the types are checked before any test runs.
+  assert.match(checks, /- name: Set up Node\.js\n {8}uses: [^\n]+\n {8}with:\n {10}node-version: '26\.14\.0'\n {10}package-manager-cache: false\n {6}- name: Install the development tools from the lock file\n {8}run: npm ci --ignore-scripts\n {6}- name: Check the types\n {8}run: npm run typecheck\n {6}- name: Run tests\n/);
+  assert.equal((checks.match(/npm (?:ci|install)\b/g) ?? []).length, 1, 'одна установка, строго по lock-файлу');
+  assert.doesNotMatch(checks, /npx\b/);
+  // The `hygiene` job installs nothing: the release check reads the lock file as data.
+  assert.doesNotMatch(hygiene, /npm (?:ci|install)\b|npx\b/);
+  assert.doesNotMatch(text, /package-manager-cache: true|cache: ['"]?npm/);
   assert.doesNotMatch(checks, /fetch-depth/);
   assert.match(text, /^permissions:\n {2}contents: read\n/m);
 });

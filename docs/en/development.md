@@ -4,15 +4,26 @@
 
 Work from the project directory with Node.js 26.14.0. Sources use ESM and only built-in runtime dependencies. Keep test inputs synthetic; local checks must not depend on a real ParsecNET endpoint or real credentials.
 
+Run `npm ci --ignore-scripts` once in a fresh checkout: it installs the type checker (see [Supply of the development tools](#supply-of-the-development-tools)). The server itself needs no installation and no `node_modules`.
+
 | Command | Purpose |
 |---|---|
 | `npm start` | Start the stdio process; for a manual pipe or MCP host invoke `node src/server.mjs` directly to avoid launcher output |
-| `npm test` | Run the standard test suite |
-| `npm run test:acceptance` | Run acceptance checks |
+| `npm run typecheck` | Strict type check (`tsc --noEmit`) of the TypeScript files; nothing is built or written |
+| `npm test` | Run the standard test suite (`test/*.test.mjs` and `test/*.test.ts`) |
+| `npm run test:acceptance` | Run acceptance checks (`acceptance/*.test.mjs` and `acceptance/*.test.ts`) |
 | `npm run test:sdk` | Compare with trusted local SDK files; separate from public CI |
 | `npm --silent run test:excerpts -- --source <file-or-folder>` | Compare the public files with passages quoted in your own local Markdown notes; separate from public CI and from `npm test` |
 | `npm run docs:check` | Check generated documentation |
 | `npm run release:check` | Run the release checks |
+
+## Native TypeScript
+
+The project moves to TypeScript that Node.js 26.14.0 runs directly: no build step, no `dist`, no loader (see the [decision](../adr/0007-native-typescript.en.md)). New code and new tests are `.ts` files; imports of `.ts` modules carry the extension and type-only imports use `import type`. Only syntax that can be erased is allowed (no `enum`, `namespace` or parameter properties), `any` and the suppression comments for the type checker are not used. Node.js strips the types without checking them, so `npm run typecheck` is the gate for types. Not yet done: the sources of the server are still `.mjs` and the entry stays `src/server.mjs`; they are renamed in later steps. A module exists in one extension only: the same name as `.mjs` and `.ts` is refused by the checks, never resolved by choice. The test contours take both `*.test.mjs` and `*.test.ts`; a mask that matches nothing fails the release check.
+
+### Supply of the development tools
+
+The only installed packages are development tools, pinned by exact version and by the `integrity` value in the committed `package-lock.json`: `typescript@6.0.3`, `@types/node@26.6.12` and its only dependency `undici-types@8.9.0`. The server has no runtime dependencies. Install only with `npm ci --ignore-scripts` (or `npm install --save-exact --ignore-scripts` when the decision changes); do not run `npx` and do not add a package without a new decision. `npm run release:check` reads the manifest and the lock file as data and fails on a changed pin or integrity value, an extra package, a runtime dependency, a range instead of an exact version, an install script, or a missing lock file; the shape of the CI install step (`npm ci --ignore-scripts`, then the type check) is pinned by `npm test`. The `integrity` values are the ones approved for the project, and the installed tree is checked with `npm audit` and `npm audit signatures`; repeat both after any change of the lock file.
 
 **Excerpt check.** `npm --silent run test:excerpts -- --source <file-or-folder> [--source <...>]` (or `node scripts/test-excerpts.mjs --source <file-or-folder> [--source <...>]`) reads Markdown files you hold locally (a folder is searched recursively) and looks for runs of at least 8 words or 40 characters, after normalization, that a text file of the repository shares with their quoted passages.
 

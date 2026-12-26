@@ -1,0 +1,75 @@
+// Подмена модулей слоя XML/SOAP/кодеков двойниками (test/helpers/kernel-doubles-env.mjs) для модулей `.ts`: хук разрешения узнаёт подменяемый модуль по логическому имени в любом из двух
+// расширений и ведёт на двойник с тем расширением, которое у двойника есть. Контрольная часть различает режимы на настоящих загрузках: при двойнике реальный модуль НЕ выполняется
+// (его побочный эффект не наступает), без двойника — выполняется. Деревья синтетические, во временном каталоге теста.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { createResolveHook } from './helpers/kernel-doubles-env.mjs';
+
+const MARK = 'pn3DoublesHookRealModuleRan';
+
+function withTree<T>(files: Record<string, string>, run: (root: string) => Promise<T> | T): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), 'pn3-doubles-'));
+  for (const [path, text] of Object.entries(files)) {
+    const file = join(root, ...path.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  }
+  return Promise.resolve(run(root)).finally(() => rmSync(root, { recursive: true, force: true }));
+}
+/** Адрес каталога со слешем в конце (так хук отличает каталог от файла). */
+const dirUrl = (root: string, name: string): URL => pathToFileURL(`${join(root, name)}/`);
+const hookFor = (root: string) => createResolveHook({ kernelRoot: dirUrl(root, 'kernel').href, shimsRoot: dirUrl(root, 'shims'), replaced: new Set(['xml', 'types']) });
+const asResolved = (url: string) => ({ url, format: 'module' });
+
+test('хук подмены: `kernel/xml` и `kernel/types` в расширении `.ts` и `.mjs` ведут на двойник с его расширением; остальное не меняется', () => {
+  return withTree({ 'shims/xml.ts': '', 'shims/types.mjs': '' }, (root) => {
+    const resolve = hookFor(root);
+    const urlOf = (...parts: string[]): string => pathToFileURL(join(root, ...parts)).href;
+    const next = (specifier: string): { url: string; format: string } => asResolved(specifier);
+    assert.equal(resolve(urlOf('kernel', 'xml.ts'), {}, next).url, urlOf('shims', 'xml.ts'));
+    assert.equal(resolve(urlOf('kernel', 'xml.mjs'), {}, next).url, urlOf('shims', 'xml.ts'), 'расширение двойника не зависит от расширения реального модуля');
+    assert.equal(resolve(urlOf('kernel', 'types.ts'), {}, next).url, urlOf('shims', 'types.mjs'));
+    assert.equal(resolve(urlOf('kernel', 'types.mjs'), {}, next).url, urlOf('shims', 'types.mjs'));
+    // Не подменяются: другой модуль ядра, модуль с общим началом имени, файл вне ядра, не исходник.
+    for (const untouched of [urlOf('kernel', 'session.ts'), urlOf('kernel', 'xml-helpers.ts'), urlOf('kernel', 'sub', 'xml.ts'), urlOf('other', 'xml.ts'), urlOf('kernel', 'xml.json'), 'node:fs']) {
+      assert.equal(resolve(untouched, {}, next).url, untouched, untouched);
+    }
+  });
+});
+
+test('хук подмены: нет двойника или двойник в двух расширениях — ошибка с именем, а не тихая подмена другим файлом', () => {
+  return withTree({ 'shims/types.mjs': '', 'shims/types.ts': '' }, (root) => {
+    const resolve = hookFor(root);
+    const next = (specifier: string): { url: string; format: string } => asResolved(specifier);
+    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'xml.ts')).href, {}, next), /No module xml\.\(mjs\|ts\)/);
+    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'types.ts')).href, {}, next), /The module types exists in two extensions: types\.mjs \+ types\.ts/);
+  });
+});
+
+test('контроль режимов на настоящей загрузке: при двойнике реальный `.ts` не выполняется и потребитель получает двойник; без хука выполняется реальный', async () => {
+  const files = {
+    'kernel/xml.ts': `Reflect.set(globalThis, '${MARK}', true);\nexport const kind: string = 'real';\n`,
+    'shims/xml.ts': "export const kind: string = 'double';\n",
+    'with-double.ts': "import { kind } from './kernel/xml.ts';\nexport { kind };\n",
+    'without-double.ts': "import { kind } from './kernel/xml.ts';\nexport { kind };\n",
+  };
+  await withTree(files, async (root) => {
+    Reflect.deleteProperty(globalThis, MARK);
+    const handle = registerHooks({ resolve: hookFor(root) });
+    try {
+      const doubled: { kind: string } = await import(pathToFileURL(join(root, 'with-double.ts')).href);
+      assert.equal(doubled.kind, 'double', 'потребитель получил двойник');
+      assert.equal(Reflect.get(globalThis, MARK), undefined, 'реальный модуль не выполнялся');
+    } finally { handle.deregister(); }
+    // Контроль: тот же импорт без хука выполняет реальный модуль — признак виден, различие режимов настоящее.
+    const real: { kind: string } = await import(pathToFileURL(join(root, 'without-double.ts')).href);
+    assert.equal(real.kind, 'real');
+    assert.equal(Reflect.get(globalThis, MARK), true, 'без хука реальный модуль выполнился');
+    Reflect.deleteProperty(globalThis, MARK);
+  });
+});

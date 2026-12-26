@@ -12,10 +12,11 @@ Issues and pull requests are welcome in English or Russian. Follow the [Code of 
 
 ## Local checks
 
-Use Node.js **26.14.0**. No package installation is needed. Use only synthetic inputs and local mocks. Do not connect a test to a real ParsecNET installation or controller. Make OpenSSL available on `PATH` for the TLS fixtures and set `REQUIRE_LOOPBACK_TLS=1` for the test runs so a skipped TLS check is a failure.
+Use Node.js **26.14.0**. The server needs no installation; for the checks run `npm ci --ignore-scripts` once (it installs the pinned type checker, see [Development](docs/en/development.md#supply-of-the-development-tools)) and `npm run typecheck` before a pull request. New code and new tests are TypeScript (`.ts`), see the [decision](docs/adr/0007-native-typescript.en.md). Use only synthetic inputs and local mocks. Do not connect a test to a real ParsecNET installation or controller. Make OpenSSL available on `PATH` for the TLS fixtures and set `REQUIRE_LOOPBACK_TLS=1` for the test runs so a skipped TLS check is a failure.
 
 ```text
 node --test
+npm run typecheck
 npm run test
 npm run test:acceptance
 npm run docs:check
@@ -29,7 +30,7 @@ npm run release:check
 Two CI jobs run on every pull request, and on pushes to `main`:
 
 - **`hygiene`** (Ubuntu) runs `node scripts/release-check.mjs --skip-tests`: the audit of the tree (private markers, internal labels, line endings), the required files, the package links and the generated pages. On a pull request it also runs the DCO check, `bash scripts/check-dco.sh <base> <head>`, which requires a `Signed-off-by: Name <email>` line in every non-merge commit of the pull request. To repair a missing sign-off, run `git rebase --signoff origin/main` (or `git commit -s --amend` for the last commit) and push the branch again.
-- **`checks`** (Ubuntu and Windows) runs `npm run test`, `npm run test:acceptance`, `npm run docs:check` and `npm run release:check`, with `REQUIRE_LOOPBACK_TLS=1`.
+- **`checks`** (Ubuntu and Windows) installs the development tools with `npm ci --ignore-scripts`, then runs `npm run typecheck`, `npm run test`, `npm run test:acceptance`, `npm run docs:check` and `npm run release:check`, with `REQUIRE_LOOPBACK_TLS=1`.
 
 A pull request is merged only when both jobs have passed. Pull requests are merged with **squash**: the branch becomes one commit on `main`, so keep the pull request title in the Conventional Commits form.
 
@@ -51,10 +52,11 @@ Issues и PR можно оформлять на русском или англи
 
 ### Локальные проверки
 
-Используйте Node.js **26.14.0**. Устанавливать пакеты не нужно. Используйте только синтетические данные и локальные макеты. Не подключайте тесты к действующим установкам ParsecNET или контроллерам. Для TLS-макетов нужен OpenSSL в `PATH`; задайте `REQUIRE_LOOPBACK_TLS=1` при запуске тестов, чтобы пропуск TLS-проверки считался ошибкой.
+Используйте Node.js **26.14.0**. Серверу установка не нужна; для проверок один раз выполните `npm ci --ignore-scripts` (ставится закреплённое средство проверки типов, см. [Разработка](docs/ru/development.md#поставка-инструментов-разработки)), а перед PR — `npm run typecheck`. Новый код и новые тесты пишутся на TypeScript (`.ts`), см. [решение](docs/adr/0007-native-typescript.ru.md). Используйте только синтетические данные и локальные макеты. Не подключайте тесты к действующим установкам ParsecNET или контроллерам. Для TLS-макетов нужен OpenSSL в `PATH`; задайте `REQUIRE_LOOPBACK_TLS=1` при запуске тестов, чтобы пропуск TLS-проверки считался ошибкой.
 
 ```text
 node --test
+npm run typecheck
 npm run test
 npm run test:acceptance
 npm run docs:check
@@ -68,7 +70,7 @@ npm run release:check
 На каждый PR, а также на пуши в `main`, запускаются две задачи CI:
 
 - **`hygiene`** (Ubuntu) выполняет `node scripts/release-check.mjs --skip-tests`: аудит дерева (частные маркеры, внутренние метки, окончания строк), обязательные файлы, ссылки пакета и сгенерированные страницы. Для PR дополнительно запускается проверка DCO, `bash scripts/check-dco.sh <база> <голова>`: в каждом не-merge коммите PR должна быть строка `Signed-off-by: Имя <email>`. Чтобы добавить пропущенную отметку, выполните `git rebase --signoff origin/main` (или `git commit -s --amend` для последнего коммита) и отправьте ветку заново.
-- **`checks`** (Ubuntu и Windows) выполняет `npm run test`, `npm run test:acceptance`, `npm run docs:check` и `npm run release:check` при `REQUIRE_LOOPBACK_TLS=1`.
+- **`checks`** (Ubuntu и Windows) ставит инструменты разработки через `npm ci --ignore-scripts`, затем выполняет `npm run typecheck`, `npm run test`, `npm run test:acceptance`, `npm run docs:check` и `npm run release:check` при `REQUIRE_LOOPBACK_TLS=1`.
 
 PR сливается, только когда обе задачи прошли. PR сливаются через **squash**: ветка становится одним коммитом в `main`, поэтому оформляйте заголовок PR по Conventional Commits.
 
