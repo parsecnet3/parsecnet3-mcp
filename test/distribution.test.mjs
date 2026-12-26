@@ -26,10 +26,10 @@ test('в поставке нет альтернативных входов, вс
   assert.deepEqual([...visited].sort(),files.sort());
 });
 
-test('одно значение версии для пакета и метаданных; публичный выпуск 1.0.0', async () => {
+test('одно значение версии для пакета и метаданных; публичный выпуск 1.0.1', async () => {
   const {version} = JSON.parse(await read('package.json'));
   assert.equal(SERVER_VERSION,version);
-  assert.equal(version,'1.0.0');
+  assert.equal(version,'1.0.1');
 });
 
 test('package.json: лицензия, закрытый пакет, без зависимостей; сценарии двух контуров и проверки выпуска', async () => {

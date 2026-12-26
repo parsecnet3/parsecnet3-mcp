@@ -356,7 +356,7 @@ test('итоговый policy.enabled действует одинаково в t
 test('версии: общая meta, package.json и версия в initialize согласованы', async () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const { SERVER_VERSION } = await import('../src/meta.mjs');
-  assert.equal(SERVER_VERSION, '1.0.0');
+  assert.equal(SERVER_VERSION, '1.0.1');
   assert.equal(pkg.version, SERVER_VERSION);
   const { server } = makeServer();
   assert.equal((await send(server, INIT)).result.serverInfo.version, SERVER_VERSION);

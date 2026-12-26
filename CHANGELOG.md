@@ -6,6 +6,12 @@ All notable changes are documented here. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-26
+
+### Fixed
+
+- Tests for the `tls-ca-file` path rules assumed Windows path semantics and failed on Linux; they now assert the documented behavior per platform. No change to the server code or its behavior; the only change visible to a client is the reported server version. / Тесты правил пути `tls-ca-file` исходили из семантики Windows и падали на Linux; теперь они проверяют документированное поведение для каждой платформы. Код сервера и его поведение не менялись; клиент видит только новое значение версии сервера.
+
 ## [1.0.0] - 2026-12-24
 
 First public release. / Первый публичный релиз.
