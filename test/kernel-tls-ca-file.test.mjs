@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { getCACertificates } from 'node:tls';
 import test from 'node:test';
 import { parseLaunch } from '../src/kernel/config.mjs';
@@ -23,6 +23,7 @@ import { makeCertificates, startTlsServer } from './helpers/tls-fixture.mjs';
 const ENDPOINT = 'https://127.0.0.1:8443/IntegrationService.asmx';
 const refusal = (code, flag) => (error) => error instanceof LaunchRefusal && error.code === code && error.flag === flag;
 const BEGIN = '-----BEGIN CERTIFICATE-----', END = '-----END CERTIFICATE-----';
+const WIN = process.platform === 'win32';
 
 async function withCerts(t, names, body) {
   let material;
@@ -50,9 +51,11 @@ test('ca_path_relative_to_config: относительный путь tls-ca-fil
       };
       assert.equal(process.cwd().startsWith(join(root, 'conf')), false, 'рабочий каталог — не каталог файла настроек');
       assert.deepEqual([...(await launch({ 'tls-ca-file': 'sub/ca.pem' })).config.tlsCa], [new (await import('node:crypto')).X509Certificate(certs.A.certPem).toString()]);
-      assert.equal((await launch({ 'tls-ca-file': 'sub\\ca.pem' })).config.tlsCa.length, 1, 'обратная косая черта Windows');
+      if (WIN) assert.equal((await launch({ 'tls-ca-file': 'sub\\ca.pem' })).config.tlsCa.length, 1, 'обратная косая черта Windows (на POSIX — обычный символ имени)');
       assert.equal((await launch({ 'tls-ca-file': './sub/../up.pem' })).config.tlsCa.length, 1, 'точечные сегменты внутри каталога файла');
-      assert.equal((await launch({ 'tls-ca-file': certs.B.certFile })).config.tlsCa.length, 1, 'абсолютный путь');
+      // полный локальный путь допустим только с диском Windows; абсолютный путь POSIX отвергается по документированному правилу (docs/*/configuration.md)
+      if (WIN) assert.equal((await launch({ 'tls-ca-file': certs.B.certFile })).config.tlsCa.length, 1, 'абсолютный путь');
+      else await assert.rejects(launch({ 'tls-ca-file': certs.B.certFile }), refusal('config_invalid_value', 'tls-ca-file'));
       // путь от рабочего каталога не используется: файла рядом с cwd нет
       await assert.rejects(launch({ 'tls-ca-file': join('conf', 'sub', 'ca.pem') }), refusal('config_unreadable', 'tls-ca-file'));
       await assert.rejects(launch({ 'tls-ca-file': 'missing.pem' }), (error) => { noLeak(error, 'missing.pem', root); return refusal('config_unreadable', 'tls-ca-file')(error); });
@@ -87,9 +90,11 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
       ['хвост 5 байт после DER', wrap(Buffer.concat([der, Buffer.from('trail')]).toString('base64'))],
       ['хвост — второй DER', wrap(Buffer.concat([der, der]).toString('base64'))],
     ]);
+    // абсолютный путь допустим только с диском Windows; на POSIX читаем тот же файл относительным путём от каталога файла настроек
+    const ref = (file) => (WIN ? file : relative(dir, file) || '.');
     for (const [name, text] of bad) {
       assert.throws(() => parseCaPem(text), refusal('config_invalid_value', 'tls-ca-file'), name);
-      const file = await write('case.pem', text);
+      const file = ref(await write('case.pem', text));
       await assert.rejects(readCaFile(join(dir, 'c.json'), file), (error) => { noLeak(error, file, body.slice(10, 30), 'trailer'); return refusal('config_invalid_value', 'tls-ca-file')(error); }, name);
     }
     // допустимые формы: один блок, цепочка, 64 блока, пустые строки между блоками, CRLF, строки тела другой ширины
@@ -102,9 +107,9 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
     assert.ok(parseCaPem(`${a}${b}`).every((pem) => pem.startsWith(BEGIN)));
     assert.ok(Object.isFrozen(parseCaPem(a)));
     // не UTF-8, слишком большой файл, каталог и устройство
-    await assert.rejects(readCaFile(join(dir, 'c.json'), await write('bin.pem', Buffer.from([0xff, 0xfe, 0x00, 0x80]))), refusal('config_invalid_value', 'tls-ca-file'));
-    await assert.rejects(readCaFile(join(dir, 'c.json'), await write('big.pem', `${a}${'#'.repeat(1024 * 1024)}`)), refusal('config_too_large', 'tls-ca-file'));
-    await assert.rejects(readCaFile(join(dir, 'c.json'), dir), refusal('config_unreadable', 'tls-ca-file'));
+    await assert.rejects(readCaFile(join(dir, 'c.json'), ref(await write('bin.pem', Buffer.from([0xff, 0xfe, 0x00, 0x80])))), refusal('config_invalid_value', 'tls-ca-file'));
+    await assert.rejects(readCaFile(join(dir, 'c.json'), ref(await write('big.pem', `${a}${'#'.repeat(1024 * 1024)}`))), refusal('config_too_large', 'tls-ca-file'));
+    await assert.rejects(readCaFile(join(dir, 'c.json'), ref(dir)), refusal('config_unreadable', 'tls-ca-file'));
     // имя устройства — обычный относительный путь, отвергает ФС-слой (config_unreadable); UNC и потоки NTFS отвергает классификация до ФС (config_invalid_value)
     await assert.rejects(readCaFile(join(dir, 'c.json'), 'CON'), refusal('config_unreadable', 'tls-ca-file'));
     for (const path of ['\\\\host\\share\\ca.pem', 'ca.pem:stream']) await assert.rejects(readCaFile(join(dir, 'c.json'), path), refusal('config_invalid_value', 'tls-ca-file'));
