@@ -13,10 +13,13 @@ const REQUIRED_FILES = ['LICENSE', 'NOTICE', 'README.md', 'README.ru.md', 'SECUR
   '.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/ci.yml', 'scripts/check-dco.sh',
   '.node-version', 'package.json', 'data/function-risk.json', 'data/sdk-release.json', 'data/verification.json', 'data/README.md', 'docs/en/index.md', 'docs/ru/index.md'];
 const results = [];
-const record = (step, problems) => { results.push({ step, problems }); console.log(`${problems.length === 0 ? 'PASS' : 'FAIL'}  ${step}`); for (const problem of problems.slice(0, 40)) console.log(`        ${problem}`); if (problems.length > 40) console.log(`        … and ${problems.length - 40} more`); };
+const record = (step, problems) => { results.push({ step, problems }); console.log(`${problems.length === 0 ? 'PASS' : 'FAIL'}  ${step}`); for (const problem of problems.slice(0, 80)) console.log(`        ${problem}`); if (problems.length > 80) console.log(`        … and ${problems.length - 80} more`); };
 const run = (args) => {
   const child = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: STEP_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, REQUIRE_LOOPBACK_TLS: '1' } }); // a release run never skips the TLS scenarios
-  const tail = `${child.stdout ?? ''}${child.stderr ?? ''}`.trim().split('\n').slice(-12);
+  const lines = `${child.stdout ?? ''}${child.stderr ?? ''}`.trim().split('\n');
+  // The test reporter prints a `failing tests:` section at the end; show it (names and assertions) instead of only the last lines of a stack trace.
+  const section = lines.findIndex((line) => /\bfailing tests:/.test(line));
+  const tail = section >= 0 ? lines.slice(section, section + 60) : lines.slice(-12);
   return child.status === 0 && child.error === undefined ? [] : [`exit ${child.status ?? child.signal ?? child.error?.message}`, ...tail];
 };
 
