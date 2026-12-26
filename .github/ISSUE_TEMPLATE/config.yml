@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately / Сообщить об уязвимости приватно
+    url: https://github.com/parsecnet3/parsecnet3-mcp/security/advisories/new
+    about: Vulnerabilities are not reported in an issue. / Об уязвимостях не сообщают через issue.
+  - name: Questions and ideas / Вопросы и идеи
+    url: https://github.com/parsecnet3/parsecnet3-mcp/discussions
+    about: Ask a question or discuss an idea in Discussions. / Задайте вопрос или обсудите идею в Discussions.

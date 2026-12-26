@@ -1,0 +1,7 @@
+# Stock phrases of this project's own published texts (warnings, messages, error hints). Local notes quote them as well, so the detector of copied excerpts
+# (scripts/check-excerpts.mjs) masks them on both sides; they are not vendor text. One phrase per line; punctuation and case do not matter. Blank lines and # lines are ignored.
+могут сохраниться в истории чата и журналах хоста
+опускается с предупреждением service message omitted
+code service key omitted message служебное поле опущено
+invalid arguments с подсказкой опустите поле
+mcp не пересчитывает зону и не нормализует

@@ -1,0 +1,24 @@
+{
+  "name": "parsecnet3-local-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Independent local MCP server for the ParsecNET 3 integration SDK. Not affiliated with the manufacturer.",
+  "keywords": ["mcp", "parsecnet", "parsecnet3", "access-control", "soap", "stdio"],
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/parsecnet3/parsecnet3-mcp.git" },
+  "bugs": { "url": "https://github.com/parsecnet3/parsecnet3-mcp/issues" },
+  "homepage": "https://github.com/parsecnet3/parsecnet3-mcp#readme",
+  "type": "module",
+  "engines": { "node": "26.14.0" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test --test-concurrency=8 --test-timeout=240000 \"test/*.test.mjs\"",
+    "test:acceptance": "node --test --test-concurrency=8 --test-timeout=240000 \"acceptance/*.test.mjs\"",
+    "test:sdk": "node scripts/test-sdk.mjs",
+    "test:excerpts": "node scripts/test-excerpts.mjs",
+    "test:docs": "node --test --test-timeout=240000 \"test/docs/*.test.mjs\"",
+    "docs:check": "node scripts/gen-reference.mjs --check && node scripts/gen-catalog.mjs --check && node scripts/gen-implementation-matrix.mjs --check",
+    "docs:generate": "node scripts/gen-reference.mjs --write && node scripts/gen-catalog.mjs --write && node scripts/gen-implementation-matrix.mjs --write",
+    "release:check": "node scripts/release-check.mjs"
+  }
+}

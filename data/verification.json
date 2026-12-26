@@ -1,0 +1,509 @@
+{
+  "format": 1,
+  "operations": {
+    "ActivateVisitorRequest": {
+      "status": "confirmed"
+    },
+    "AddBioIdentifier": {
+      "status": "confirmed"
+    },
+    "AddPersonIdentifier": {
+      "status": "confirmed"
+    },
+    "AddPersonScheduleFix": {
+      "status": "confirmed"
+    },
+    "AddSubAccessGroup": {
+      "status": "confirmed"
+    },
+    "AddToBlackList": {
+      "status": "confirmed"
+    },
+    "BlockPerson": {
+      "status": "confirmed"
+    },
+    "ChangePersonIdentifier": {
+      "status": "confirmed"
+    },
+    "CheckRole": {
+      "status": "confirmed"
+    },
+    "CloseAllActiveVisitorRequests": {
+      "status": "confirmed"
+    },
+    "CloseEventHistorySession": {
+      "status": "confirmed"
+    },
+    "CloseOrgUnitEditingSession": {
+      "status": "confirmed"
+    },
+    "ClosePersonEditingSession": {
+      "status": "confirmed"
+    },
+    "CloseSession": {
+      "status": "confirmed"
+    },
+    "CloseVisitorRequest": {
+      "status": "confirmed"
+    },
+    "ContinueSession": {
+      "status": "confirmed"
+    },
+    "CreateAccessGroup": {
+      "status": "confirmed"
+    },
+    "CreateAccessSchedule": {
+      "status": "confirmed"
+    },
+    "CreateAdvancedQRGroup": {
+      "status": "confirmed"
+    },
+    "CreateOrgUnit": {
+      "status": "confirmed"
+    },
+    "CreatePassageRole": {
+      "status": "confirmed"
+    },
+    "CreatePerson": {
+      "status": "confirmed"
+    },
+    "CreateStockIdentifier": {
+      "status": "confirmed"
+    },
+    "CreateTempAccessGroup": {
+      "status": "confirmed"
+    },
+    "CreateVehicle": {
+      "status": "confirmed"
+    },
+    "CreateVehicleAccessGroup": {
+      "status": "confirmed"
+    },
+    "CreateVehicleTempAccessGroup": {
+      "status": "confirmed"
+    },
+    "CreateVisitor": {
+      "status": "confirmed"
+    },
+    "CreateVisitorRequest": {
+      "status": "confirmed"
+    },
+    "CreateWorktimeSchedule": {
+      "status": "confirmed"
+    },
+    "DeleteAccessGroup": {
+      "status": "confirmed"
+    },
+    "DeleteAdvancedQRGroup": {
+      "status": "confirmed"
+    },
+    "DeleteBioIdentifier": {
+      "status": "confirmed"
+    },
+    "DeleteHolidays": {
+      "status": "confirmed"
+    },
+    "DeleteIdentifier": {
+      "status": "confirmed"
+    },
+    "DeleteIssuedVisitorRequest": {
+      "status": "confirmed"
+    },
+    "DeleteOrgUnit": {
+      "status": "confirmed"
+    },
+    "DeletePassageRole": {
+      "status": "confirmed"
+    },
+    "DeletePerson": {
+      "status": "confirmed"
+    },
+    "DeletePersonBioIdentifier": {
+      "status": "confirmed"
+    },
+    "DeletePersonScheduleFix": {
+      "status": "confirmed"
+    },
+    "DeleteSchedule": {
+      "status": "confirmed"
+    },
+    "DeleteScheduleDays": {
+      "status": "confirmed"
+    },
+    "DeleteStockIdentifier": {
+      "status": "confirmed"
+    },
+    "DeleteSubAccessGroup": {
+      "status": "confirmed"
+    },
+    "EventsSubscribe": {
+      "status": "confirmed"
+    },
+    "EventsSubscribeCheck": {
+      "status": "confirmed"
+    },
+    "EventsUnsubscribe": {
+      "status": "confirmed"
+    },
+    "EventsUnsubscribeUrl": {
+      "status": "confirmed"
+    },
+    "FindInBlackList": {
+      "status": "confirmed"
+    },
+    "FindPeople": {
+      "status": "confirmed"
+    },
+    "FindPersonByIdentifier": {
+      "status": "confirmed"
+    },
+    "FindVehicle": {
+      "status": "confirmed"
+    },
+    "FindVisitorRequest": {
+      "status": "confirmed"
+    },
+    "FindVisitors": {
+      "status": "confirmed"
+    },
+    "GenerateAdvancedParsecQRCode": {
+      "status": "conditional",
+      "reason": {
+        "en": "Both SOAP versions returned a response; a reader did not verify the content of the QR code.",
+        "ru": "На обеих версиях SOAP получен ответ; содержимое QR-кода считывателем не проверялось."
+      }
+    },
+    "GenerateParsecQRCode": {
+      "status": "conditional",
+      "reason": {
+        "en": "Both SOAP versions returned a response; a reader did not verify the content of the QR code.",
+        "ru": "На обеих версиях SOAP получен ответ; содержимое QR-кода считывателем не проверялось."
+      }
+    },
+    "GetAcceptedVisitorRequests": {
+      "status": "confirmed"
+    },
+    "GetAccessGroups": {
+      "status": "confirmed"
+    },
+    "GetAccessSchedules": {
+      "status": "confirmed"
+    },
+    "GetAdvancedQRGroups": {
+      "status": "confirmed"
+    },
+    "GetAllBioIdentifiers": {
+      "status": "confirmed"
+    },
+    "GetAllStockIdentifiers": {
+      "status": "confirmed"
+    },
+    "GetAnyData": {
+      "status": "not_called",
+      "reason": {
+        "en": "Not called on either SOAP version.",
+        "ru": "Не вызывалась ни на одной из версий SOAP."
+      }
+    },
+    "GetBlackList": {
+      "status": "confirmed"
+    },
+    "GetCardCodeFromUID": {
+      "status": "confirmed"
+    },
+    "GetDomains": {
+      "status": "confirmed"
+    },
+    "GetEventHistoryResult": {
+      "status": "confirmed"
+    },
+    "GetEventHistoryResultCount": {
+      "status": "confirmed"
+    },
+    "GetEvents": {
+      "status": "confirmed"
+    },
+    "GetFreeStockIdentifier": {
+      "status": "confirmed"
+    },
+    "GetHardwareEvents": {
+      "status": "confirmed"
+    },
+    "GetHardwareEventsResolved": {
+      "status": "confirmed"
+    },
+    "GetHardwareState": {
+      "status": "confirmed"
+    },
+    "GetHolidays": {
+      "status": "confirmed"
+    },
+    "GetIdentifierExtraData": {
+      "status": "confirmed"
+    },
+    "GetInheritedAccessGroups": {
+      "status": "confirmed"
+    },
+    "GetIssuedVisitorRequests": {
+      "status": "confirmed"
+    },
+    "GetLicenseDongleInfo": {
+      "status": "confirmed"
+    },
+    "GetMultipleBioIdentifiers": {
+      "status": "confirmed"
+    },
+    "GetMultiplePersons": {
+      "status": "confirmed"
+    },
+    "GetObjectName": {
+      "status": "confirmed"
+    },
+    "GetOrgUnit": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitSubItems": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitSubItemsHierarhyWithPersons": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitSubItemsHierarhyWithVehicle": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitSubItemsHierarhyWithVisitors": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitsHierarhy": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitsHierarhyWithPersons": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitsHierarhyWithVehicle": {
+      "status": "confirmed"
+    },
+    "GetOrgUnitsHierarhyWithVisitors": {
+      "status": "confirmed"
+    },
+    "GetPassageRoles": {
+      "status": "confirmed"
+    },
+    "GetPerson": {
+      "status": "confirmed"
+    },
+    "GetPersonBioIdentifiers": {
+      "status": "confirmed"
+    },
+    "GetPersonExtraFieldTemplates": {
+      "status": "confirmed"
+    },
+    "GetPersonExtraFieldValue": {
+      "status": "confirmed"
+    },
+    "GetPersonExtraFieldValueString": {
+      "status": "confirmed"
+    },
+    "GetPersonExtraFieldValues": {
+      "status": "confirmed"
+    },
+    "GetPersonIdentifiers": {
+      "status": "confirmed"
+    },
+    "GetPersonScheduleFixes": {
+      "status": "confirmed"
+    },
+    "GetPersonVisitorRequests": {
+      "status": "confirmed"
+    },
+    "GetPersonWorktimeSchedule": {
+      "status": "confirmed"
+    },
+    "GetPersonsChangedAfter": {
+      "status": "confirmed"
+    },
+    "GetPersonsDeletedAfter": {
+      "status": "confirmed"
+    },
+    "GetRootOrgUnit": {
+      "status": "confirmed"
+    },
+    "GetRootTerritory": {
+      "status": "confirmed"
+    },
+    "GetSchedule": {
+      "status": "confirmed"
+    },
+    "GetScheduleDetails": {
+      "status": "confirmed"
+    },
+    "GetScheduleIntervals": {
+      "status": "confirmed"
+    },
+    "GetSubAccessGroups": {
+      "status": "confirmed"
+    },
+    "GetTerritoriesHierarhy": {
+      "status": "confirmed"
+    },
+    "GetTerritory": {
+      "status": "confirmed"
+    },
+    "GetTerritorySubItems": {
+      "status": "confirmed"
+    },
+    "GetTransactionClasses": {
+      "status": "confirmed"
+    },
+    "GetTransactionTypes": {
+      "status": "confirmed"
+    },
+    "GetUnique4bCardCode": {
+      "status": "confirmed"
+    },
+    "GetVehicleExtraFieldTemplates": {
+      "status": "confirmed"
+    },
+    "GetVersion": {
+      "status": "confirmed"
+    },
+    "GetVisitorExtraFieldTemplates": {
+      "status": "confirmed"
+    },
+    "GetVisitorRequest": {
+      "status": "confirmed"
+    },
+    "GetVisitorRequestWithAudit": {
+      "status": "confirmed"
+    },
+    "GetVisitorRequests": {
+      "status": "confirmed"
+    },
+    "GetWorktimeSchedules": {
+      "status": "confirmed"
+    },
+    "LicenseGetComponent": {
+      "status": "conditional",
+      "reason": {
+        "en": "Only the negative branch was exercised; the positive branch was not verified.",
+        "ru": "Проверена только отрицательная ветка; положительная ветка не проверялась."
+      }
+    },
+    "LicenseGetComponentInfo": {
+      "status": "conditional",
+      "reason": {
+        "en": "Only the negative branch was exercised; the positive branch was not verified.",
+        "ru": "Проверена только отрицательная ветка; положительная ветка не проверялась."
+      }
+    },
+    "LicenseRegisterFeatureObject": {
+      "status": "conditional",
+      "reason": {
+        "en": "Only the negative branch was exercised; the positive branch was not verified.",
+        "ru": "Проверена только отрицательная ветка; положительная ветка не проверялась."
+      }
+    },
+    "LicenseRegisterServer": {
+      "status": "conditional",
+      "reason": {
+        "en": "Only the negative branch was exercised; the positive branch was not verified.",
+        "ru": "Проверена только отрицательная ветка; положительная ветка не проверялась."
+      }
+    },
+    "OpenEventHistorySession": {
+      "status": "confirmed"
+    },
+    "OpenOrgUnitEditingSession": {
+      "status": "confirmed"
+    },
+    "OpenPersonEditingSession": {
+      "status": "confirmed"
+    },
+    "OpenSession": {
+      "status": "confirmed"
+    },
+    "OpenSessionWithInLocale": {
+      "status": "confirmed"
+    },
+    "PersonSearch": {
+      "status": "confirmed"
+    },
+    "RemoveFromBlackList": {
+      "status": "confirmed"
+    },
+    "SaveBioIdentifier": {
+      "status": "confirmed"
+    },
+    "SaveOrgUnit": {
+      "status": "confirmed"
+    },
+    "SavePassageRole": {
+      "status": "confirmed"
+    },
+    "SavePerson": {
+      "status": "confirmed"
+    },
+    "SavePersonScheduleFix": {
+      "status": "confirmed"
+    },
+    "SaveSchedule": {
+      "status": "confirmed"
+    },
+    "SaveVisitorRequest": {
+      "status": "confirmed"
+    },
+    "SendHardwareCommand": {
+      "status": "conditional",
+      "reason": {
+        "en": "A successful service receipt was obtained; physical execution was not confirmed independently by software. Command variants other than the open commands, including `8`, `16`, `32` and `64`, were not run; the behavior of those variants is unverified.",
+        "ru": "Получена успешная квитанция службы; физическое выполнение независимо программными средствами не подтверждено. Варианты команд, кроме команд открытия, включая `8`, `16`, `32` и `64`, не выполнялись; поведение этих вариантов не проверено."
+      }
+    },
+    "SendVerificationCommand": {
+      "status": "not_called",
+      "reason": {
+        "en": "Not called on either SOAP version.",
+        "ru": "Не вызывалась ни на одной из версий SOAP."
+      }
+    },
+    "SetHolidays": {
+      "status": "confirmed"
+    },
+    "SetIdentifierExtraData": {
+      "status": "confirmed"
+    },
+    "SetIdentifierPrivileges": {
+      "status": "confirmed"
+    },
+    "SetInheritedAccessGroups": {
+      "status": "confirmed"
+    },
+    "SetPersonExtraFieldValue": {
+      "status": "confirmed"
+    },
+    "SetPersonExtraFieldValues": {
+      "status": "confirmed"
+    },
+    "SetPersonOrgUnit": {
+      "status": "confirmed"
+    },
+    "SetPersonPhoto": {
+      "status": "confirmed"
+    },
+    "SetPersonWorktimeSchedule": {
+      "status": "confirmed"
+    },
+    "SetScheduleDays": {
+      "status": "confirmed"
+    },
+    "SetScheduleFix": {
+      "status": "confirmed"
+    },
+    "UnblockPerson": {
+      "status": "confirmed"
+    },
+    "ValidateExtraFieldValue": {
+      "status": "confirmed"
+    }
+  }
+}

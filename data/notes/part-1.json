@@ -1,0 +1,210 @@
+{
+  "ActivateVisitorRequest": {
+    "purpose": {"en": "Issues a pass from the pass office pool against an approved visitor request and activates the request.", "ru": "Выдаёт пропуск из пула бюро пропусков по одобренной заявке посетителя и активирует заявку."},
+    "notes": {"en": ["The response does not include the new request status.", "Not verified: how the service handles an omitted, empty, or already assigned `cardCode`, or when the pass takes effect at controllers."], "ru": ["Ответ не содержит нового статуса заявки.", "Не проверено: как служба обрабатывает пропущенный, пустой или уже назначенный `cardCode` и когда пропуск начинает действовать на контроллерах."]}
+  },
+  "AddBioIdentifier": {
+    "purpose": {"en": "Adds a biometric identifier record for an access subject.", "ru": "Добавляет запись биометрического идентификатора субъекта доступа."},
+    "notes": {"en": ["`BIO_DESCRIPTOR` carries a base64-encoded biometric template. Treat it as sensitive personal data.", "Not verified: supported template formats and sizes, the meaning of the returned GUID, and how the service handles duplicates."], "ru": ["`BIO_DESCRIPTOR` содержит биометрический шаблон в base64. Это чувствительные персональные данные.", "Не проверено: поддерживаемые форматы и размеры шаблонов, назначение возвращаемого GUID и обработка дубликатов службой."]}
+  },
+  "AddPersonIdentifier": {
+    "purpose": {"en": "Adds an identifier to an access subject or updates one already assigned to that subject.", "ru": "Назначает субъекту доступа идентификатор; если такой уже закреплён за ним, обновляет его параметры."},
+    "notes": {"en": ["Requires `personEditRef` from `OpenPersonEditingSession`; MCP keeps the reference after success.", "The service ignores `PRIVILEGE_MASK` in this call.", "Not verified: how the service matches existing identifiers or handles a code assigned to someone else."], "ru": ["Нужна ссылка `personEditRef` из `OpenPersonEditingSession`; после успеха MCP сохраняет ссылку.", "Служба игнорирует `PRIVILEGE_MASK` в этом вызове.", "Не проверено: как служба находит существующий идентификатор и что делает с кодом, назначенным другому субъекту."]}
+  },
+  "AddPersonScheduleFix": {
+    "purpose": {"en": "Adds a timekeeping adjustment for an employee over a specified interval.", "ru": "Добавляет поправку к учёту рабочего времени сотрудника за указанный интервал."},
+    "notes": {"en": ["On success, `Value` contains the adjustment GUID. Avoid putting sensitive information in `COMMENT` if the host retains tool history.", "Not verified: how the service handles an omitted `fix` or a previously used `FIX_ID`."], "ru": ["При успехе `Value` содержит GUID поправки. Если хост хранит историю вызовов, не включайте чувствительные сведения в `COMMENT`.", "Не проверено: как служба обрабатывает пропущенный `fix` и уже использованный `FIX_ID`."]}
+  },
+  "AddSubAccessGroup": {
+    "purpose": {"en": "Adds a subgroup that applies a schedule to selected territories within an existing access group.", "ru": "Добавляет в существующую группу доступа подгруппу, которая задаёт расписание для выбранных территорий."},
+    "notes": {"en": ["Applies to Parsec and License Plate access groups.", "Adding a territory already assigned to a sibling subgroup moves it out of that subgroup.", "`Value` is the new subgroup GUID; the response does not list moved territories. Use `GetSubAccessGroups` to inspect membership."], "ru": ["Применяется к группам доступа типов «Parsec» и «Автомобильный номер».", "Если территория уже входит в другую подгруппу этой же группы, она переносится из прежней подгруппы.", "`Value` — GUID новой подгруппы; список перенесённых территорий не возвращается. Состав подгрупп можно посмотреть через `GetSubAccessGroups`."]}
+  },
+  "AddToBlackList": {
+    "purpose": {"en": "Marks an access subject as blacklisted using its `personID`.", "ru": "Вносит субъект доступа в чёрный список по `personID`."},
+    "notes": {"en": ["Use `GetBlackList` to inspect membership; `RemoveFromBlackList` removes the entry.", "Not verified: whether the entry blocks passage and when any effect reaches controllers."], "ru": ["Проверить наличие записи можно через `GetBlackList`, удалить её — через `RemoveFromBlackList`.", "Не проверено: блокирует ли запись проходы и когда возможное изменение достигает контроллеров."]}
+  },
+  "BlockPerson": {
+    "purpose": {"en": "Restricts entry, exit, or both for an access subject.", "ru": "Ограничивает субъекту доступа вход, выход или оба направления."},
+    "notes": {"en": ["`typeBlock`: `1` blocks exit, `2` blocks entry, `3` blocks both.", "Requires `personEditRef` from `OpenPersonEditingSession`; success invalidates the reference.", "Not verified: the effect of other `typeBlock` values or how specific controllers apply the restriction."], "ru": ["`typeBlock`: `1` запрещает выход, `2` — вход, `3` — оба направления.", "Нужна ссылка `personEditRef` из `OpenPersonEditingSession`; после успеха ссылка недействительна.", "Не проверено: что делают другие значения `typeBlock` и как конкретные контроллеры применяют запрет."]}
+  },
+  "ChangePersonIdentifier": {
+    "purpose": {"en": "Updates the settings of an identifier already assigned to an access subject.", "ru": "Изменяет параметры идентификатора, уже назначенного субъекту доступа."},
+    "notes": {"en": ["Requires `personEditRef` from `OpenPersonEditingSession`; MCP keeps the reference after success.", "The service ignores `PRIVILEGE_MASK` in this call.", "Not verified: which fields the service uses to locate an identifier and what happens if it cannot find one."], "ru": ["Нужна ссылка `personEditRef` из `OpenPersonEditingSession`; после успеха MCP сохраняет ссылку.", "Служба игнорирует `PRIVILEGE_MASK` в этом вызове.", "Не проверено: по каким полям служба ищет идентификатор и что происходит, если он не найден."]}
+  },
+  "CheckRole": {
+    "purpose": {"en": "Checks whether the current operator has the permission named by `roleName`.", "ru": "Проверяет, есть ли у текущего оператора право с именем `roleName`."},
+    "notes": {"en": ["Checks the service operator's permissions, not the MCP tool selection.", "Not verified: how the service distinguishes an omitted, empty, or unknown role name."], "ru": ["Проверяет права оператора службы, а не выбор инструментов в MCP.", "Не проверено: как служба различает пропущенное, пустое и неизвестное имя права."]}
+  },
+  "CloseAllActiveVisitorRequests": {
+    "purpose": {"en": "Closes every active request for one visitor and returns the associated identifiers to the pass office pool.", "ru": "Закрывает все активные заявки одного посетителя и возвращает связанные идентификаторы в пул бюро пропусков."},
+    "notes": {"en": ["`visitorID` identifies the visitor, not a request. The response contains neither a count nor a list of the closed requests.", "Not verified: whether the service can close only part of the batch and what happens if there are no active requests."], "ru": ["`visitorID` — ключ посетителя, а не заявки. В ответе нет ни количества, ни списка закрытых заявок.", "Не проверено: может ли служба закрыть только часть заявок и что происходит, если активных заявок нет."]}
+  },
+  "CloseEventHistorySession": {
+    "purpose": {"en": "Closes the service-side session for an event history report.", "ru": "Закрывает на стороне службы сеанс отчёта по истории событий."},
+    "notes": {"en": ["Requires both `sessionRef` and the `reportRef` issued for that session.", "A valid empty response confirms closure and invalidates `reportRef`; it contains no report data.", "Not verified: whether closing the operator session itself releases the report on the service."], "ru": ["Нужны `sessionRef` и `reportRef`, выданная для этого сеанса.", "Корректный пустой ответ подтверждает закрытие и делает `reportRef` недействительной; данных отчёта в нём нет.", "Не проверено: освобождает ли служба отчёт при закрытии операторского сеанса."]}
+  },
+  "CloseOrgUnitEditingSession": {
+    "purpose": {"en": "Closes an organizational unit editing session.", "ru": "Закрывает сеанс редактирования подразделения."},
+    "notes": {"en": ["Takes `orgUnitEditRef` from `OpenOrgUnitEditingSession`, not `sessionRef`. A valid empty response invalidates the editing reference.", "A successful `SaveOrgUnit` already consumes the editing reference.", "Not verified: whether the service preserves unsaved changes on close."], "ru": ["Принимает `orgUnitEditRef` из `OpenOrgUnitEditingSession`, а не `sessionRef`. Корректный пустой ответ делает ссылку редактирования недействительной.", "Успешный `SaveOrgUnit` уже делает ссылку редактирования недействительной.", "Не проверено: сохраняет ли служба незаписанные изменения при закрытии."]}
+  },
+  "ClosePersonEditingSession": {
+    "purpose": {"en": "Closes an access subject's editing session.", "ru": "Закрывает сеанс редактирования субъекта доступа."},
+    "notes": {"en": ["Takes `personEditRef` from `OpenPersonEditingSession`, not `sessionRef`. A valid empty response invalidates the editing reference.", "A successful `SavePerson`, `SetPersonPhoto`, or `SetPersonOrgUnit` already consumes the reference.", "Not verified: whether the service preserves unsaved changes on close."], "ru": ["Принимает `personEditRef` из `OpenPersonEditingSession`, а не `sessionRef`. Корректный пустой ответ делает ссылку редактирования недействительной.", "Успешный `SavePerson`, `SetPersonPhoto` или `SetPersonOrgUnit` уже делает ссылку недействительной.", "Не проверено: сохраняет ли служба незаписанные изменения при закрытии."]}
+  },
+  "CloseSession": {
+    "purpose": {"en": "Ends an operator session in ParsecNET 3.", "ru": "Завершает операторский сеанс в ParsecNET 3."},
+    "notes": {"en": ["A valid empty response invalidates `sessionRef` and its report and editing references. MCP does not close those resources separately.", "Closing the session removes its event subscriptions; local reference expiry does not send a close request.", "Not verified: whether the service also releases the associated reports and editing sessions."], "ru": ["Корректный пустой ответ делает недействительными `sessionRef` и связанные ссылки отчётов и редактирования. MCP не закрывает эти ресурсы отдельными вызовами.", "Закрытие сеанса удаляет его подписки на события; истечение локальной ссылки не отправляет запрос на закрытие.", "Не проверено: освобождает ли служба также связанные отчёты и сеансы редактирования."]}
+  },
+  "CloseVisitorRequest": {
+    "purpose": {"en": "Closes one active visitor request and returns its assigned identifier to the pass office pool.", "ru": "Закрывает одну активную заявку посетителя и возвращает выданный идентификатор в пул бюро пропусков."},
+    "notes": {"en": ["Use the request GUID `requestID`, not the visitor's GUID.", "Not verified: whether the service accepts a rejected request or when the closure takes effect at controllers."], "ru": ["Указывайте GUID заявки `requestID`, а не GUID посетителя.", "Не проверено: принимает ли служба отклонённую заявку и когда закрытие начинает действовать на контроллерах."]}
+  },
+  "ContinueSession": {
+    "purpose": {"en": "Keeps an existing operator session open using its `sessionRef`.", "ru": "Продлевает действующий операторский сеанс по его `sessionRef`."},
+    "notes": {"en": ["The service returns a single integer: `0` confirms success and `-1` indicates rejection. MCP treats other codes as an unknown outcome.", "A confirmed `0` renews the local MCP reference only if it has not already expired.", "Not verified: how much time the service adds on success."], "ru": ["Служба возвращает одно целое число: `0` подтверждает успех, `-1` означает отказ. При других кодах MCP считает исход неизвестным.", "Подтверждённый `0` продлевает локальную ссылку MCP, только если она ещё не истекла.", "Не проверено: на какой срок служба продлевает сеанс при успехе."]}
+  },
+  "CreateAccessGroup": {
+    "purpose": {"en": "Creates a named Parsec access group for the selected territories and schedule.", "ru": "Создаёт именованную группу доступа типа «Parsec» для выбранных территорий и расписания."},
+    "notes": {"en": ["Use a unique `groupName`; MCP does not check it for duplicates. `Value` contains the new group's GUID.", "This operation creates the group but does not assign it to identifiers."], "ru": ["Используйте уникальное `groupName`: MCP не ищет дубликаты. В `Value` возвращается GUID новой группы.", "Операция создаёт группу, но не назначает её идентификаторам."]}
+  },
+  "CreateAccessSchedule": {
+    "purpose": {"en": "Creates an access schedule and its repeating cycle of days and time intervals.", "ru": "Создаёт расписание доступа с повторяющимся циклом дней и интервалов."},
+    "notes": {"en": ["`Value` contains the schedule GUID. MCP does not enforce the service's rules for weekly cycles.", "Not verified: whether the service accepts an omitted schedule or day list, or the `WorktimeSchedule` and `ScheduleFix` subtypes in this operation."], "ru": ["В `Value` возвращается GUID расписания. MCP не проверяет правила недельного цикла, установленные для службы.", "Не проверено: принимает ли служба вызов без расписания или дней, а также подтипы `WorktimeSchedule` и `ScheduleFix` в этой операции."]}
+  },
+  "CreateAdvancedQRGroup": {
+    "purpose": {"en": "Defines a controller group that can be referenced when generating advanced QR codes.", "ru": "Создаёт группу контроллеров, которую можно указать при генерации расширенных QR-кодов."},
+    "notes": {"en": ["Supply `groupID` as a signed 16-bit integer. Use the same ID in `GenerateAdvancedParsecQRCode`.", "Controllers need to be online to receive the configuration. The response does not confirm that they received it."], "ru": ["Передавайте `groupID` как знаковое 16-битное целое. Этот же номер используется в `GenerateAdvancedParsecQRCode`.", "Для получения конфигурации контроллеры должны быть на связи. Ответ не подтверждает, что они её получили."]}
+  },
+  "CreateOrgUnit": {
+    "purpose": {"en": "Creates an organizational unit in the directory and returns its GUID.", "ru": "Создаёт подразделение в справочнике и возвращает его GUID."},
+    "notes": {"en": ["Set `orgUnit.ID` to the zero GUID to have ParsecNET generate an ID; a nonzero value supplies the desired ID.", "Not verified: how the service handles an omitted `orgUnit`, a duplicate `ID`, or an unknown `PARENT_ID`."], "ru": ["Нулевой GUID в `orgUnit.ID` поручает ParsecNET создать ключ; ненулевое значение задаёт нужный ключ.", "Не проверено: как служба обрабатывает пропущенный `orgUnit`, дубликат `ID` или неизвестный `PARENT_ID`."]}
+  },
+  "CreatePassageRole": {
+    "purpose": {"en": "Creates a role used by group passage rules and returns the role GUID.", "ru": "Создаёт роль для правил группового прохода и возвращает её GUID."},
+    "notes": {"en": ["With a zero `role.ID`, the service generates the GUID. To associate the role with an identifier, use its `IdentifierExData`.", "Not verified: whether duplicate IDs or names are rejected."], "ru": ["Если `role.ID` — нулевой GUID, служба генерирует ключ. Привязка роли к идентификатору задаётся в его `IdentifierExData`.", "Не проверено: отклоняет ли служба повторяющиеся ключи или имена."]}
+  },
+  "CreatePerson": {
+    "purpose": {"en": "Creates an employee record and returns its GUID without issuing an identifier or assigning access.", "ru": "Создаёт карточку сотрудника и возвращает её GUID, не выдавая идентификатор и не назначая доступ."},
+    "notes": {"en": ["Use the `PersonWithPhoto` subtype to supply a photo. A zero `ID` lets the service generate the record key.", "Not verified: whether `SUBJECT_TYPE` affects creation or how the service handles an unknown `ORG_ID`."], "ru": ["Чтобы передать фото, используйте подтип `PersonWithPhoto`. При нулевом `ID` служба генерирует ключ карточки.", "Не проверено: влияет ли `SUBJECT_TYPE` на создание и как служба обрабатывает неизвестный `ORG_ID`."]}
+  },
+  "CreateStockIdentifier": {
+    "purpose": {"en": "Adds an identifier to the pass office pool and associates it with the specified access group.", "ru": "Добавляет идентификатор в пул бюро пропусков и связывает его с указанной группой доступа."},
+    "notes": {"en": ["This is a pool entry, not issuance to a visitor. The response does not include a new identifier GUID.", "Not verified: accepted card code formats and how the service handles a duplicate or omitted `cardCode`."], "ru": ["Операция добавляет запись в пул, но не выдаёт пропуск посетителю. Ответ не содержит GUID нового идентификатора.", "Не проверено: допустимые форматы кода карты и реакция службы на повторный или пропущенный `cardCode`."]}
+  },
+  "CreateTempAccessGroup": {
+    "purpose": {"en": "Creates a temporary Parsec access group for the chosen schedule and territories.", "ru": "Создаёт временную группу доступа типа «Parsec» для выбранного расписания и территорий."},
+    "notes": {"en": ["The group is ineffective until it is linked to an identifier. This call returns the group GUID but does not create that link.", "Not verified: the lifetime of the group and what the service does when it expires."], "ru": ["Группа не действует, пока её не привяжут к идентификатору. Вызов возвращает GUID группы, но не создаёт привязку.", "Не проверено: срок действия группы и поведение службы после его окончания."]}
+  },
+  "CreateVehicle": {
+    "purpose": {"en": "Registers a vehicle and returns the GUID of its record without assigning access.", "ru": "Регистрирует автомобиль и возвращает GUID его карточки, не назначая доступ."},
+    "notes": {"en": ["The input is `person`, using `Person` or `PersonWithPhoto`; there are no separate vehicle-specific arguments.", "A zero `ID` lets the service generate the record key.", "Not verified: how the service interprets the shared record fields, including `SUBJECT_TYPE`, when creating a vehicle."], "ru": ["Входной аргумент `person` принимает `Person` или `PersonWithPhoto`; отдельных аргументов для автомобиля нет.", "При нулевом `ID` служба генерирует ключ карточки.", "Не проверено: как служба трактует поля общей карточки, включая `SUBJECT_TYPE`, при регистрации автомобиля."]}
+  },
+  "CreateVehicleAccessGroup": {
+    "purpose": {"en": "Creates a named License Plate access group for the selected territories and schedule.", "ru": "Заводит группу доступа для автомобильных номеров с заданным именем; указываются территории и расписание."},
+    "notes": {"en": ["Use a unique `groupName`; MCP does not check it for duplicates. `Value` contains the new group's GUID.", "The operation type selects License Plate access; there is no group type parameter."], "ru": ["Используйте уникальное `groupName`: MCP не ищет дубликаты. В `Value` возвращается GUID новой группы.", "Тип «Автомобильный номер» определяется самой операцией; отдельного параметра типа нет."]}
+  },
+  "CreateVehicleTempAccessGroup": {
+    "purpose": {"en": "Creates a temporary License Plate access group for the chosen schedule and territories.", "ru": "Заводит временную группу доступа для автомобильных номеров; указываются расписание и территории."},
+    "notes": {"en": ["The group is ineffective until it is linked to an identifier. This call returns the group GUID but does not create that link.", "Not verified: the lifetime of the group and what the service does when it expires."], "ru": ["Группа не действует, пока её не привяжут к идентификатору. Вызов возвращает GUID группы, но не создаёт привязку.", "Не проверено: срок действия группы и поведение службы после его окончания."]}
+  },
+  "CreateVisitor": {
+    "purpose": {"en": "Registers a visitor and returns the visitor record GUID. It does not submit a request or issue a pass.", "ru": "Регистрирует посетителя и возвращает GUID его карточки. Операция не подаёт заявку и не выдаёт пропуск."},
+    "notes": {"en": ["Use `PersonWithPhoto` if supplying a photo. A zero `ID` lets the service generate the record key.", "Not verified: whether `SUBJECT_TYPE` affects creation or how the service handles duplicate IDs."], "ru": ["Чтобы передать фото, используйте `PersonWithPhoto`. При нулевом `ID` служба генерирует ключ карточки.", "Не проверено: влияет ли `SUBJECT_TYPE` на создание и как служба обрабатывает повторяющиеся ключи."]}
+  },
+  "CreateVisitorRequest": {
+    "purpose": {"en": "Submits a visitor request for approval without granting access or issuing a pass.", "ru": "Подаёт заявку на посетителя на согласование, не предоставляя доступ и не выдавая пропуск."},
+    "notes": {"en": ["If you supply `request`, fill in all eight required fields, including `ID`, `NUMBER`, `DATE`, and `STATUS`; MCP does not populate them.", "MCP confirms submission only from a returned record with a nonzero `ID`, `STATUS=0`, and matching `PERSON_ID` and `ORGUNIT_ID` when a request was supplied.", "If a local continuation cursor is returned, send `mcpCursor` alone. This does not submit another request.", "Not verified: how the service handles an omitted `request` or a request supplied as `VisitorRequestWithAudit`."], "ru": ["Если передаёте `request`, заполните все восемь обязательных полей, включая `ID`, `NUMBER`, `DATE` и `STATUS`: MCP их не подставляет.", "MCP подтверждает подачу, только если в ответе ненулевой `ID`, `STATUS=0` и, при переданной заявке, совпадают `PERSON_ID` и `ORGUNIT_ID`.", "Если выдан локальный курсор продолжения, передайте только `mcpCursor`. Это не подаёт новую заявку.", "Не проверено: как служба обрабатывает пропущенный `request` или заявку в форме `VisitorRequestWithAudit`."]}
+  },
+  "CreateWorktimeSchedule": {
+    "purpose": {"en": "Creates a worktime schedule and its cycle of days, then returns the schedule GUID.", "ru": "Создаёт расписание рабочего времени с циклом дней и возвращает GUID расписания."},
+    "notes": {"en": ["This call does not assign the schedule to an employee; assignment is a separate `SetPersonWorktimeSchedule` call.", "Not verified: how the service handles an omitted `schedule` or `days`, or an empty cycle."], "ru": ["Вызов не назначает расписание сотруднику; для назначения есть отдельный `SetPersonWorktimeSchedule`.", "Не проверено: как служба обрабатывает пропущенный `schedule` или `days`, а также пустой цикл."]}
+  },
+  "DeleteAccessGroup": {
+    "purpose": {"en": "Removes a Parsec or License Plate access group by its GUID.", "ru": "Удаляет по GUID группу доступа типа «Parsec» или «Автомобильный номер»."},
+    "notes": {"en": ["Not verified: whether an in-use group can be deleted or what happens to identifier assignments, inherited access, and pass office pool entries that reference it."], "ru": ["Не проверено: можно ли удалить используемую группу и что произойдёт с её назначениями идентификаторам, наследованием доступа и связанными записями пула бюро пропусков."]}
+  },
+  "DeleteAdvancedQRGroup": {
+    "purpose": {"en": "Removes an advanced QR controller group by its numeric `groupID`.", "ru": "Убирает группу расширенных QR-контроллеров; группа задаётся числовым `groupID`."},
+    "notes": {"en": ["`groupID` is a signed 16-bit integer, not a GUID.", "Not verified: whether previously issued QR codes that reference the group remain valid or when controllers apply the change."], "ru": ["`groupID` — знаковое 16-битное целое, а не GUID.", "Не проверено: сохраняют ли силу ранее выданные QR-коды, ссылающиеся на группу, и когда контроллеры применяют изменение."]}
+  },
+  "DeleteBioIdentifier": {
+    "purpose": {"en": "Removes a biometric identifier by the GUID of the biometric record.", "ru": "Удаляет биометрический идентификатор по GUID биометрической записи."},
+    "notes": {"en": ["Use `identifierID` from `BioIdentifier.IDENTIFIER_ID`, not the subject's GUID. MCP keeps no copy of the deleted template.", "Not verified: how the service handles a missing record or what readers do after the deletion."], "ru": ["Указывайте в `identifierID` значение `BioIdentifier.IDENTIFIER_ID`, а не GUID субъекта. MCP не хранит копию удалённого шаблона.", "Не проверено: как служба обрабатывает отсутствующую запись и что происходит на считывателях после удаления."]}
+  },
+  "DeleteHolidays": {
+    "purpose": {"en": "Removes holidays from the system-wide holiday calendar.", "ru": "Удаляет праздничные дни из общего календаря системы."},
+    "notes": {"en": ["`holidays` accepts a list of entries with `MONTH`, `DAY`, and optional `NAME`.", "Not verified: which fields the service uses to match holidays or whether deletion is all-or-nothing for a list."], "ru": ["`holidays` принимает список записей с `MONTH`, `DAY` и необязательным `NAME`.", "Не проверено: по каким полям служба находит праздники и может ли удалить только часть записей из списка."]}
+  },
+  "DeleteIdentifier": {
+    "purpose": {"en": "Deletes an identifier by code without taking an access subject as an argument.", "ru": "Удаляет идентификатор по коду без указания субъекта доступа."},
+    "notes": {"en": ["The case-sensitive parameter name is `Code`, not `cardCode`.", "Not verified: which record the service deletes if the code is shared, or what happens when `Code` is omitted."], "ru": ["Имя параметра с учётом регистра — `Code`, а не `cardCode`.", "Не проверено: какую запись служба удаляет при совпадении кодов и что происходит, если пропустить `Code`."]}
+  },
+  "DeleteIssuedVisitorRequest": {
+    "purpose": {"en": "Deletes one visitor request awaiting approval. It does not close an active request or revoke a pass.", "ru": "Удаляет одну заявку посетителя в ожидании согласования. Операция не закрывает активную заявку и не отзывает пропуск."},
+    "notes": {"en": ["Provide the GUID of one request in `requestID`. ParsecNET checks the request status."], "ru": ["Передайте GUID одной заявки в `requestID`. Статус заявки проверяет ParsecNET."]}
+  },
+  "DeleteOrgUnit": {
+    "purpose": {"en": "Removes an organizational unit identified by `orgUnitID` from the directory.", "ru": "Удаляет из справочника подразделение, указанное в `orgUnitID`."},
+    "notes": {"en": ["Not verified: whether the service allows deletion of the root or a nonempty unit, and what happens to child units and records assigned to it."], "ru": ["Не проверено: разрешает ли служба удалять корень или непустое подразделение и что происходит с дочерними подразделениями и отнесёнными к нему записями."]}
+  },
+  "DeletePassageRole": {
+    "purpose": {"en": "Removes a group passage role identified by `roleID`.", "ru": "Удаляет роль группового прохода по `roleID`."},
+    "notes": {"en": ["Not verified: whether the service allows deletion of an in-use role or clears existing `IdentifierExData.PASSAGE_ROLE_ID` references."], "ru": ["Не проверено: разрешает ли служба удалить используемую роль и очищает ли существующие ссылки `IdentifierExData.PASSAGE_ROLE_ID`."]}
+  },
+  "DeletePerson": {
+    "purpose": {"en": "Deletes an employee, visitor, or vehicle record by its access subject GUID.", "ru": "Удаляет карточку сотрудника, посетителя или автомобиля по GUID субъекта доступа."},
+    "notes": {"en": ["Not verified: how deletion affects linked identifiers, requests, timekeeping adjustments, and historical events."], "ru": ["Не проверено: как удаление влияет на связанные идентификаторы, заявки, поправки рабочего времени и архивные события."]}
+  },
+  "DeletePersonBioIdentifier": {
+    "purpose": {"en": "Deletes biometric identifiers by subject and, when supplied, biometric system and identifier.", "ru": "Удаляет биометрические идентификаторы по субъекту и, если они заданы, по биометрической системе и идентификатору."},
+    "notes": {"en": ["`systemID` and `bioID` are optional; omitting either is different from sending an empty string. MCP adds no default values.", "Not verified: how many records the service deletes when one or both selectors are omitted."], "ru": ["`systemID` и `bioID` необязательны; пропуск отличается от пустой строки. MCP не подставляет значения по умолчанию.", "Не проверено: сколько записей служба удаляет, если пропустить один или оба критерия."]}
+  },
+  "DeletePersonScheduleFix": {
+    "purpose": {"en": "Removes a specific timekeeping adjustment from an employee's timesheet.", "ru": "Удаляет конкретную поправку рабочего времени из табеля сотрудника."},
+    "notes": {"en": ["Both the employee GUID (`personID`) and the adjustment GUID (`fixID`) are required.", "Not verified: how the service handles a missing adjustment or one that belongs to a different employee."], "ru": ["Нужны оба GUID: сотрудника (`personID`) и поправки (`fixID`).", "Не проверено: как служба обрабатывает отсутствующую поправку или поправку другого сотрудника."]}
+  },
+  "DeleteSchedule": {
+    "purpose": {"en": "Removes an entire schedule by `scheduleID`, rather than a cycle or an exception date.", "ru": "Удаляет расписание целиком по `scheduleID`, а не отдельный цикл или дату поправки."},
+    "notes": {"en": ["Use `DeleteScheduleDays` to target cycles or exception dates instead.", "Not verified: whether the service rejects deletion of a schedule used by access groups or how it handles their references."], "ru": ["Для удаления отдельных циклов или дат поправок используйте `DeleteScheduleDays`.", "Не проверено: отклоняет ли служба удаление расписания, используемого группами доступа, и что происходит с их ссылками."]}
+  },
+  "DeleteScheduleDays": {
+    "purpose": {"en": "Removes schedule cycles or exception days selected by date, without deleting the entire schedule.", "ru": "Удаляет циклы расписания или дни-поправки по датам, не удаляя само расписание."},
+    "notes": {"en": ["Supply cycle start dates or exception dates in `days`. The last cycle cannot be removed through this operation.", "Not verified: how the service matches dates with different times or offsets, or whether the list is processed atomically."], "ru": ["В `days` указывайте даты начала циклов или даты поправок. Последний цикл этой операцией удалить нельзя.", "Не проверено: как служба сопоставляет даты с разным временем или смещением и обрабатывает ли она список целиком или частично."]}
+  },
+  "DeleteStockIdentifier": {
+    "purpose": {"en": "Removes an identifier from the pass office pool by `cardCode`.", "ru": "Удаляет идентификатор из пула бюро пропусков по `cardCode`."},
+    "notes": {"en": ["Not verified: whether an identifier already issued to a visitor can be removed, or what happens to the linked request if it is removed."], "ru": ["Не проверено: можно ли удалить уже выданный посетителю идентификатор и что при этом происходит со связанной заявкой."]}
+  },
+  "DeleteSubAccessGroup": {
+    "purpose": {"en": "Removes a component subgroup from a Parsec or License Plate access group.", "ru": "Удаляет подгруппу из группы доступа типа «Parsec» или «Автомобильный номер»."},
+    "notes": {"en": ["Provide both `accessGroupID` and `subGroupID`. Use `GetSubAccessGroups` to inspect the group first.", "Not verified: whether the service rejects a subgroup from a different group or allows removal of the last subgroup."], "ru": ["Передайте `accessGroupID` и `subGroupID`. Состав группы можно заранее посмотреть через `GetSubAccessGroups`.", "Не проверено: отклоняет ли служба подгруппу из другой группы и позволяет ли удалить последнюю подгруппу."]}
+  },
+  "EventsSubscribe": {
+    "purpose": {"en": "Creates a subscription so the ParsecNET service sends matching events to a configured receiver.", "ru": "Создаёт подписку, по которой служба ParsecNET отправляет подходящие события настроенному получателю."},
+    "notes": {"en": ["Requires an existing `sessionRef`; `Value` contains the subscription GUID. `CloseSession` removes subscriptions for that session; local reference expiry does not.", "`eventFormat`: `0` for JSON, `1` for Resolved JSON. `httpMethod`: `0` for GET, `1` for POST.", "`AdvancedEventFilter` can narrow the subscription by territories, organizations, and users. Event payloads can contain personal data.", "MCP does not contact the receiver. If an address allowlist is configured, MCP compares literal prefixes rather than authenticating the receiver."], "ru": ["Нужна действующая `sessionRef`; в `Value` возвращается GUID подписки. `CloseSession` удаляет подписки сеанса, истечение локальной ссылки — нет.", "`eventFormat`: `0` — JSON, `1` — Resolved JSON. `httpMethod`: `0` — GET, `1` — POST.", "`AdvancedEventFilter` позволяет ограничить подписку территориями, организациями и пользователями. События могут содержать персональные данные.", "MCP не обращается к получателю. Если настроен список разрешённых адресов, MCP сравнивает буквальные префиксы, а не удостоверяет получателя."]}
+  },
+  "EventsSubscribeCheck": {
+    "purpose": {"en": "Checks whether an event subscription exists by its GUID without changing it.", "ru": "Проверяет по GUID наличие подписки на события, не изменяя её."},
+    "notes": {"en": ["`subscriptionID` is the service's subscription GUID, not an MCP reference.", "Not verified: whether a subscription is visible from a different operator session, including an internal session."], "ru": ["`subscriptionID` — GUID подписки в службе, а не ссылка MCP.", "Не проверено: видна ли подписка из другого операторского сеанса, в том числе внутреннего."]}
+  },
+  "EventsUnsubscribe": {
+    "purpose": {"en": "Removes one event subscription by GUID and stops delivery through it.", "ru": "Удаляет одну подписку на события по GUID и прекращает доставку по ней."},
+    "notes": {"en": ["Requires `sessionRef` and `subscriptionID`. To remove subscriptions by destination prefix instead, use `EventsUnsubscribeUrl`.", "Not verified: what happens to events already queued for delivery."], "ru": ["Нужны `sessionRef` и `subscriptionID`. Для удаления подписок по префиксу адреса используется `EventsUnsubscribeUrl`.", "Не проверено: что происходит с событиями, которые уже ожидали доставки."]}
+  },
+  "EventsUnsubscribeUrl": {
+    "purpose": {"en": "Removes all event subscriptions whose destination starts with the supplied prefix.", "ru": "Удаляет все подписки на события, адрес назначения которых начинается с указанного префикса."},
+    "notes": {"en": ["Requires an existing `sessionRef`. Matching is by prefix, not exact URL, and a single call can remove multiple subscriptions.", "Not verified: how the service handles omitted or empty `urlDestination`, letter case, and subscriptions owned by other operators."], "ru": ["Нужна действующая `sessionRef`. Служба сопоставляет префикс, а не полный URL; один вызов может удалить несколько подписок.", "Не проверено: как служба обрабатывает пропущенный или пустой `urlDestination`, регистр символов и подписки других операторов."]}
+  },
+  "FindInBlackList": {
+    "purpose": {"en": "Searches blacklist entries by last name, first name, or patronymic and returns matching subject records.", "ru": "Ищет записи чёрного списка по фамилии, имени или отчеству и возвращает карточки найденных субъектов."},
+    "notes": {"en": ["Supply at least one name criterion. Not verified: how the service responds when all criteria are omitted.", "If the response is paged, send `mcpCursor` alone for the next local page without rerunning the search."], "ru": ["Укажите хотя бы один критерий. Не проверено: как служба отвечает, если все критерии пропущены.", "Если ответ разбит на страницы, передайте только `mcpCursor`: следующая локальная страница не запускает поиск заново."]}
+  },
+  "FindPeople": {
+    "purpose": {"en": "Finds employee records by last name, first name, or patronymic.", "ru": "Ищет карточки сотрудников по фамилии, имени или отчеству."},
+    "notes": {"en": ["Supply at least one name criterion. Not verified: how the service responds when all criteria are omitted.", "If the response is paged, send `mcpCursor` alone for the next local page without rerunning the search."], "ru": ["Укажите хотя бы один критерий. Не проверено: как служба отвечает, если все критерии пропущены.", "Если ответ разбит на страницы, передайте только `mcpCursor`: следующая локальная страница не запускает поиск заново."]}
+  },
+  "FindPersonByIdentifier": {
+    "purpose": {"en": "Looks up the access subject associated with a card code and returns a single subject record, which may include a photo.", "ru": "Ищет субъекта доступа по коду карты и возвращает одну карточку, которая может содержать фото."},
+    "notes": {"en": ["Supply `cardCode` in uppercase hexadecimal. MCP forwards the string without converting it or enforcing that format.", "If the response is paged, send `mcpCursor` alone to retrieve the next local page."], "ru": ["Указывайте `cardCode` в шестнадцатеричном виде в верхнем регистре. MCP передаёт строку без преобразования и проверки этого формата.", "Если ответ разбит на страницы, передайте только `mcpCursor` для получения следующей локальной страницы."]}
+  }
+}

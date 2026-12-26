@@ -1,0 +1,645 @@
+{
+  "schema": 1,
+  "description": "Curated risk class of every operation of the ParsecNET 3 integration service (SDK release 2026.09). A review aid and an integrity anchor, not an authorisation: no code may run an operation because of this file.",
+  "release": "2026.09",
+  "wsdlSha256": "35ed7f9c11e7139ec52c3a331e5bd55396dca924be8368ebf23ee04827afd71a",
+  "operationCount": 156,
+  "classes": {
+    "read": "Does not change access-control data. Server-side ephemeral objects (for example an event report session) are allowed. Returns data about people.",
+    "write": "Changes access-control data without granting passage rights.",
+    "security": "Changes passage rights or conditions: identifier privileges, identifiers, access groups and inheritance, blocking, black list, access schedules and holidays; also issues passage credentials (QR codes, card codes).",
+    "destructive": "Deletes objects (Delete*). Irreversible without a backup.",
+    "hardware": "Sends a command to equipment: a physical effect (doors, alarm, passage confirmation).",
+    "session": "Opens, continues or closes an operator session of the service."
+  },
+  "classBasis": {
+    "pdf": "the class follows the description of the function in the SDK documentation",
+    "name": "the documentation has no description; the class was assigned from the operation name and signature (less reliable)"
+  },
+  "operations": {
+    "ActivateVisitorRequest": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "AddBioIdentifier": {
+      "class": "write",
+      "classBasis": "name"
+    },
+    "AddPersonIdentifier": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "AddPersonScheduleFix": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "AddSubAccessGroup": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "AddToBlackList": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "BlockPerson": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "ChangePersonIdentifier": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "CheckRole": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "CloseAllActiveVisitorRequests": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CloseEventHistorySession": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "CloseOrgUnitEditingSession": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "ClosePersonEditingSession": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CloseSession": {
+      "class": "session",
+      "classBasis": "pdf"
+    },
+    "CloseVisitorRequest": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "ContinueSession": {
+      "class": "session",
+      "classBasis": "pdf"
+    },
+    "CreateAccessGroup": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateAccessSchedule": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateAdvancedQRGroup": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateOrgUnit": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreatePassageRole": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreatePerson": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateStockIdentifier": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateTempAccessGroup": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateVehicle": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateVehicleAccessGroup": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateVehicleTempAccessGroup": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateVisitor": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateVisitorRequest": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "CreateWorktimeSchedule": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "DeleteAccessGroup": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteAdvancedQRGroup": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteBioIdentifier": {
+      "class": "destructive",
+      "classBasis": "name"
+    },
+    "DeleteHolidays": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteIdentifier": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteIssuedVisitorRequest": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteOrgUnit": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeletePassageRole": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeletePerson": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeletePersonBioIdentifier": {
+      "class": "destructive",
+      "classBasis": "name"
+    },
+    "DeletePersonScheduleFix": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteSchedule": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteScheduleDays": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteStockIdentifier": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "DeleteSubAccessGroup": {
+      "class": "destructive",
+      "classBasis": "pdf"
+    },
+    "EventsSubscribe": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "EventsSubscribeCheck": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "EventsUnsubscribe": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "EventsUnsubscribeUrl": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "FindInBlackList": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "FindPeople": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "FindPersonByIdentifier": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "FindVehicle": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "FindVisitorRequest": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "FindVisitors": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GenerateAdvancedParsecQRCode": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "GenerateParsecQRCode": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "GetAcceptedVisitorRequests": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetAccessGroups": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetAccessSchedules": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetAdvancedQRGroups": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetAllBioIdentifiers": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "GetAllStockIdentifiers": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetAnyData": {
+      "class": "write",
+      "classBasis": "name"
+    },
+    "GetBlackList": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetCardCodeFromUID": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetDomains": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetEventHistoryResult": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetEventHistoryResultCount": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetEvents": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetFreeStockIdentifier": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetHardwareEvents": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetHardwareEventsResolved": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetHardwareState": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetHolidays": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetIdentifierExtraData": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetInheritedAccessGroups": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetIssuedVisitorRequests": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetLicenseDongleInfo": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "GetMultipleBioIdentifiers": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "GetMultiplePersons": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetObjectName": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnit": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitSubItems": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitSubItemsHierarhyWithPersons": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitSubItemsHierarhyWithVehicle": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitSubItemsHierarhyWithVisitors": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitsHierarhy": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitsHierarhyWithPersons": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitsHierarhyWithVehicle": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetOrgUnitsHierarhyWithVisitors": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPassageRoles": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPerson": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonBioIdentifiers": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "GetPersonExtraFieldTemplates": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonExtraFieldValue": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonExtraFieldValueString": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonExtraFieldValues": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonIdentifiers": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonScheduleFixes": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonVisitorRequests": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonWorktimeSchedule": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonsChangedAfter": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetPersonsDeletedAfter": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "GetRootOrgUnit": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetRootTerritory": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetSchedule": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetScheduleDetails": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetScheduleIntervals": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetSubAccessGroups": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetTerritoriesHierarhy": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetTerritory": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetTerritorySubItems": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetTransactionClasses": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetTransactionTypes": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetUnique4bCardCode": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVehicleExtraFieldTemplates": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVersion": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVisitorExtraFieldTemplates": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVisitorRequest": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVisitorRequestWithAudit": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetVisitorRequests": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "GetWorktimeSchedules": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "LicenseGetComponent": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "LicenseGetComponentInfo": {
+      "class": "read",
+      "classBasis": "name"
+    },
+    "LicenseRegisterFeatureObject": {
+      "class": "write",
+      "classBasis": "name"
+    },
+    "LicenseRegisterServer": {
+      "class": "write",
+      "classBasis": "name"
+    },
+    "OpenEventHistorySession": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "OpenOrgUnitEditingSession": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "OpenPersonEditingSession": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "OpenSession": {
+      "class": "session",
+      "classBasis": "pdf"
+    },
+    "OpenSessionWithInLocale": {
+      "class": "session",
+      "classBasis": "pdf"
+    },
+    "PersonSearch": {
+      "class": "read",
+      "classBasis": "pdf"
+    },
+    "RemoveFromBlackList": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SaveBioIdentifier": {
+      "class": "write",
+      "classBasis": "name"
+    },
+    "SaveOrgUnit": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SavePassageRole": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SavePerson": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SavePersonScheduleFix": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SaveSchedule": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SaveVisitorRequest": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SendHardwareCommand": {
+      "class": "hardware",
+      "classBasis": "pdf"
+    },
+    "SendVerificationCommand": {
+      "class": "hardware",
+      "classBasis": "pdf"
+    },
+    "SetHolidays": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SetIdentifierExtraData": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SetIdentifierPrivileges": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SetInheritedAccessGroups": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SetPersonExtraFieldValue": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SetPersonExtraFieldValues": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SetPersonOrgUnit": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SetPersonPhoto": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SetPersonWorktimeSchedule": {
+      "class": "write",
+      "classBasis": "pdf"
+    },
+    "SetScheduleDays": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "SetScheduleFix": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "UnblockPerson": {
+      "class": "security",
+      "classBasis": "pdf"
+    },
+    "ValidateExtraFieldValue": {
+      "class": "read",
+      "classBasis": "pdf"
+    }
+  }
+}

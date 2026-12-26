@@ -1,0 +1,366 @@
+{
+  "FindVehicle": {
+    "purpose": {"en": "Searches vehicle records by registration number, model, or color.", "ru": "Ищет записи о транспортных средствах по регистрационному номеру, модели или цвету."},
+    "notes": {
+      "en": ["Supply at least one search criterion. MCP accepts all three fields as optional, but the service behavior with no criteria is not verified.", "Matches are returned as Person records, not as a separate vehicle type."],
+      "ru": ["Укажите хотя бы один критерий. В MCP все три поля необязательны, но поведение службы без критериев не проверено.", "Совпадения возвращаются записями Person, а не отдельным типом для автомобилей."]
+    }
+  },
+  "FindVisitorRequest": {
+    "purpose": {"en": "Looks up an approved visitor request by its number.", "ru": "Ищет одобренную заявку на посещение по её номеру."},
+    "notes": {
+      "en": ["Pass requestNumber as a signed 32-bit integer, not a string.", "An omitted result is reported as absent. It does not rule out a request in another status or outside the operator's scope.", "MCP keeps the returned record and warns if the number or status does not match.", "Not verified: which record the service selects if the same number is assigned more than once."],
+      "ru": ["Передавайте requestNumber как знаковое 32-битное целое, а не строку.", "Пропущенный результат отмечается как absent. Это не исключает, что заявка есть в другом статусе или вне области видимости оператора.", "MCP сохраняет полученную запись и предупреждает, если номер или статус не совпадает.", "Не проверено: какую запись выбирает служба, если один номер назначен нескольким заявкам."]
+    }
+  },
+  "FindVisitors": {
+    "purpose": {"en": "Searches visitor records using any combination of surname, given name, and patronymic.", "ru": "Ищет посетителей по любому сочетанию фамилии, имени и отчества."},
+    "notes": {
+      "en": ["Supply at least one name field. MCP accepts an empty set of criteria, but the service behavior for that request is not verified.", "Matches are returned as Person records."],
+      "ru": ["Укажите хотя бы одно поле имени. MCP принимает запрос без критериев, но поведение службы в таком случае не проверено.", "Совпадения возвращаются записями Person."]
+    }
+  },
+  "GenerateAdvancedParsecQRCode": {
+    "purpose": {"en": "Requests an advanced QR credential with a validity period, a time window, controller groups, and a CardID.", "ru": "Запрашивает расширенный QR-реквизит с заданным сроком действия, временным интервалом, группами контроллеров и CardID."},
+    "notes": {
+      "en": ["When supplying qrData, include both TimeFrom and TimeTo; either may be null.", "Use GetAdvancedQRGroups to look up controller group IDs. Omitting Groups is distinct from sending an empty list.", "Value contains the credential string, not an image.", "Not verified: how the service or readers interpret empty or omitted Groups and null time bounds, or whether the credential can be revoked early."],
+      "ru": ["Если передаёте qrData, укажите и TimeFrom, и TimeTo; каждое из этих полей может быть null.", "Вызовите GetAdvancedQRGroups, чтобы узнать идентификаторы групп контроллеров. Пропущенный Groups и пустой список — разные запросы.", "В Value возвращается строка реквизита, а не изображение.", "Не проверено: как служба или считыватели трактуют пустой либо пропущенный Groups и границы времени со значением null, а также возможен ли досрочный отзыв реквизита."]
+    }
+  },
+  "GenerateParsecQRCode": {
+    "purpose": {"en": "Requests a QR credential based on a card code for use with Parsec readers.", "ru": "Запрашивает QR-реквизит по коду карты для использования со считывателями Parsec."},
+    "notes": {
+      "en": ["Value contains the credential string, not a QR image. A missing Value is distinct from an empty string.", "Not verified: what happens when cardCode is omitted, how long the credential is valid, or whether it can be revoked."],
+      "ru": ["В Value возвращается строка реквизита, а не изображение QR-кода. Отсутствие Value отличается от пустой строки.", "Не проверено: что происходит при пропуске cardCode, сколько действует реквизит и можно ли его отозвать."]
+    }
+  },
+  "GetAcceptedVisitorRequests": {
+    "purpose": {"en": "Lists visitor requests that have been approved.", "ru": "Возвращает список одобренных заявок на посещение."},
+    "notes": {
+      "en": ["MCP retains records and warns if the service returns a status other than approved (STATUS 1).", "Not verified: when the service includes audit fields in the returned records."],
+      "ru": ["MCP сохраняет записи и предупреждает, если служба вернула статус, отличный от «Одобрена» (STATUS 1).", "Не проверено: в каких случаях служба включает поля аудита в записи."]
+    }
+  },
+  "GetAccessGroups": {
+    "purpose": {"en": "Lists the access groups available to the operator.", "ru": "Возвращает список групп доступа, доступных оператору."},
+    "notes": {
+      "en": ["Each AccessGroup record includes its ID and integer IDENTIFTYPE; NAME may be omitted."],
+      "ru": ["В каждой записи AccessGroup есть ID и целочисленный IDENTIFTYPE; поле NAME может отсутствовать."]
+    }
+  },
+  "GetAccessSchedules": {
+    "purpose": {"en": "Lists the schedules used to define when access is allowed.", "ru": "Возвращает расписания, определяющие разрешённое время доступа."},
+    "notes": {
+      "en": ["The result is a list of Schedule records. When the service supplies a concrete subtype such as AccessSchedule, MCP preserves its fields."],
+      "ru": ["Результат — список записей Schedule. Если служба присылает конкретный подтип, например AccessSchedule, MCP сохраняет его поля."]
+    }
+  },
+  "GetAdvancedQRGroups": {
+    "purpose": {"en": "Lists the controller groups used by advanced QR credentials.", "ru": "Возвращает список групп контроллеров для расширенных QR-реквизитов."},
+    "notes": {
+      "en": ["Use the returned numeric IDs in qrData.Groups when calling GenerateAdvancedParsecQRCode."],
+      "ru": ["Подставляйте полученные числовые идентификаторы в qrData.Groups при вызове GenerateAdvancedParsecQRCode."]
+    }
+  },
+  "GetAllBioIdentifiers": {
+    "purpose": {"en": "Retrieves a collection of biometric identifier records, with an optional systemID.", "ru": "Возвращает набор записей биометрических идентификаторов с необязательным параметром systemID."},
+    "notes": {
+      "en": ["If supplied by the service, BIO_DESCRIPTOR contains the biometric template as base64.", "Not verified: which records are returned when systemID is omitted or supplied as an empty string."],
+      "ru": ["Если служба прислала BIO_DESCRIPTOR, в нём содержится биометрический шаблон в base64.", "Не проверено: какие записи возвращаются, если systemID пропущен или передан пустой строкой."]
+    }
+  },
+  "GetAllStockIdentifiers": {
+    "purpose": {"en": "Lists the identifiers in the pass office's stock pool, including those already assigned.", "ru": "Показывает идентификаторы складского пула бюро пропусков, в том числе уже выданные."},
+    "notes": {
+      "en": ["An all-zero PERSON_ID means the identifier is free and can be used to activate a request.", "StockIdentifier records include VALID_FROM and VALID_TO; PRIVILEGE_MASK is returned as a decimal string."],
+      "ru": ["Нулевой PERSON_ID означает, что идентификатор свободен и подходит для активации заявки.", "В записях StockIdentifier есть VALID_FROM и VALID_TO; PRIVILEGE_MASK возвращается десятичной строкой."]
+    }
+  },
+  "GetAnyData": {
+    "purpose": {"en": "Passes an optional string to the service and returns a list of strings. The operation has no documented business purpose.", "ru": "Передаёт службе необязательную строку и возвращает список строк. Прикладное назначение операции не описано."},
+    "notes": {
+      "en": ["Omitting data is distinct from sending an empty string. Individual response entries may be null.", "If the service omits the result, MCP reports an unknown outcome rather than an empty list.", "Not verified: the expected input format, the meaning of returned strings, and whether the operation has side effects."],
+      "ru": ["Пропуск data отличается от передачи пустой строки. Отдельные элементы ответа могут быть null.", "Если служба пропускает результат, MCP сообщает о неизвестном исходе, а не возвращает пустой список.", "Не проверено: какой формат входных данных ожидает служба, что означают строки ответа и есть ли у операции побочные эффекты."]
+    }
+  },
+  "GetBlackList": {
+    "purpose": {"en": "Lists the access subjects currently on the blacklist.", "ru": "Возвращает субъектов доступа, которые сейчас находятся в чёрном списке."},
+    "notes": {
+      "en": ["The result is a list of Person records directly in data, not a list of IDs or a BaseResult wrapper."],
+      "ru": ["В data возвращается сам список записей Person, а не список идентификаторов или обёртка BaseResult."]
+    }
+  },
+  "GetCardCodeFromUID": {
+    "purpose": {"en": "Converts a MIFARE card's hexadecimal UID into the card code used by ParsecNET 3.", "ru": "Преобразует шестнадцатеричный UID карты MIFARE в код карты, используемый ParsecNET 3."},
+    "notes": {
+      "en": ["Set the required reverseByteOrder flag to match the byte order of the supplied UID.", "The returned code depends on the service's desktop reader settings. MCP does not validate the UID as hexadecimal.", "Not verified: accepted UID lengths or how the service handles malformed input."],
+      "ru": ["Задайте обязательный флаг reverseByteOrder с учётом порядка байтов переданного UID.", "Код зависит от настроек настольных считывателей на стороне службы. MCP не проверяет, что UID записан в шестнадцатеричном формате.", "Не проверено: допустимые длины UID и обработка некорректного ввода на стороне службы."]
+    }
+  },
+  "GetDomains": {
+    "purpose": {"en": "Lists the organizations available for signing in to the integration service, not the departments within an organization.", "ru": "Возвращает список организаций для входа в службу интеграции, а не подразделений внутри организации."},
+    "notes": {
+      "en": ["The initial call takes no arguments and does not open a session.", "Domain records include the VISITOR_CONTROL and IS_SYSTEM flags; NAME and DESCRIPTION may be absent."],
+      "ru": ["Первый вызов не принимает аргументов и не открывает сеанс.", "В записях Domain есть флаги VISITOR_CONTROL и IS_SYSTEM; поля NAME и DESCRIPTION могут отсутствовать."]
+    }
+  },
+  "GetEventHistoryResult": {
+    "purpose": {"en": "Reads a batch of events from an open history report, with the values of the requested fields.", "ru": "Читает порцию событий из открытого отчёта, возвращая значения запрошенных полей."},
+    "notes": {
+      "en": ["Pass the sessionRef and its reportRef from OpenEventHistorySession.", "The service applies offset and count. MCP does not issue a local continuation cursor or fetch the next batch automatically.", "Values[i] corresponds to fields[i]; send the field GUIDs in the order you want to read them.", "Not verified: the maximum count and how the service handles missing or empty fields and out-of-range pagination parameters."],
+      "ru": ["Передайте sessionRef и привязанный к нему reportRef, полученный через OpenEventHistorySession.", "Параметры offset и count обрабатывает служба. MCP не выдаёт локальный курсор и не запрашивает следующую порцию автоматически.", "Values[i] соответствует fields[i]; передавайте GUID полей в нужном порядке.", "Не проверено: максимальный count и реакция службы на пропущенный или пустой fields и выход параметров пагинации за допустимые пределы."]
+    }
+  },
+  "GetEventHistoryResultCount": {
+    "purpose": {"en": "Returns the number of events in an open history report.", "ru": "Возвращает число событий в открытом отчёте."},
+    "notes": {
+      "en": ["Requires sessionRef and the reportRef opened under that session. The result is a single integer, not a page of events.", "The count does not establish that the report contains every matching event if a result limit applies."],
+      "ru": ["Требует sessionRef и reportRef, открытый в этом сеансе. Результат — одно целое число, а не страница событий.", "Если действует ограничение размера отчёта, счётчик не доказывает, что в отчёт попали все подходящие события."]
+    }
+  },
+  "GetEvents": {
+    "purpose": {"en": "Reads historical events for a territory and an employee or department over a specified period.", "ru": "Читает историю событий по территории и сотруднику или подразделению за заданный период."},
+    "notes": {
+      "en": ["This is the legacy API. For new integrations, use OpenEventHistorySession and its report-reading operations.", "Value contains EventsHistory. EventPersonIndex and EventTerritoryIndex are returned as indexes; MCP does not replace them with person or territory records.", "A large response can be delivered in local pages."],
+      "ru": ["Это устаревший интерфейс. Для новых интеграций используйте OpenEventHistorySession и операции чтения отчёта.", "В Value содержится EventsHistory. Поля EventPersonIndex и EventTerritoryIndex возвращаются как индексы; MCP не заменяет их записями о людях или территориях.", "Крупный ответ может выдаваться локальными страницами."]
+    }
+  },
+  "GetFreeStockIdentifier": {
+    "purpose": {"en": "Looks up the first available identifier code in the pass office's stock pool for a given access group.", "ru": "Ищет код первого свободного идентификатора в пуле бюро пропусков для заданной группы доступа."},
+    "notes": {
+      "en": ["Pass an all-zero expectedAccessGroupID to search without an access-group filter.", "Not verified: whether the service reserves the returned identifier or what it returns when none are available."],
+      "ru": ["Передайте нулевой expectedAccessGroupID для поиска без фильтра по группе доступа.", "Не проверено: резервирует ли служба найденный идентификатор и что возвращает, если свободных нет."]
+    }
+  },
+  "GetHardwareEvents": {
+    "purpose": {"en": "Reads recent hardware events starting at the supplied index, inclusive.", "ru": "Читает оперативные события оборудования начиная с указанного индекса включительно."},
+    "notes": {
+      "en": ["Requires an existing operator session and fromIndex, which is relative to operator sign-in. There is no count argument.", "MCP returns the event strings without parsing their JSON and does not keep a polling position.", "Not verified: how long the service retains events or whether reading removes them from the queue."],
+      "ru": ["Требует открытый сеанс оператора и fromIndex, отсчитываемый от его входа. Параметра count нет.", "MCP возвращает строки событий без разбора вложенного JSON и не хранит позицию опроса.", "Не проверено: сколько служба хранит события и удаляются ли они из очереди при чтении."]
+    }
+  },
+  "GetHardwareEventsResolved": {
+    "purpose": {"en": "Reads recent hardware events with human-readable values added by the service, starting at the supplied index, inclusive.", "ru": "Читает оперативные события оборудования с человекочитаемыми значениями, добавленными службой, начиная с указанного индекса включительно."},
+    "notes": {
+      "en": ["Requires an existing operator session and fromIndex, which is relative to operator sign-in. There is no count argument.", "The result is a list of strings. MCP does not parse the JSON or enforce a Raw/Resolved object layout.", "Not verified: how the service selects the language for the resolved values."],
+      "ru": ["Требует открытый сеанс оператора и fromIndex, отсчитываемый от его входа. Параметра count нет.", "Результат — список строк. MCP не разбирает JSON и не требует, чтобы объекты внутри него имели структуру Raw/Resolved.", "Не проверено: как служба выбирает язык для человекочитаемых значений."]
+    }
+  },
+  "GetHardwareState": {
+    "purpose": {"en": "Reads current hardware state bitmasks for selected territories.", "ru": "Читает текущие битовые маски состояния оборудования для выбранных территорий."},
+    "notes": {
+      "en": ["State is an unsigned 64-bit bitmask returned as a decimal string. MCP does not interpret the individual bits.", "A state reading is not confirmation that a hardware command completed.", "Not verified: what the service returns if territoryIDs is omitted or empty, or contains territories that are unknown or not visible to the operator."],
+      "ru": ["State — беззнаковая 64-битная маска, возвращаемая десятичной строкой. MCP не расшифровывает отдельные биты.", "Прочитанное состояние не подтверждает выполнение команды оборудованию.", "Не проверено: что служба возвращает, когда territoryIDs пропущен, пуст, содержит неизвестные или невидимые оператору территории."]
+    }
+  },
+  "GetHolidays": {
+    "purpose": {"en": "Lists the holidays configured in ParsecNET 3.", "ru": "Возвращает список праздников, настроенных в ParsecNET 3."},
+    "notes": {
+      "en": ["Holiday records use MONTH and DAY, with an optional NAME; the record has no year field."],
+      "ru": ["В записях Holiday есть MONTH и DAY и необязательное поле NAME; отдельного поля для года нет."]
+    }
+  },
+  "GetIdentifierExtraData": {
+    "purpose": {"en": "Looks up a card identifier's additional properties, including its group-passage role, entry limit, and room ownership assignments.", "ru": "Читает дополнительные свойства идентификатора по коду карты: роль группового прохода, лимит проходов и назначение владельцем кабинета."},
+    "notes": {
+      "en": ["MCP sends cardCode without validating its hexadecimal format.", "ENTRY_LIMIT uses -1 for no limit and 0 to disallow entry. MCP returns any valid signed 32-bit value without enforcing the documented business range.", "The response can contain both the legacy OWNED_COMPONENT_ID and the optional list OWNED_COMPONENT_IDS.", "Not verified: what the service returns for an unknown card code."],
+      "ru": ["MCP передаёт cardCode без проверки шестнадцатеричного формата.", "Для ENTRY_LIMIT значение -1 означает отсутствие лимита, а 0 — запрет прохода. MCP возвращает любое допустимое знаковое 32-битное число без проверки прикладного диапазона.", "В ответе могут одновременно быть устаревшее поле OWNED_COMPONENT_ID и необязательный список OWNED_COMPONENT_IDS.", "Не проверено: что служба возвращает для неизвестного кода карты."]
+    }
+  },
+  "GetInheritedAccessGroups": {
+    "purpose": {"en": "Looks up the access groups nested under the specified access group.", "ru": "Находит группы доступа, вложенные в указанную группу."},
+    "notes": {
+      "en": ["Returns group GUIDs in service order, not group records or a count. GetAccessGroups provides group details."],
+      "ru": ["Возвращает GUID групп в порядке службы, а не карточки групп или счётчик. Сведения о группах доступны через GetAccessGroups."]
+    }
+  },
+  "GetIssuedVisitorRequests": {
+    "purpose": {"en": "Lists visitor requests awaiting approval, not requests for which a pass has already been issued.", "ru": "Возвращает заявки на посещение, ожидающие согласования, а не заявки с уже выданным пропуском."},
+    "notes": {
+      "en": ["MCP retains records and warns if the service returns a status other than pending approval (STATUS 0).", "Not verified: when the service includes audit fields in the returned records."],
+      "ru": ["MCP сохраняет записи и предупреждает, если служба вернула статус, отличный от «Ожидание согласования» (STATUS 0).", "Не проверено: в каких случаях служба включает поля аудита в записи."]
+    }
+  },
+  "GetLicenseDongleInfo": {
+    "purpose": {"en": "Requests information about the ParsecNET 3 license dongle.", "ru": "Запрашивает сведения о лицензионном ключе ParsecNET 3."},
+    "notes": {
+      "en": ["MCP returns the service's string as-is rather than interpreting it as an activation status.", "Not verified: the string format and what an empty or omitted result means."],
+      "ru": ["MCP возвращает строку службы без преобразования, не трактуя её как статус активации.", "Не проверено: формат строки и значение пустого или пропущенного результата."]
+    }
+  },
+  "GetMultipleBioIdentifiers": {
+    "purpose": {"en": "Retrieves biometric identifier records for multiple subjects in one call, optionally scoped by systemID.", "ru": "За один вызов получает записи биометрических идентификаторов для нескольких субъектов с необязательным отбором по systemID."},
+    "notes": {
+      "en": ["MCP sends personIDs in the supplied order, including duplicates. It does not split the list into multiple requests.", "If supplied by the service, BIO_DESCRIPTOR contains the biometric template as base64.", "Not verified: what the service returns for omitted or empty personIDs, unknown IDs, or an omitted systemID."],
+      "ru": ["MCP передаёт personIDs в заданном порядке, сохраняя дубликаты. Список не разбивается на несколько запросов.", "Если служба прислала BIO_DESCRIPTOR, в нём содержится биометрический шаблон в base64.", "Не проверено: что служба возвращает при пропущенном или пустом personIDs, неизвестных идентификаторах или пропущенном systemID."]
+    }
+  },
+  "GetMultiplePersons": {
+    "purpose": {"en": "Retrieves several access-subject records by GUID, including photos when the service supplies them.", "ru": "Получает карточки нескольких субъектов доступа по GUID вместе с фотографиями, если их прислала служба."},
+    "notes": {
+      "en": ["Returns a list of PersonWithPhoto in service order. MCP retains any record outside the requested list and warns.", "Omitting personIDs is distinct from sending an empty list. The service behavior for those requests is not verified."],
+      "ru": ["Возвращает список PersonWithPhoto в порядке службы. MCP сохраняет записи вне запрошенного списка и предупреждает о них.", "Пропуск personIDs отличается от передачи пустого списка. Поведение службы для таких запросов не проверено."]
+    }
+  },
+  "GetObjectName": {
+    "purpose": {"en": "Looks up the display name of a ParsecNET object by its GUID.", "ru": "Находит отображаемое имя объекта ParsecNET по его GUID."},
+    "notes": {
+      "en": ["The name is returned as Value in StringResult, not as an object record.", "Not verified: how the service responds to an unknown objectID."],
+      "ru": ["Имя возвращается в Value внутри StringResult, а не в карточке объекта.", "Не проверено: как служба отвечает на неизвестный objectID."]
+    }
+  },
+  "GetOrgUnit": {
+    "purpose": {"en": "Retrieves one organizational unit by GUID.", "ru": "Читает карточку одного подразделения по GUID."},
+    "notes": {
+      "en": ["The OrgUnit record includes PARENT_ID; NAME and DESC may be omitted.", "If the result element is missing, MCP reports absent. If the returned ID differs from orgUnitID, MCP keeps the record and warns."],
+      "ru": ["В записи OrgUnit есть PARENT_ID; поля NAME и DESC могут отсутствовать.", "Если элемент результата пропущен, MCP сообщает absent. Если полученный ID отличается от orgUnitID, MCP сохраняет запись и предупреждает."]
+    }
+  },
+  "GetOrgUnitsHierarhy": {
+    "purpose": {"en": "Retrieves the organization chart as a list of organizational units, without employee, visitor, or vehicle lists.", "ru": "Возвращает оргструктуру списком подразделений без списков сотрудников, посетителей или транспорта."},
+    "notes": {
+      "en": ["The response is a flat list of OrgUnit records; use ID and PARENT_ID to follow parent-child relationships. A large list can be paginated."],
+      "ru": ["Ответ — плоский список OrgUnit; связи между подразделениями можно восстановить по ID и PARENT_ID. Крупный список может выдаваться страницами."]
+    }
+  },
+  "GetOrgUnitsHierarhyWithPersons": {
+    "purpose": {"en": "Retrieves the organization chart together with employee records, without selecting a starting unit.", "ru": "Возвращает оргструктуру вместе с записями сотрудников без выбора начального подразделения."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list; MCP exposes the concrete subtype as $type when the service supplies one.", "Use GetOrgUnitSubItemsHierarhyWithPersons to start from a specific unit."],
+      "ru": ["Результат — список BaseObject с разными типами записей; MCP указывает конкретный подтип в $type, если его прислала служба.", "Чтобы начать с конкретного подразделения, используйте GetOrgUnitSubItemsHierarhyWithPersons."]
+    }
+  },
+  "GetOrgUnitsHierarhyWithVehicle": {
+    "purpose": {"en": "Retrieves the organization chart together with vehicle records, without selecting a starting unit.", "ru": "Возвращает оргструктуру вместе с записями о транспорте без выбора начального подразделения."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list; the response contract does not define a separate Vehicle item type.", "Use GetOrgUnitSubItemsHierarhyWithVehicle to start from a specific unit."],
+      "ru": ["Результат — список BaseObject с разными типами записей; в контракте ответа нет отдельного типа элемента Vehicle.", "Чтобы начать с конкретного подразделения, используйте GetOrgUnitSubItemsHierarhyWithVehicle."]
+    }
+  },
+  "GetOrgUnitsHierarhyWithVisitors": {
+    "purpose": {"en": "Retrieves the organization chart together with visitor records, without selecting a starting unit.", "ru": "Возвращает оргструктуру вместе с записями посетителей без выбора начального подразделения."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list; the response contract does not define a separate Visitor item type.", "Use GetOrgUnitSubItemsHierarhyWithVisitors to start from a specific unit."],
+      "ru": ["Результат — список BaseObject с разными типами записей; в контракте ответа нет отдельного типа элемента Visitor.", "Чтобы начать с конкретного подразделения, используйте GetOrgUnitSubItemsHierarhyWithVisitors."]
+    }
+  },
+  "GetOrgUnitSubItems": {
+    "purpose": {"en": "Lists the child units and employees of the organizational unit identified by orgUnitID.", "ru": "Возвращает дочерние подразделения и сотрудников подразделения, заданного через orgUnitID."},
+    "notes": {
+      "en": ["For a subtree rather than one unit's contents, use GetOrgUnitSubItemsHierarhyWithPersons.", "The result is a mixed BaseObject list, with $type for concrete subtypes reported by the service."],
+      "ru": ["Для чтения поддерева вместо содержимого одного подразделения используйте GetOrgUnitSubItemsHierarhyWithPersons.", "Результат — список BaseObject с разными типами записей; конкретные подтипы, указанные службой, отмечаются в $type."]
+    }
+  },
+  "GetOrgUnitSubItemsHierarhyWithPersons": {
+    "purpose": {"en": "Retrieves the organizational subtree and its employee records starting at orgUnitID.", "ru": "Возвращает ветвь оргструктуры и записи сотрудников начиная с подразделения orgUnitID."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list, with $type for concrete subtypes reported by the service.", "Not verified: which concrete types the service returns and whether it always restricts the result to the requested subtree."],
+      "ru": ["Результат — список BaseObject с разными типами записей; конкретные подтипы, указанные службой, отмечаются в $type.", "Не проверено: какие конкретные типы возвращает служба и всегда ли она ограничивает результат указанной ветвью."]
+    }
+  },
+  "GetOrgUnitSubItemsHierarhyWithVehicle": {
+    "purpose": {"en": "Retrieves the organizational subtree and its vehicle records starting at orgUnitID.", "ru": "Возвращает ветвь оргструктуры и записи о транспорте начиная с подразделения orgUnitID."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list, not a list of a dedicated Vehicle type.", "Not verified: which concrete types the service returns and whether it always restricts the result to the requested subtree."],
+      "ru": ["Результат — список BaseObject с разными типами записей, а не список элементов отдельного типа Vehicle.", "Не проверено: какие конкретные типы возвращает служба и всегда ли она ограничивает результат указанной ветвью."]
+    }
+  },
+  "GetOrgUnitSubItemsHierarhyWithVisitors": {
+    "purpose": {"en": "Retrieves the organizational subtree and its visitor records starting at orgUnitID.", "ru": "Возвращает ветвь оргструктуры и записи посетителей начиная с подразделения orgUnitID."},
+    "notes": {
+      "en": ["The result is a mixed BaseObject list, not a list of a dedicated Visitor type.", "Not verified: which concrete types the service returns and whether it always restricts the result to the requested subtree."],
+      "ru": ["Результат — список BaseObject с разными типами записей, а не список элементов отдельного типа Visitor.", "Не проверено: какие конкретные типы возвращает служба и всегда ли она ограничивает результат указанной ветвью."]
+    }
+  },
+  "GetPassageRoles": {
+    "purpose": {"en": "Lists the roles defined for group passage.", "ru": "Возвращает список ролей, определённых для группового прохода."},
+    "notes": {
+      "en": ["Use the role ID to interpret PASSAGE_ROLE_ID returned by GetIdentifierExtraData; NAME and DESCRIPTION are optional."],
+      "ru": ["Используйте ID роли, чтобы определить, какой роли соответствует PASSAGE_ROLE_ID из GetIdentifierExtraData; поля NAME и DESCRIPTION необязательны."]
+    }
+  },
+  "GetPerson": {
+    "purpose": {"en": "Retrieves an access subject's record by GUID, with a photo if the service supplies one.", "ru": "Читает карточку субъекта доступа по GUID вместе с фотографией, если её прислала служба."},
+    "notes": {
+      "en": ["The PersonWithPhoto record may contain a base64 PHOTO. An empty photo and an omitted PHOTO are distinct.", "MCP keeps the record and warns if the returned ID differs from personID."],
+      "ru": ["Запись PersonWithPhoto может содержать PHOTO в base64. Пустая фотография и пропущенное поле PHOTO различаются.", "MCP сохраняет карточку и предупреждает, если полученный ID отличается от personID."]
+    }
+  },
+  "GetPersonBioIdentifiers": {
+    "purpose": {"en": "Retrieves biometric identifier records for one access subject by personID.", "ru": "Читает записи биометрических идентификаторов одного субъекта доступа по personID."},
+    "notes": {
+      "en": ["If supplied by the service, BIO_DESCRIPTOR contains the biometric template as base64.", "Not verified: how the service distinguishes an unknown personID, a subject with no biometric records, and denied access."],
+      "ru": ["Если служба прислала BIO_DESCRIPTOR, в нём содержится биометрический шаблон в base64.", "Не проверено: как в ответе службы различаются неизвестный personID, отсутствие биометрических записей и отказ в доступе."]
+    }
+  },
+  "GetPersonExtraFieldTemplates": {
+    "purpose": {"en": "Lists the definitions of employee extra fields, rather than the values entered for a particular employee.", "ru": "Возвращает определения дополнительных полей сотрудников, а не значения, заполненные для конкретного сотрудника."},
+    "notes": {
+      "en": ["Each template includes its ID, TYPE, IS_BASE, and ORDER_INDEX. Use the template ID to read a specific extra field."],
+      "ru": ["В каждом шаблоне есть ID, TYPE, IS_BASE и ORDER_INDEX. ID шаблона нужен для чтения конкретного дополнительного поля."]
+    }
+  },
+  "GetPersonExtraFieldValue": {
+    "purpose": {"en": "Reads the value of one extra field for an access subject, using the subject and template GUIDs.", "ru": "Отдаёт содержимое одного дополнительного поля: субъект и шаблон поля задаются GUID."},
+    "notes": {
+      "en": ["Value is optional and may contain a simple value with its type and original text, untyped text, or structured data.", "For a service-formatted string instead, use GetPersonExtraFieldValueString."],
+      "ru": ["Необязательное Value может содержать простое значение с его типом и исходным текстом, нетипизированный текст или структурированные данные.", "Чтобы получить строку, отформатированную службой, используйте GetPersonExtraFieldValueString."]
+    }
+  },
+  "GetPersonExtraFieldValues": {
+    "purpose": {"en": "Retrieves the extra-field values for one access subject without selecting individual templates.", "ru": "Читает значения дополнительных полей одного субъекта доступа без выбора отдельных шаблонов."},
+    "notes": {
+      "en": ["Each record includes TEMPLATE_ID and an optional VALUE, which can carry type information or structured data.", "Use GetPersonExtraFieldTemplates to look up the definitions corresponding to the returned template IDs."],
+      "ru": ["В каждой записи есть TEMPLATE_ID и необязательное VALUE, которое может содержать сведения о типе или структурированные данные.", "Чтобы найти определения по полученным ID шаблонов, используйте GetPersonExtraFieldTemplates."]
+    }
+  },
+  "GetPersonExtraFieldValueString": {
+    "purpose": {"en": "Reads the service-formatted text of one extra field for the specified access subject.", "ru": "Читает текст одного дополнительного поля указанного субъекта доступа в формате, выбранном службой."},
+    "notes": {
+      "en": ["Supply personID and templateID. Unlike GetPersonExtraFieldValue, the optional Value is a plain string.", "Not verified: formatting rules for individual templates and locales, or the response for an unknown subject or template."],
+      "ru": ["Передайте personID и templateID. В отличие от GetPersonExtraFieldValue, необязательное Value — обычная строка.", "Не проверено: правила форматирования для отдельных шаблонов и локалей, а также ответ для неизвестного субъекта или шаблона."]
+    }
+  },
+  "GetPersonIdentifiers": {
+    "purpose": {"en": "Lists the access identifiers assigned to a subject, such as cards, vehicle numbers, and QR credentials.", "ru": "Возвращает идентификаторы, назначенные субъекту доступа: например, карты, номера автомобилей и QR-реквизиты."},
+    "notes": {
+      "en": ["Temporary records include VALID_FROM and VALID_TO; MCP does not convert the time zone.", "PRIVILEGE_MASK is a decimal string so the 64-bit value preserves its precision.", "Not verified: how the service distinguishes an unknown subject, a subject with no identifiers, and denied access."],
+      "ru": ["Временные записи содержат VALID_FROM и VALID_TO; MCP не пересчитывает часовой пояс.", "PRIVILEGE_MASK выдаётся десятичной строкой, чтобы сохранить точность 64-битного значения.", "Не проверено: как в ответе службы различаются неизвестный субъект, отсутствие идентификаторов и отказ в доступе."]
+    }
+  },
+  "GetPersonsChangedAfter": {
+    "purpose": {"en": "Lists access subjects changed since a supplied date and time within a specified organizational unit.", "ru": "Возвращает субъектов доступа, изменённых с указанной даты и времени в заданном подразделении."},
+    "notes": {
+      "en": ["Set includeSubOrg to choose whether nested units are included. MCP does not convert the dateFrom time zone.", "The result contains Person records. To look up deleted subject IDs, use GetPersonsDeletedAfter."],
+      "ru": ["Задайте includeSubOrg, чтобы включить или исключить вложенные подразделения. MCP не пересчитывает часовой пояс dateFrom.", "Результат содержит записи Person. Чтобы узнать ID удалённых субъектов, используйте GetPersonsDeletedAfter."]
+    }
+  },
+  "GetPersonScheduleFixes": {
+    "purpose": {"en": "Lists the worktime adjustments recorded for one employee.", "ru": "Возвращает поправки рабочего времени, зарегистрированные для одного сотрудника."},
+    "notes": {
+      "en": ["Each adjustment includes its type ID and start and end times. Its optional comment can contain health information.", "MCP retains returned adjustments and warns if any refer to a different employee."],
+      "ru": ["В каждой поправке есть идентификатор типа и время начала и окончания. Необязательный комментарий может содержать сведения о здоровье.", "MCP сохраняет полученные поправки и предупреждает, если какая-либо относится к другому сотруднику."]
+    }
+  },
+  "GetPersonsDeletedAfter": {
+    "purpose": {"en": "Lists the GUIDs of access subjects deleted since the specified date and time.", "ru": "Возвращает GUID субъектов доступа, удалённых с указанной даты и времени."},
+    "notes": {
+      "en": ["Returns GUIDs only, not the deleted records. There is no organizational-unit filter.", "MCP does not convert the dateFrom time zone."],
+      "ru": ["Возвращает только GUID, а не удалённые карточки. Фильтра по подразделению нет.", "MCP не пересчитывает часовой пояс dateFrom."]
+    }
+  },
+  "GetPersonVisitorRequests": {
+    "purpose": {"en": "Lists requests for one visitor, filtered by the selected request statuses.", "ru": "Возвращает заявки одного посетителя с отбором по выбранным статусам."},
+    "notes": {
+      "en": ["Supply all five boolean flags: issued means pending approval, accepted means approved, declined means rejected, active means a pass has been issued, and completed means closed.", "MCP retains the records and warns if any belong to a different visitor or have an unselected status.", "Not verified: when the service includes audit fields in the returned records."],
+      "ru": ["Передайте все пять логических флагов: issued — ожидает согласования, accepted — одобрена, declined — отклонена, active — пропуск выдан, completed — закрыта.", "MCP сохраняет записи и предупреждает, если какая-либо относится к другому посетителю или имеет невыбранный статус.", "Не проверено: в каких случаях служба включает поля аудита в записи."]
+    }
+  },
+  "GetPersonWorktimeSchedule": {
+    "purpose": {"en": "Looks up the ID of the worktime schedule assigned to an employee, not the schedule itself.", "ru": "Возвращает ID расписания рабочего времени сотрудника, а не содержимое самого расписания."},
+    "notes": {
+      "en": ["An all-zero GUID in Value means there is no schedule assignment. It is distinct from an omitted result.", "Not verified: how the service responds to an unknown employee."],
+      "ru": ["Нулевой GUID в Value означает, что расписание не назначено. Это отличается от пропущенного результата.", "Не проверено: как служба отвечает на запрос о неизвестном сотруднике."]
+    }
+  }
+}

@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The job name `hygiene` is a required check of the repository ruleset; do not rename it.
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The full history (fetch-depth: 0) brings every branch, so `origin/<base branch>` exists for the sign-off check.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - name: Audit the tree, required files and generated pages
+        run: node scripts/release-check.mjs --skip-tests
+      - name: DCO sign-off
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.sha }}
+        run: bash scripts/check-dco.sh "origin/${BASE_REF}" "${HEAD_SHA}"
+
+  checks:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      REQUIRE_LOOPBACK_TLS: '1'
+    steps:
+      # Release tags and their commit SHAs checked against GitHub on 2026-12-24.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - name: Run tests
+        run: npm run test
+      - name: Run acceptance tests against local mocks
+        run: npm run test:acceptance
+      - name: Check documentation
+        run: npm run docs:check
+      - name: Check the release snapshot
+        run: npm run release:check

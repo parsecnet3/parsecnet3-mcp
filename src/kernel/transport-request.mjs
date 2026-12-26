@@ -1,0 +1,119 @@
+// Вспомогательный файл модуля transport: проверка исходящего запроса и входящих полей ДО/ПОСЛЕ POST.
+// Экспорты: requestProblem, singleContentType, responseHeaderProblem, MAX_RESPONSE_FIELDS.
+// Потребляет: ничего (чистые функции). Запрос слоя SOAP проверяется на согласованность версии SOAP, заголовков и тела конверта: 1.1 — text/xml и SOAPAction в кавычках;
+// 1.2 — application/soap+xml с ровно одним параметром `action` (параметры MIME разбираются грамматикой: токены и quoted-string, не подстрокой) и без SOAPAction. Конверт: НАСТОЯЩИЙ корневой элемент
+// тела (после BOM, объявления XML, пробелов и комментариев; вложенный или закомментированный Envelope не считается) обязан называться Envelope в пространстве имён версии; префикс и объявление xmlns
+// читаются из его начального тега (кавычки любые допустимые, повтор атрибута — несогласованность). Ответ: один Content-Type, ограниченное число и длина полей, без сжатия;
+// неподдерживаемый Transfer-Encoding отвергается (допустим только chunked-кадрирование).
+
+const ENVELOPE_NS = Object.freeze({ '1.1': 'http://schemas.xmlsoap.org/soap/envelope/', '1.2': 'http://www.w3.org/2003/05/soap-envelope' });
+const PRINTABLE = /^[\x20-\x7e]*$/;
+const MAX_REQUEST_HEADER = 512;
+const MAX_CONTENT_TYPE = 256;
+const HEAD_BYTES = 16 * 1024;
+export const MAX_RESPONSE_FIELDS = 64;
+
+const headerText = (value) => typeof value === 'string' && value.length > 0 && value.length <= MAX_REQUEST_HEADER && PRINTABLE.test(value);
+
+const NAME = '[A-Za-z_][\\w.-]*(?::[A-Za-z_][\\w.-]*)?';
+const START_NAME = new RegExp(`<(${NAME})`, 'y');
+const ATTRIBUTE = new RegExp(`[ \\t\\r\\n]+(${NAME})[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([^"<&]*)"|'([^'<&]*)')`, 'y');
+const TAG_END = /[ \t\r\n]*(\/?)>/y;
+
+/** Начальный тег корневого элемента: `{name, attrs}` либо `null` (нет корня в начале тела, DOCTYPE, неполный или неверный тег, повтор атрибута). */
+function rootStartTag(body) {
+  const text = new TextDecoder('utf-8').decode(body.subarray(0, HEAD_BYTES)).replace(/^\ufeff/, '');
+  let at = 0;
+  for (;;) {
+    while (at < text.length && ' \t\r\n'.includes(text[at])) at++;
+    if (text.startsWith('<?', at)) { const end = text.indexOf('?>', at + 2); if (end < 0) return null; at = end + 2; continue; }
+    if (text.startsWith('<!--', at)) { const end = text.indexOf('-->', at + 4); if (end < 0) return null; at = end + 3; continue; }
+    break;
+  }
+  START_NAME.lastIndex = at;
+  const start = START_NAME.exec(text);
+  if (start === null) return null;
+  at = START_NAME.lastIndex;
+  const attrs = new Map();
+  for (;;) {
+    ATTRIBUTE.lastIndex = at;
+    const attribute = ATTRIBUTE.exec(text);
+    if (attribute === null) break;
+    if (attrs.has(attribute[1])) return null;
+    attrs.set(attribute[1], attribute[2] ?? attribute[3]);
+    at = ATTRIBUTE.lastIndex;
+  }
+  TAG_END.lastIndex = at;
+  return TAG_END.exec(text) === null ? null : { name: start[1], attrs };
+}
+
+/** Корень — `Envelope` в пространстве имён версии (по префиксу или объявлению по умолчанию из начального тега). */
+function envelopeMatches(body, version) {
+  const root = rootStartTag(body);
+  if (root === null) return false;
+  const colon = root.name.indexOf(':');
+  const prefix = colon < 0 ? null : root.name.slice(0, colon);
+  const local = colon < 0 ? root.name : root.name.slice(colon + 1);
+  return local === 'Envelope' && root.attrs.get(prefix === null ? 'xmlns' : `xmlns:${prefix}`) === ENVELOPE_NS[version];
+}
+
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const MIME_TYPE = new RegExp(`^[ \\t]*(${TOKEN}/${TOKEN})`);
+const MIME_PARAM = new RegExp(`^[ \\t]*;[ \\t]*(${TOKEN})[ \\t]*=[ \\t]*(?:(${TOKEN})|"((?:[^"\\\\]|\\\\.)*)")[ \\t]*`);
+
+/** Разбор значения Content-Type: `{type, params}` (имена параметров в нижнем регистре, quoted-string с раскрытием `\x`) либо `null` при любой неправильной грамматике или повторе параметра. */
+function parseMime(value) {
+  const head = MIME_TYPE.exec(value);
+  if (head === null) return null;
+  let rest = value.slice(head[0].length);
+  const params = new Map();
+  while (rest.length > 0) {
+    const param = MIME_PARAM.exec(rest);
+    if (param === null) return rest.trim() === '' ? { type: head[1].toLowerCase(), params } : null;
+    const name = param[1].toLowerCase();
+    if (params.has(name)) return null;
+    params.set(name, param[2] ?? param[3].replace(/\\(.)/g, '$1'));
+    rest = rest.slice(param[0].length);
+  }
+  return { type: head[1].toLowerCase(), params };
+}
+
+/**
+ * Проблема запроса, найденная до POST: `soap_version_mismatch` (версия, заголовки или конверт не согласованы), `transport_failed` (недопустимые значения заголовков)
+ * либо `null`. Размер проверяет транспорт отдельно (`soap_request_limit`).
+ */
+export function requestProblem(request, soap) {
+  if (request === null || typeof request !== 'object' || !(request.body instanceof Uint8Array)) return 'transport_failed';
+  if (request.version !== soap) return 'soap_version_mismatch';
+  if (!headerText(request.contentType)) return 'transport_failed';
+  const mime = parseMime(request.contentType);
+  if (request.version === '1.1') {
+    if (request.soapAction === null || !headerText(request.soapAction)) return 'transport_failed';
+    if (mime?.type !== 'text/xml' || !/^".+"$/.test(request.soapAction)) return 'soap_version_mismatch';
+  } else {
+    if (request.soapAction !== null) return 'soap_version_mismatch';
+    if (mime?.type !== 'application/soap+xml' || !(mime.params.get('action')?.length > 0)) return 'soap_version_mismatch';
+  }
+  return envelopeMatches(request.body, request.version) ? null : 'soap_version_mismatch';
+}
+
+/** Единственное значение Content-Type по сырым полям ответа (`rawHeaders`): `{value}` (в т.ч. `null`, если поля нет) либо `{problem:true}` при дубле (в любом регистре) или недопустимом значении. */
+export function singleContentType(rawHeaders) {
+  let found = null;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i].toLowerCase() !== 'content-type') continue;
+    if (found !== null) return { problem: true };
+    found = rawHeaders[i + 1];
+  }
+  if (found !== null && (found.length > MAX_CONTENT_TYPE || !PRINTABLE.test(found))) return { problem: true };
+  return { value: found };
+}
+
+/** Проблема полей ответа (до чтения тела): число полей, форма `rawHeaders`, сжатие, неподдерживаемый Transfer-Encoding. `true` — отвергнуть. */
+export function responseHeaderProblem(rawHeaders, headers) {
+  if (!Array.isArray(rawHeaders) || rawHeaders.length % 2 !== 0 || rawHeaders.length > 2 * MAX_RESPONSE_FIELDS || !rawHeaders.every((item) => typeof item === 'string')) return true;
+  const encoding = headers?.['content-encoding'];
+  if (encoding !== undefined && String(encoding).trim().toLowerCase() !== 'identity') return true;
+  const transfer = headers?.['transfer-encoding'];
+  return transfer !== undefined && String(transfer).trim().toLowerCase() !== 'chunked';
+}

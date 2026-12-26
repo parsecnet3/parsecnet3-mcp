@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="640" viewBox="0 0 1000 640" role="img" aria-labelledby="title desc">
+  <title id="title">Laboratory integration results</title>
+  <desc id="desc">Results on a ParsecNET 3.14.202.x laboratory installation with test data and controllers, using SDK 2026.09 (3.14.202.x). For each of SOAP 1.1 and 1.2: 147 confirmed in the tested scenarios, 7 conditional, 2 not called. This is not exhaustive branch coverage.</desc>
+  <rect width="1000" height="640" rx="20" fill="#F2F2F2"/>
+  <g font-family="Montserrat, 'Segoe UI', Arial, sans-serif">
+    <text x="40" y="48" fill="#004EB1" font-size="18" font-weight="700" letter-spacing="2">04 / PROJECT-REPORTED TEST RESULTS</text>
+    <text x="40" y="94" fill="#343434" font-size="37" font-weight="750">Laboratory integration results</text>
+    <text x="40" y="130" fill="#343434" font-size="21">ParsecNET 3.14.202.x · SDK 2026.09 (3.14.202.x) · Per SOAP version (1.1 and 1.2)</text>
+    <rect x="40" y="153" width="920" height="25" rx="6" fill="#343434"/>
+    <path d="M46 153h861v25H46a6 6 0 0 1-6-6v-13a6 6 0 0 1 6-6z" fill="#004EB1"/>
+    <path d="M907 153h41v25h-41z" fill="#92C73C"/>
+    <g fill="#FFFFFF" stroke="#2B6BB4" stroke-width="1.4">
+      <rect x="40" y="198" width="295" height="111" rx="12"/><rect x="352" y="198" width="296" height="111" rx="12"/><rect x="665" y="198" width="295" height="111" rx="12"/>
+      <rect x="40" y="332" width="574" height="239" rx="12"/><rect x="632" y="332" width="328" height="239" rx="12"/>
+    </g>
+    <g fill="#004EB1" font-size="45" font-weight="750">
+      <text x="62" y="251">147</text><text x="374" y="251">7</text><text x="687" y="251">2</text>
+    </g>
+    <g fill="#343434" font-size="23" font-weight="700">
+      <text x="62" y="286">Confirmed</text><text x="374" y="286">Conditional</text><text x="687" y="286">Not called</text>
+      <text x="62" y="368">Conditional operations</text><text x="654" y="368">Operations not called</text>
+    </g>
+    <g fill="#343434" font-size="21">
+      <text x="62" y="401">GenerateParsecQRCode</text>
+      <text x="62" y="426">GenerateAdvancedParsecQRCode</text>
+      <text x="62" y="451">LicenseGetComponent</text>
+      <text x="62" y="476">LicenseGetComponentInfo</text>
+      <text x="62" y="501">LicenseRegisterServer</text>
+      <text x="62" y="526">LicenseRegisterFeatureObject</text>
+      <text x="62" y="551">SendHardwareCommand</text>
+      <text x="654" y="401">GetAnyData</text>
+      <text x="654" y="426">SendVerificationCommand</text>
+    </g>
+    <text x="40" y="602" fill="#343434" font-size="18">Writes on dedicated test objects: read → change → read → restore → read.</text>
+    <text x="40" y="624" fill="#343434" font-size="18">Confirmation applies to the tested scenarios, not every branch or physical effect.</text>
+  </g>
+</svg>

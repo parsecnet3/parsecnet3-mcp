@@ -1,0 +1,27 @@
+name: Feature request / Предложение
+description: Suggest an improvement / Предложите улучшение
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Russian is welcome. Use synthetic examples only. Do not include secrets, real endpoints, personal data, SDK files, or raw logs.
+
+        Пишите на русском или английском. Используйте только синтетические примеры. Не включайте секреты, реальные адреса, персональные данные, файлы SDK и необработанные журналы.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case / Задача
+      description: Explain what you want to do and what blocks you today. / Опишите задачу и текущее препятствие.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / Предлагаемое поведение
+      description: Note effects on operation selection, permissions, or data, if relevant. / Если применимо, укажите влияние на выбор операций, права или данные.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / Рассмотренные варианты

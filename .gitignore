@@ -1,0 +1,47 @@
+# Локальная проекция SDK, результаты и настройки конкретного рабочего места.
+/.local/
+# Каталог data/ закрыт целиком, кроме собственных публичных файлов репозитория (описание — data/README.md).
+/data/*
+!/data/function-risk.json
+!/data/sdk-release.json
+!/data/verification.json
+!/data/notes/
+/data/notes/*
+!/data/notes/part-1.json
+!/data/notes/part-2.json
+!/data/notes/part-3.json
+!/data/README.md
+/temp/
+# Выгрузки материалов проверки, пакеты и релизные архивы: приватный материал, в репозиторий не попадает.
+review_dump*
+*.bundle
+*.zip
+*.tgz
+*.tar
+*.tar.gz
+*.tar*
+*.7z
+*.pdf
+*.wsdl
+config.local.*
+*.local.json
+.env*
+*.env
+secrets/
+.ssh/
+.npmrc
+.pypirc
+*.key
+*.pem
+*.pfx
+*.p12
+*.log
+*.har
+*.dmp
+*.heapsnapshot
+node_modules/
+.tools/
+.venv/
+coverage/
+.DS_Store
+Thumbs.db

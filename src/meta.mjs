@@ -1,0 +1,3 @@
+export const SERVER_VERSION = '1.0.0';
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25']);
+export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];

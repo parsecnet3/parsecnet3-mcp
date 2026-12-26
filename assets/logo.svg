@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Connector emblem</title>
+  <desc id="desc">Three connected nodes run through a shield-shaped gate. The green middle node represents the local MCP connector.</desc>
+  <rect width="512" height="512" rx="96" fill="#004EB1"/>
+  <path d="M256 84 380 139V249Q380 352 256 425 132 352 132 249V139Z" fill="#2B6BB4" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M84 256H428" stroke="#FFFFFF" stroke-width="14"/>
+  <circle cx="84" cy="256" r="20" fill="#FFFFFF"/>
+  <circle cx="428" cy="256" r="20" fill="#FFFFFF"/>
+  <rect x="225" y="225" width="62" height="62" rx="12" fill="#92C73C" stroke="#FFFFFF" stroke-width="10"/>
+</svg>

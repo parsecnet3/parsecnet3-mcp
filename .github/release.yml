@@ -1,0 +1,18 @@
+# Categories for GitHub's automatically generated release notes. / Категории для автоматических заметок о выпуске GitHub.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+  categories:
+    - title: Breaking changes / Несовместимые изменения
+      labels: [breaking]
+    - title: New features / Новые возможности
+      labels: [enhancement]
+    - title: Fixes / Исправления
+      labels: [bug]
+    - title: Security / Безопасность
+      labels: [security]
+    - title: Documentation / Документация
+      labels: [documentation]
+    - title: Other changes / Прочие изменения
+      labels: ["*"]

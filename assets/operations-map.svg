@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="833" viewBox="0 0 1000 833" role="img" aria-labelledby="title desc">
+  <title id="title">SDK operations by domain and risk</title>
+  <desc id="desc">A matrix of 156 SDK operations and 16 domains. Totals by class: 79 read, 31 write, 17 destructive, 23 security, 2 hardware, 4 session.</desc>
+  <rect width="1000" height="833" rx="20" fill="#F2F2F2"/>
+  <g font-family="Montserrat, 'Segoe UI', Arial, sans-serif">
+    <text x="40" y="48" fill="#004EB1" font-size="18" font-weight="700" letter-spacing="2">03 / SDK 2026.09 CATALOG</text>
+    <text x="40" y="94" fill="#343434" font-size="37" font-weight="750">156 operations by domain and risk</text>
+    <rect x="40" y="121" width="920" height="627" rx="12" fill="#FFFFFF" stroke="#2B6BB4" stroke-width="1.4"/>
+    <path d="M40 133a12 12 0 0 1 12-12h896a12 12 0 0 1 12 12v37H40Z" fill="#004EB1"/>
+    <path d="M41 204h918v34H41zM41 272h918v34H41zM41 340h918v34H41zM41 408h918v34H41zM41 476h918v34H41zM41 544h918v34H41zM41 612h918v34H41zM41 680h918v34H41z" fill="#F2F2F2"/>
+    <path d="M40 714h920v22a12 12 0 0 1-12 12H52a12 12 0 0 1-12-12Z" fill="#004EB1"/>
+    <g fill="#FFFFFF" font-size="20" font-weight="700">
+      <text x="63" y="153">Domain</text>
+      <text y="153" text-anchor="middle"><tspan x="286">read</tspan><tspan x="382">write</tspan><tspan x="504">destructive</tspan><tspan x="626">security</tspan><tspan x="742">hardware</tspan><tspan x="839">session</tspan><tspan x="923">Total</tspan></text>
+    </g>
+    <g fill="#343434" font-size="21">
+      <text x="63" y="194">access-group</text><text x="63" y="228">biometrics</text>
+      <text x="63" y="262">blacklist</text><text x="63" y="296">events</text>
+      <text x="63" y="330">hardware</text><text x="63" y="364">identifier</text>
+      <text x="63" y="398">license</text><text x="63" y="432">org-unit</text>
+      <text x="63" y="466">person</text><text x="63" y="500">schedule</text>
+      <text x="63" y="534">service</text><text x="63" y="568">session</text>
+      <text x="63" y="602">territory</text><text x="63" y="636">unknown</text>
+      <text x="63" y="670">vehicle</text><text x="63" y="704">visitor</text>
+    </g>
+    <g fill="#343434" font-size="21" text-anchor="middle">
+      <text y="194"><tspan x="286">3</tspan><tspan x="382">4</tspan><tspan x="504">2</tspan><tspan x="626">2</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">11</tspan></text>
+      <text y="228"><tspan x="286">3</tspan><tspan x="382">2</tspan><tspan x="504">2</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">7</tspan></text>
+      <text y="262"><tspan x="286">2</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">2</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">4</tspan></text>
+      <text y="296"><tspan x="286">10</tspan><tspan x="382">0</tspan><tspan x="504">2</tspan><tspan x="626">1</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">13</tspan></text>
+      <text y="330"><tspan x="286">1</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">2</tspan><tspan x="839">0</tspan><tspan x="923">3</tspan></text>
+      <text y="364"><tspan x="286">8</tspan><tspan x="382">3</tspan><tspan x="504">4</tspan><tspan x="626">7</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">22</tspan></text>
+      <text y="398"><tspan x="286">3</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">2</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">5</tspan></text>
+      <text y="432"><tspan x="286">10</tspan><tspan x="382">4</tspan><tspan x="504">1</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">15</tspan></text>
+      <text y="466"><tspan x="286">11</tspan><tspan x="382">8</tspan><tspan x="504">1</tspan><tspan x="626">2</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">22</tspan></text>
+      <text y="500"><tspan x="286">8</tspan><tspan x="382">5</tspan><tspan x="504">4</tspan><tspan x="626">4</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">21</tspan></text>
+      <text y="534"><tspan x="286">2</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">2</tspan></text>
+      <text y="568"><tspan x="286">1</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">4</tspan><tspan x="923">5</tspan></text>
+      <text y="602"><tspan x="286">4</tspan><tspan x="382">0</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">4</tspan></text>
+      <text y="636"><tspan x="286">2</tspan><tspan x="382">1</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">3</tspan></text>
+      <text y="670"><tspan x="286">2</tspan><tspan x="382">1</tspan><tspan x="504">0</tspan><tspan x="626">0</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">3</tspan></text>
+      <text y="704"><tspan x="286">9</tspan><tspan x="382">3</tspan><tspan x="504">1</tspan><tspan x="626">3</tspan><tspan x="742">0</tspan><tspan x="839">0</tspan><tspan x="923">16</tspan></text>
+    </g>
+    <g fill="#FFFFFF" font-size="21" font-weight="700">
+      <text x="63" y="739">All domains</text>
+      <text y="739" text-anchor="middle"><tspan x="286">79</tspan><tspan x="382">31</tspan><tspan x="504">17</tspan><tspan x="626">23</tspan><tspan x="742">2</tspan><tspan x="839">4</tspan><tspan x="923">156</tspan></text>
+    </g>
+    <text x="40" y="784" fill="#343434" font-size="19">Counts are distinct SDK names. Risk labels classify operations; they do not grant rights.</text>
+    <text x="40" y="810" fill="#343434" font-size="17">Sources: docs/permissions.md and docs/implementation-matrix.md</text>
+  </g>
+</svg>

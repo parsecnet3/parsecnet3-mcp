@@ -1,0 +1,366 @@
+{
+  "GetRootOrgUnit": {
+    "purpose": {"en": "Finds the top-level record of the organizational hierarchy.", "ru": "Находит корневую запись в дереве подразделений."},
+    "notes": {
+      "en": ["Returns one `OrgUnit`. Use its `ID` with `GetOrgUnitSubItems` to start exploring the tree."],
+      "ru": ["Возвращает одну запись `OrgUnit`. Чтобы начать обход дерева, передайте её `ID` в `GetOrgUnitSubItems`."]
+    }
+  },
+  "GetRootTerritory": {
+    "purpose": {"en": "Looks up the root node of the site topology.", "ru": "Находит корневой узел топологии объекта."},
+    "notes": {
+      "en": ["A `TerritoryWithComponent` record also has `COMPONENT_ID` and `FEATURE_MASK`; MCP returns the mask as a decimal string."],
+      "ru": ["Запись `TerritoryWithComponent` дополнительно содержит `COMPONENT_ID` и `FEATURE_MASK`; MCP возвращает маску десятичной строкой."]
+    }
+  },
+  "GetSchedule": {
+    "purpose": {"en": "Looks up the settings of a single schedule by `scheduleID`.", "ru": "Находит параметры одного расписания по `scheduleID`."},
+    "notes": {
+      "en": ["The record may be an `AccessSchedule` or a `WorktimeSchedule`. To retrieve day definitions or time intervals, use `GetScheduleDetails` or `GetScheduleIntervals`.", "If the service returns a different ID, MCP keeps the record and adds `schedule_id_mismatch`.", "Not verified: what the service returns for an unknown schedule ID."],
+      "ru": ["Запись может иметь тип `AccessSchedule` или `WorktimeSchedule`. За шаблонами дней или интервалами обращайтесь к `GetScheduleDetails` или `GetScheduleIntervals`.", "Если служба вернула другой ID, MCP сохраняет запись и добавляет `schedule_id_mismatch`.", "Не проверено: что возвращает служба для неизвестного ID расписания."]
+    }
+  },
+  "GetScheduleDetails": {
+    "purpose": {"en": "Shows the day patterns defined in a schedule and any date-specific overrides.", "ru": "Показывает заданные в расписании шаблоны дней и поправки на отдельные даты."},
+    "notes": {
+      "en": ["The list can contain both `ScheduleDay` and `ScheduleFix` records. Overrides are marked with `$type: ScheduleFix` and carry `ACTION`.", "MCP paginates large responses locally; continuation does not query the service again.", "Not verified: how the service applies the overrides."],
+      "ru": ["В списке могут быть записи `ScheduleDay` и `ScheduleFix`. Поправки отмечены `$type: ScheduleFix` и содержат `ACTION`.", "MCP разбивает большие ответы на страницы локально; при продолжении повторного запроса к службе нет.", "Не проверено: как служба применяет поправки."]
+    }
+  },
+  "GetScheduleIntervals": {
+    "purpose": {"en": "Lists the time intervals of a schedule over a requested date range.", "ru": "Показывает интервалы расписания за заданный диапазон дат."},
+    "notes": {
+      "en": ["Both `from` and `to` are date-time values; the service is documented to use only the date part.", "A `WorktimeInterval` adds `TYPE` to the start and end times. MCP paginates the list locally when needed.", "Not verified: how the service handles range boundaries and time-zone offsets."],
+      "ru": ["Оба аргумента, `from` и `to`, содержат дату и время; по описанию службы учитывается только дата.", "Помимо времени начала и конца, `WorktimeInterval` содержит `TYPE`. При необходимости MCP разбивает список на страницы локально.", "Не проверено: как служба обрабатывает границы диапазона и смещения часовых поясов."]
+    }
+  },
+  "GetSubAccessGroups": {
+    "purpose": {"en": "Inspects the subgroups of an access group, including the schedules and territories they refer to.", "ru": "Показывает подгруппы группы доступа и связанные с ними расписания и территории."},
+    "notes": {
+      "en": ["An omitted `Territories` field is different from an empty list; MCP also preserves any duplicate entries.", "Use this read to inspect changes made with `AddSubAccessGroup` or `DeleteSubAccessGroup`; those operations do not call it automatically.", "Not verified: how the service distinguishes an empty group, an inaccessible group, and an unknown group."],
+      "ru": ["Отсутствующее поле `Territories` отличается от пустого списка; MCP также сохраняет повторы.", "Этой операцией можно проверить изменения после `AddSubAccessGroup` или `DeleteSubAccessGroup`: автоматически они её не вызывают.", "Не проверено: как служба различает пустую, недоступную и неизвестную группы."]
+    }
+  },
+  "GetTerritoriesHierarhy": {
+    "purpose": {"en": "Retrieves the territory hierarchy as a list that can be linked using parent IDs.", "ru": "Возвращает иерархию территорий списком, в котором связи можно восстановить по ID родителей."},
+    "notes": {
+      "en": ["The operation name is spelled `GetTerritoriesHierarhy`. There is no root or branch filter.", "MCP paginates a snapshot of the response, not the query to the service. An oversized service response is not returned in part.", "Not verified: the traversal order and which territories the service includes for operators with limited visibility."],
+      "ru": ["Имя операции пишется `GetTerritoriesHierarhy`. Фильтра по корню или ветви нет.", "MCP разбивает на страницы снимок ответа, а не запрос к службе. Если ответ службы превышает лимит, его частичная выдача не предусмотрена.", "Не проверено: в каком порядке служба обходит дерево и какие территории включает для операторов с ограниченной видимостью."]
+    }
+  },
+  "GetTerritory": {
+    "purpose": {"en": "Looks up one territory by its GUID.", "ru": "Находит одну территорию по её GUID."},
+    "notes": {
+      "en": ["If the returned ID differs from `territoryID`, MCP keeps the record and adds `response_id_mismatch`.", "A component-backed territory can include `COMPONENT_ID` and a decimal-string `FEATURE_MASK`."],
+      "ru": ["Если ID в ответе отличается от `territoryID`, MCP сохраняет запись и добавляет `response_id_mismatch`.", "У территории, связанной с компонентом, могут присутствовать `COMPONENT_ID` и маска `FEATURE_MASK` в виде десятичной строки."]
+    }
+  },
+  "GetTerritorySubItems": {
+    "purpose": {"en": "Lists territories below the node identified by `TerraID`.", "ru": "Показывает территории, относящиеся к узлу с идентификатором `TerraID`."},
+    "notes": {
+      "en": ["The result can contain `BaseTerritory`, `Territory`, or `TerritoryWithComponent` records. Only the derived record types are marked with `$type`.", "Not verified: whether the service returns direct children or all descendants, and what it returns for a leaf or an unknown ID."],
+      "ru": ["Список может содержать записи `BaseTerritory`, `Territory` или `TerritoryWithComponent`. Поле `$type` отмечает только производные типы.", "Не проверено: возвращает ли служба только прямых потомков или всю ветвь и каким будет ответ для конечного узла либо неизвестного ID."]
+    }
+  },
+  "GetTransactionClasses": {
+    "purpose": {"en": "Lists event classes for building filters and looking up event types.", "ru": "Показывает классы событий для построения фильтров и поиска типов событий."},
+    "notes": {
+      "en": ["Each class has a signed 64-bit `ID`, returned as a decimal string, and an `IS_USER` flag. Use a class mask with `GetTransactionTypes` to look up corresponding types."],
+      "ru": ["У класса есть знаковый 64-битный `ID`, возвращаемый десятичной строкой, и признак `IS_USER`. Чтобы узнать соответствующие типы событий, передайте маску классов в `GetTransactionTypes`."]
+    }
+  },
+  "GetTransactionTypes": {
+    "purpose": {"en": "Looks up event types using a mask of event classes.", "ru": "Находит типы событий по маске классов."},
+    "notes": {
+      "en": ["Pass `classMask` as a decimal string or a safe integer. Each result has a numeric type `ID` and a decimal-string `CLASS_MASK`.", "MCP does not check whether the returned masks overlap the requested mask."],
+      "ru": ["Передавайте `classMask` десятичной строкой или безопасным целым числом. В каждой записи `ID` типа — число, а `CLASS_MASK` — десятичная строка.", "MCP не проверяет, пересекаются ли возвращённые маски с запрошенной."]
+    }
+  },
+  "GetUnique4bCardCode": {
+    "purpose": {"en": "Asks ParsecNET 3 for an unused four-byte identifier code.", "ru": "Запрашивает в ParsecNET 3 свободный четырёхбайтовый код идентификатора."},
+    "notes": {
+      "en": ["The code, when present, is in `Value` alongside the service's `Result`. MCP does not validate the code format.", "Not verified: whether requesting the code reserves it, or how the service responds when no codes are available."],
+      "ru": ["Код, если он выдан, находится в `Value` рядом с `Result` службы. MCP не проверяет формат кода.", "Не проверено: резервирует ли запрос код и как служба отвечает, если свободных кодов нет."]
+    }
+  },
+  "GetVehicleExtraFieldTemplates": {
+    "purpose": {"en": "Lists the custom field definitions available for vehicle records.", "ru": "Показывает шаблоны дополнительных полей для записей о транспортных средствах."},
+    "notes": {
+      "en": ["Although this operation is for vehicles, the result uses `PersonExtraFieldTemplate` records with template IDs, value types, grouping, and display order."],
+      "ru": ["Хотя операция относится к транспортным средствам, результат состоит из записей `PersonExtraFieldTemplate` с ID шаблонов, типами значений, группами и порядком отображения."]
+    }
+  },
+  "GetVersion": {
+    "purpose": {"en": "Reads the integration service version without starting an operator session.", "ru": "Читает версию службы интеграции без открытия операторского сеанса."},
+    "notes": {
+      "en": ["Returns a string, not a parsed version or an equipment health check. An empty string is distinct from an absent result."],
+      "ru": ["Возвращает строку, а не разобранную версию или результат проверки оборудования. Пустая строка отличается от отсутствующего результата."]
+    }
+  },
+  "GetVisitorExtraFieldTemplates": {
+    "purpose": {"en": "Lists the custom field definitions available for visitor records.", "ru": "Показывает шаблоны дополнительных полей для записей о посетителях."},
+    "notes": {
+      "en": ["The result contains `PersonExtraFieldTemplate` definitions, not field values for a particular visitor. Each definition has its own `ID` and `TYPE`."],
+      "ru": ["Результат содержит шаблоны `PersonExtraFieldTemplate`, а не значения полей конкретного посетителя. У каждого шаблона есть собственные `ID` и `TYPE`."]
+    }
+  },
+  "GetVisitorRequest": {
+    "purpose": {"en": "Looks up a single visitor request by `requestID`.", "ru": "Находит одну заявку на посещение по `requestID`."},
+    "notes": {
+      "en": ["The base record has status and admission dates. If the service sends `VisitorRequestWithAudit`, MCP preserves the audit fields and marks the subtype with `$type`.", "If the returned ID differs, MCP keeps the record and adds `response_id_mismatch`.", "Not verified: the service response for a request that does not exist or is not visible to the operator."],
+      "ru": ["Основная запись содержит статус и сроки допуска. Если служба вернула `VisitorRequestWithAudit`, MCP сохраняет поля аудита и отмечает подтип через `$type`.", "Если ID в ответе отличается от запрошенного, MCP сохраняет запись и добавляет `response_id_mismatch`.", "Не проверено: что вернёт служба для несуществующей или недоступной оператору заявки."]
+    }
+  },
+  "GetVisitorRequests": {
+    "purpose": {"en": "Lists visitor requests for an organizational unit, filtered by a starting date and selected statuses.", "ru": "Показывает заявки на посещение для подразделения с отбором по начальной дате и выбранным статусам."},
+    "notes": {
+      "en": ["Supply all five status flags: `issued`, `accepted`, `declined`, `active`, and `completed`. The service is documented to use only the date part of `from`.", "MCP keeps records that do not match the requested unit or statuses and adds `visitor_selection_mismatch`.", "Not verified: exact date boundaries and which requests are visible to a given operator."],
+      "ru": ["Укажите все пять флагов статуса: `issued`, `accepted`, `declined`, `active` и `completed`. По описанию службы используется только дата из `from`.", "MCP сохраняет записи, не соответствующие запрошенному подразделению или статусам, и добавляет `visitor_selection_mismatch`.", "Не проверено: точные границы отбора по датам и какие заявки видны конкретному оператору."]
+    }
+  },
+  "GetVisitorRequestWithAudit": {
+    "purpose": {"en": "Looks up a visitor request together with its audit details.", "ru": "Находит заявку на посещение вместе со сведениями аудита."},
+    "notes": {
+      "en": ["The declared result includes issuer, reviewer, and activator IDs. The review date field is spelled `RVISION_DATE`.", "If the returned ID differs from `requestID`, MCP keeps the record and adds `response_id_mismatch`.", "Not verified: how fully the service populates audit fields or what it returns for an unknown or inaccessible request."],
+      "ru": ["В объявленном результате есть ID оформителя, проверяющего и активировавшего заявку. Поле даты проверки пишется `RVISION_DATE`.", "Если ID в ответе отличается от `requestID`, MCP сохраняет запись и добавляет `response_id_mismatch`.", "Не проверено: насколько полно служба заполняет поля аудита и что она возвращает для неизвестной или недоступной заявки."]
+    }
+  },
+  "GetWorktimeSchedules": {
+    "purpose": {"en": "Lists worktime schedules configured in ParsecNET 3.", "ru": "Показывает настроенные в ParsecNET 3 расписания рабочего времени."},
+    "notes": {
+      "en": ["The list uses the base `Schedule` type. `WorktimeSchedule` records also expose `HOURS_PER_DAY` and `HOURS_PER_WEEK`.", "Not verified: which combinations of schedule subtypes the service actually returns."],
+      "ru": ["В списке используется базовый тип `Schedule`. У записей `WorktimeSchedule` также есть `HOURS_PER_DAY` и `HOURS_PER_WEEK`.", "Не проверено: какие сочетания подтипов расписания служба фактически возвращает."]
+    }
+  },
+  "LicenseGetComponent": {
+    "purpose": {"en": "Queries the integration service for a licensing component.", "ru": "Запрашивает у службы интеграции компонент лицензирования."},
+    "notes": {
+      "en": ["When returned, `Value` is a string; MCP does not interpret it as activation status.", "Not verified: the value format or how the service handles an omitted or empty `componentKey`."],
+      "ru": ["Если `Value` возвращено, это строка; MCP не интерпретирует её как состояние активации.", "Не проверено: формат значения и реакция службы на отсутствующий или пустой `componentKey`."]
+    }
+  },
+  "LicenseGetComponentInfo": {
+    "purpose": {"en": "Requests information about a licensing component.", "ru": "Запрашивает сведения о компоненте лицензирования."},
+    "notes": {
+      "en": ["This is a separate call from `LicenseGetComponent`. The information, when returned, is a string in `Value`, not a structured record.", "Not verified: how the service distinguishes the two calls or handles a missing or empty `componentKey`."],
+      "ru": ["Это отдельный вызов, не заменяемый `LicenseGetComponent`. Если сведения возвращены, они находятся в строке `Value`, а не в структурированной записи.", "Не проверено: чем на стороне службы отличаются эти вызовы и что происходит при отсутствующем или пустом `componentKey`."]
+    }
+  },
+  "LicenseRegisterFeatureObject": {
+    "purpose": {"en": "Registers an object for a licensing feature with the integration service.", "ru": "Регистрирует в службе интеграции объект для лицензионной функции."},
+    "notes": {
+      "en": ["Unlike `LicenseRegisterServer`, this call requires `featureID`. The optional `value` accepts a generic typed value.", "Not verified: accepted feature and value combinations, whether registration consumes a license, and what happens on repeat calls."],
+      "ru": ["В отличие от `LicenseRegisterServer`, нужен `featureID`. Необязательный аргумент `value` допускает типизированное значение общего вида.", "Не проверено: какие сочетания функций и значений допустимы, расходуется ли лицензия и что происходит при повторном вызове."]
+    }
+  },
+  "LicenseRegisterServer": {
+    "purpose": {"en": "Submits server details to the integration service for license registration.", "ru": "Передаёт службе интеграции сведения о сервере для регистрации в подсистеме лицензирования."},
+    "notes": {
+      "en": ["The request can contain `componentKey`, `serverID`, and `serverAddress`. The response is a registration receipt, not a connectivity test.", "Not verified: whether the service contacts `serverAddress`, switches the active server, or supports undoing registration."],
+      "ru": ["Запрос может содержать `componentKey`, `serverID` и `serverAddress`. Ответ — квитанция регистрации, а не проверка доступности.", "Не проверено: обращается ли служба к `serverAddress`, меняет ли действующий сервер и можно ли отменить регистрацию."]
+    }
+  },
+  "OpenEventHistorySession": {
+    "purpose": {"en": "Opens a report session for querying archived events.", "ru": "Открывает сеанс отчёта для выборки событий из архива."},
+    "notes": {
+      "en": ["Requires `sessionRef`. On success MCP returns `reportRef`, not the underlying service ID.", "Read the count with `GetEventHistoryResultCount`, fetch records with `GetEventHistoryResult`, and finish with `CloseEventHistorySession`.", "If `parameters` is supplied, `UseLocalTime` is required. `ParentEventID` takes one GUID or `null`, not an array.", "Not verified: report session lifetime on the service and limits on concurrent reports."],
+      "ru": ["Требуется `sessionRef`. При успехе MCP возвращает `reportRef`, а не внутренний ID службы.", "Получите число записей через `GetEventHistoryResultCount`, прочитайте записи через `GetEventHistoryResult` и закройте отчёт через `CloseEventHistorySession`.", "Если передан `parameters`, поле `UseLocalTime` обязательно. `ParentEventID` принимает один GUID или `null`, а не массив.", "Не проверено: срок жизни отчёта на стороне службы и лимиты одновременных отчётов."]
+    }
+  },
+  "OpenOrgUnitEditingSession": {
+    "purpose": {"en": "Starts an editing session for one organizational unit without changing its record.", "ru": "Открывает сеанс редактирования одного подразделения, не меняя его запись."},
+    "notes": {
+      "en": ["Requires an operator `sessionRef`. Use the returned `orgUnitEditRef` with `SaveOrgUnit` or `CloseOrgUnitEditingSession`.", "MCP invalidates `orgUnitEditRef` when the parent operator session is confirmed closed.", "Not verified: whether the service locks the unit against other editors and how long the editing session lasts."],
+      "ru": ["Требуется операторская `sessionRef`. Полученную `orgUnitEditRef` можно использовать в `SaveOrgUnit` или `CloseOrgUnitEditingSession`.", "MCP делает `orgUnitEditRef` недействительной после подтверждённого закрытия родительского операторского сеанса.", "Не проверено: блокирует ли служба подразделение для других редакторов и сколько длится сеанс редактирования."]
+    }
+  },
+  "OpenPersonEditingSession": {
+    "purpose": {"en": "Starts an editing session for an access subject without changing their record.", "ru": "Открывает сеанс редактирования субъекта доступа, не меняя его запись."},
+    "notes": {
+      "en": ["Requires an operator `sessionRef`. The returned `personEditRef` is used by operations such as `SavePerson` and `ClosePersonEditingSession`.", "MCP invalidates `personEditRef` when the parent operator session is confirmed closed.", "Not verified: whether concurrent edits are allowed or how the service expires these editing sessions."],
+      "ru": ["Требуется операторская `sessionRef`. Полученную `personEditRef` используют, например, `SavePerson` и `ClosePersonEditingSession`.", "MCP делает `personEditRef` недействительной после подтверждённого закрытия родительского операторского сеанса.", "Не проверено: допускается ли параллельное редактирование и когда служба завершает такие сеансы по таймауту."]
+    }
+  },
+  "OpenSession": {
+    "purpose": {"en": "Signs in to the integration service and opens an operator session for subsequent calls.", "ru": "Выполняет вход в службу интеграции и открывает операторский сеанс для последующих вызовов."},
+    "notes": {
+      "en": ["Credentials come from the startup configuration, not the tool call. The optional `domain` is a call argument.", "Use `Value.sessionRef` for subsequent operations and `CloseSession` when finished. The underlying session ID is not returned.", "Not verified: login limits and how the service handles an unknown `domain`."],
+      "ru": ["Учётные данные берутся из настроек запуска, а не из вызова инструмента. Необязательный `domain` передаётся аргументом вызова.", "Для последующих операций используйте `Value.sessionRef`, а по завершении — `CloseSession`. Внутренний ID сеанса не возвращается.", "Не проверено: лимиты входа и реакция службы на неизвестный `domain`."]
+    }
+  },
+  "OpenSessionWithInLocale": {
+    "purpose": {"en": "Opens an operator session and can request a particular interface language.", "ru": "Открывает операторский сеанс и позволяет запросить определённый язык интерфейса."},
+    "notes": {
+      "en": ["`domain` and `locale` are optional call arguments; credentials come from the startup configuration.", "As with `OpenSession`, use `Value.sessionRef` for subsequent calls and close the session with `CloseSession`.", "Not verified: which language the service chooses when `locale` is omitted or unsupported."],
+      "ru": ["`domain` и `locale` — необязательные аргументы вызова; учётные данные берутся из настроек запуска.", "Как и после `OpenSession`, для дальнейших вызовов используйте `Value.sessionRef`, а для закрытия сеанса — `CloseSession`.", "Не проверено: какой язык выбирает служба, если `locale` не указан или не поддерживается."]
+    }
+  },
+  "PersonSearch": {
+    "purpose": {"en": "Finds access subjects by comparing a selected field with search values.", "ru": "Находит субъектов доступа, сравнивая выбранное поле с поисковыми значениями."},
+    "notes": {
+      "en": ["Supply `fieldID` and a numeric `relation`; `value` and `value1` are independently optional. MCP does not enforce which values a particular relation requires.", "Matches are paginated locally and may include `PersonWithPhoto` records.", "Not verified: how the service handles unsupported relations or value types."],
+      "ru": ["Укажите `fieldID` и числовой `relation`; `value` и `value1` необязательны независимо друг от друга. MCP не проверяет, какие значения нужны для конкретного отношения.", "Результат разбивается на страницы локально и может содержать записи `PersonWithPhoto`.", "Не проверено: как служба обрабатывает неподдерживаемые отношения или типы значений."]
+    }
+  },
+  "RemoveFromBlackList": {
+    "purpose": {"en": "Removes the access subject identified by `personID` from the blacklist.", "ru": "Исключает субъекта доступа с указанным `personID` из чёрного списка."},
+    "notes": {
+      "en": ["Use `FindInBlackList` or `GetBlackList` to check list membership separately.", "Not verified: how removal affects passage at controllers, or what happens when the subject is not listed or does not exist."],
+      "ru": ["Для отдельной проверки наличия в списке используйте `FindInBlackList` или `GetBlackList`.", "Не проверено: как исключение влияет на проход через контроллеры и что происходит, если субъекта нет в списке или в системе."]
+    }
+  },
+  "SaveBioIdentifier": {
+    "purpose": {"en": "Submits updated data for a biometric identifier.", "ru": "Передаёт обновлённые данные биометрического идентификатора."},
+    "notes": {
+      "en": ["`BIO_DESCRIPTOR` carries a sensitive biometric template encoded as base64.", "Not verified: whether omitted fields are preserved or cleared, what happens for an unknown `IDENTIFIER_ID`, and which template formats the service accepts."],
+      "ru": ["`BIO_DESCRIPTOR` содержит чувствительные биометрические данные — шаблон в кодировке base64.", "Не проверено: сохраняются или очищаются пропущенные поля, что происходит при неизвестном `IDENTIFIER_ID` и какие форматы шаблонов принимает служба."]
+    }
+  },
+  "SaveOrgUnit": {
+    "purpose": {"en": "Saves changes to an organizational unit in its editing session.", "ru": "Сохраняет изменения подразделения в его сеансе редактирования."},
+    "notes": {
+      "en": ["Requires `orgUnitEditRef` from `OpenOrgUnitEditingSession`. MCP consumes the reference on a confirmed `Result=0`.", "The base input is `BaseOrgUnit`; use `$type: OrgUnit` when sending `PARENT_ID`.", "Not verified: whether changing `PARENT_ID` moves the unit or how the service handles omitted name and description fields."],
+      "ru": ["Требуется `orgUnitEditRef` из `OpenOrgUnitEditingSession`. При подтверждённом `Result=0` MCP погашает ссылку.", "Базовый тип входной записи — `BaseOrgUnit`; для передачи `PARENT_ID` укажите `$type: OrgUnit`.", "Не проверено: переносит ли изменение `PARENT_ID` подразделение и как служба обрабатывает пропущенные название и описание."]
+    }
+  },
+  "SavePassageRole": {
+    "purpose": {"en": "Edits an existing group passage role.", "ru": "Изменяет существующую роль группового прохода."},
+    "notes": {
+      "en": ["Accepts a `PassageRole` record; use `GetPassageRoles` to inspect the configured roles separately.", "Not verified: behavior for an unknown role ID, whether omitted fields are retained, or when the change affects cards using the role."],
+      "ru": ["Принимает запись `PassageRole`; для отдельного просмотра настроенных ролей используйте `GetPassageRoles`.", "Не проверено: что происходит при неизвестном ID роли, сохраняются ли пропущенные поля и когда изменение затрагивает карты с этой ролью."]
+    }
+  },
+  "SavePerson": {
+    "purpose": {"en": "Saves changes to an access subject's record in an editing session.", "ru": "Сохраняет изменения записи субъекта доступа в сеансе редактирования."},
+    "notes": {
+      "en": ["Requires `personEditRef` from `OpenPersonEditingSession`. MCP consumes it on a confirmed `Result=0`.", "Without `$type`, the input is `BasePerson`; use `$type` to send `Person` or `PersonWithPhoto` fields.", "Not verified: which derived fields the service applies, or whether omitted values are kept or cleared."],
+      "ru": ["Требуется `personEditRef` из `OpenPersonEditingSession`. При подтверждённом `Result=0` MCP погашает её.", "Без `$type` входная запись имеет тип `BasePerson`; для полей `Person` или `PersonWithPhoto` укажите `$type`.", "Не проверено: какие поля производных типов применяет служба и сохраняет или очищает она пропущенные значения."]
+    }
+  },
+  "SavePersonScheduleFix": {
+    "purpose": {"en": "Updates an existing worktime adjustment for an employee.", "ru": "Изменяет существующую поправку рабочего времени сотрудника."},
+    "notes": {
+      "en": ["Takes a `PersonScheduleFix` record; creating a new adjustment is handled by `AddPersonScheduleFix`.", "Not verified: the response when `fix` is omitted, `FIX_ID` is unknown, or `PERSON_ID` does not match the adjustment."],
+      "ru": ["Принимает запись `PersonScheduleFix`; для создания поправки есть `AddPersonScheduleFix`.", "Не проверено: как служба отвечает, если `fix` пропущен, `FIX_ID` неизвестен или `PERSON_ID` не соответствует поправке."]
+    }
+  },
+  "SaveSchedule": {
+    "purpose": {"en": "Updates the settings of an existing schedule.", "ru": "Обновляет настройки существующего расписания."},
+    "notes": {
+      "en": ["Base `Schedule` only provides `ID` and `NAME`. Use `$type` to submit `AccessSchedule` or `WorktimeSchedule` settings.", "The cycle and date-specific overrides are handled separately by `SetScheduleDays` and `SetScheduleFix`.", "Not verified: whether the service replaces or merges settings and when the change reaches controllers."],
+      "ru": ["Базовый `Schedule` содержит только `ID` и `NAME`. Чтобы передать настройки `AccessSchedule` или `WorktimeSchedule`, укажите `$type`.", "Цикл и поправки на отдельные даты задаются отдельно через `SetScheduleDays` и `SetScheduleFix`.", "Не проверено: заменяет или объединяет служба настройки и когда изменение доходит до контроллеров."]
+    }
+  },
+  "SaveVisitorRequest": {
+    "purpose": {"en": "Submits changes to an existing visitor request.", "ru": "Передаёт изменения существующей заявки на посещение."},
+    "notes": {
+      "en": ["When sending `request`, include all required record fields, including `ID`, `NUMBER`, `DATE`, `ORGUNIT_ID`, `PERSON_ID`, `STATUS`, `ADMIT_START`, and `ADMIT_END`.", "Not verified: which fields the service actually applies, whether it accepts status transitions through this call, or how changes affect an already issued pass."],
+      "ru": ["Если передаёте `request`, заполните все обязательные поля записи: `ID`, `NUMBER`, `DATE`, `ORGUNIT_ID`, `PERSON_ID`, `STATUS`, `ADMIT_START` и `ADMIT_END`.", "Не проверено: какие поля служба фактически применяет, допускает ли смену статуса этим вызовом и как изменения влияют на уже выданный пропуск."]
+    }
+  },
+  "SendHardwareCommand": {
+    "purpose": {"en": "Requests an action from access-control equipment associated with a territory.", "ru": "Запрашивает действие у оборудования СКУД, связанного с территорией."},
+    "notes": {
+      "en": ["The response contains one `BaseResult` receipt, not a device state report.", "Not verified: whether `Result=0` means service acceptance or actual device execution."],
+      "ru": ["Ответ содержит одну квитанцию `BaseResult`, а не отчёт о состоянии устройства.", "Не проверено: означает ли `Result=0` приём команды службой или фактическое выполнение устройством."]
+    }
+  },
+  "SendVerificationCommand": {
+    "purpose": {"en": "Sends an approve-or-deny decision for passage when verification is handled by software.", "ru": "Передаёт решение о разрешении или запрете прохода, когда подтверждение выполняется программно."},
+    "notes": {
+      "en": ["The controller must be configured for software-based verification. The call returns one `BaseResult` receipt, not an array.", "Not verified: how long the controller waits for a decision, what happens if no request is pending, or when the decision takes effect."],
+      "ru": ["На контроллере должно быть настроено программное подтверждение прохода. Вызов возвращает одну квитанцию `BaseResult`, а не массив.", "Не проверено: сколько контроллер ждёт решения, что происходит без ожидающего запроса и когда решение вступает в силу."]
+    }
+  },
+  "SetHolidays": {
+    "purpose": {"en": "Adds dates to the system holiday calendar or updates existing entries for matching dates.", "ru": "Добавляет даты в общий календарь праздников или изменяет записи с совпадающими датами."},
+    "notes": {
+      "en": ["The input is a list of `Holiday` records. The numeric ranges of `MONTH` and `DAY` are not a calendar validity check.", "Not verified: how the service matches dates, rejects invalid dates, or applies a list when one entry fails."],
+      "ru": ["На вход передаётся список записей `Holiday`. Допустимый числовой диапазон `MONTH` и `DAY` не означает, что дата существует в календаре.", "Не проверено: как служба сопоставляет даты, обрабатывает недействительные даты и применяет список, если одна запись не прошла проверку."]
+    }
+  },
+  "SetIdentifierExtraData": {
+    "purpose": {"en": "Updates extra settings for a card identifier, such as its passage role and entry limit.", "ru": "Меняет дополнительные настройки идентификатора карты, например роль прохода и лимит проходов."},
+    "notes": {
+      "en": ["An `exData` record must include `OWNED_COMPONENT_ID`, even though that field is marked obsolete.", "Not verified: whether omitted fields are preserved, how an empty component list differs from omission, or which `ENTRY_LIMIT` values the service accepts."],
+      "ru": ["В записи `exData` обязательно поле `OWNED_COMPONENT_ID`, хотя оно помечено как устаревшее.", "Не проверено: сохраняются ли пропущенные поля, отличается ли пустой список компонентов от пропуска и какие значения `ENTRY_LIMIT` принимает служба."]
+    }
+  },
+  "SetIdentifierPrivileges": {
+    "purpose": {"en": "Submits a privilege mask for a card identifier.", "ru": "Передаёт маску привилегий для идентификатора карты."},
+    "notes": {
+      "en": ["`privilegesMask` is a signed 64-bit value. Use a decimal string when the value cannot be represented as a safe integer.", "Not verified: whether the service replaces or merges existing privileges and when controllers reflect the change."],
+      "ru": ["`privilegesMask` — знаковое 64-битное значение. Если оно не представимо безопасным целым числом, передайте десятичную строку.", "Не проверено: заменяет или объединяет служба существующие привилегии и когда изменение отражается на контроллерах."]
+    }
+  },
+  "SetInheritedAccessGroups": {
+    "purpose": {"en": "Sets the access groups from which a selected group inherits.", "ru": "Задаёт группы доступа, от которых выбранная группа наследует настройки."},
+    "notes": {
+      "en": ["List order determines inheritance priority. Pass an explicit empty `inheritedGroups` list to clear inheritance.", "Not verified: how the service handles an omitted list, duplicates, self-inclusion, or inheritance cycles."],
+      "ru": ["Порядок элементов определяет приоритет наследования. Чтобы убрать наследование, передайте явно пустой `inheritedGroups`.", "Не проверено: как служба обрабатывает пропущенный список, повторы, включение группы в собственный список и циклы наследования."]
+    }
+  },
+  "SetPersonExtraFieldValue": {
+    "purpose": {"en": "Changes one custom field on an access subject's record.", "ru": "Меняет одно дополнительное поле в записи субъекта доступа."},
+    "notes": {
+      "en": ["Requires `personEditRef` and `templateID`. To check a value without writing it, call `ValidateExtraFieldValue` separately.", "MCP does not consume `personEditRef` on success.", "Not verified: whether the service leaves the editing session open, or how it handles omitted or empty values."],
+      "ru": ["Требуются `personEditRef` и `templateID`. Для проверки значения без записи отдельно вызовите `ValidateExtraFieldValue`.", "При успехе MCP не погашает `personEditRef`.", "Не проверено: оставляет ли служба сеанс редактирования открытым и как обрабатывает пропущенные или пустые значения."]
+    }
+  },
+  "SetPersonExtraFieldValues": {
+    "purpose": {"en": "Submits multiple custom field values for one access subject in a single call.", "ru": "Передаёт значения нескольких дополнительных полей одного субъекта доступа за один вызов."},
+    "notes": {
+      "en": ["Requires `personEditRef`. Each non-null list entry has a `TEMPLATE_ID` and can carry a `VALUE`.", "MCP does not consume `personEditRef` on success.", "Not verified: whether the batch is atomic or how the service handles duplicate templates and null entries."],
+      "ru": ["Требуется `personEditRef`. Каждый элемент списка, отличный от `null`, содержит `TEMPLATE_ID` и может содержать `VALUE`.", "При успехе MCP не погашает `personEditRef`.", "Не проверено: атомарен ли пакет и как служба обрабатывает повторы шаблонов и элементы `null`."]
+    }
+  },
+  "SetPersonOrgUnit": {
+    "purpose": {"en": "Assigns an access subject to a specified organizational unit.", "ru": "Назначает субъекту доступа указанное подразделение."},
+    "notes": {
+      "en": ["Requires `personEditRef` and the target `orgUnitID`. MCP consumes the editing reference on a confirmed `Result=0`.", "Not verified: behavior for an unknown or inaccessible unit, or how reassignment affects access rights, schedules, and visibility."],
+      "ru": ["Требуются `personEditRef` и целевой `orgUnitID`. При подтверждённом `Result=0` MCP погашает ссылку редактирования.", "Не проверено: что происходит при неизвестном или недоступном подразделении и как перевод влияет на права доступа, расписания и видимость."]
+    }
+  },
+  "SetPersonPhoto": {
+    "purpose": {"en": "Stores a photo for an access subject in an editing session.", "ru": "Сохраняет фото субъекта доступа в сеансе редактирования."},
+    "notes": {
+      "en": ["Requires `personEditRef`. Send the photo as base64 in `photoByteArray`; MCP distinguishes an empty string from an omitted argument.", "MCP consumes the editing reference on a confirmed `Result=0`.", "Not verified: accepted image formats and sizes, or whether an empty value removes the existing photo."],
+      "ru": ["Требуется `personEditRef`. Передавайте фото в `photoByteArray` в кодировке base64; MCP различает пустую строку и пропущенный аргумент.", "При подтверждённом `Result=0` MCP погашает ссылку редактирования.", "Не проверено: допустимые форматы и размеры изображения и удаляет ли пустое значение существующее фото."]
+    }
+  },
+  "SetPersonWorktimeSchedule": {
+    "purpose": {"en": "Assigns an individual worktime schedule to an employee.", "ru": "Назначает сотруднику индивидуальное расписание рабочего времени."},
+    "notes": {
+      "en": ["Requires `personEditRef` and `scheduleID`. Use `GetPersonWorktimeSchedule` to check the assignment separately.", "MCP does not consume the editing reference on success.", "Not verified: whether the service keeps the editing session open, or whether a zero `scheduleID` clears the assignment."],
+      "ru": ["Требуются `personEditRef` и `scheduleID`. Для отдельной проверки назначения используйте `GetPersonWorktimeSchedule`.", "При успехе MCP не погашает ссылку редактирования.", "Не проверено: оставляет ли служба сеанс редактирования открытым и снимает ли нулевой `scheduleID` назначение."]
+    }
+  },
+  "SetScheduleDays": {
+    "purpose": {"en": "Adds a schedule cycle or updates an existing cycle with the same start date.", "ru": "Добавляет цикл расписания или обновляет существующий цикл с той же датой начала."},
+    "notes": {
+      "en": ["Submit the cycle in `days` as `ScheduleDay` records. The input also admits the derived `ScheduleFix` type, but there is a separate `SetScheduleFix` call for date-specific overrides.", "Not verified: how the service compares cycle start dates when times or time-zone offsets differ."],
+      "ru": ["Передавайте цикл в `days` записями `ScheduleDay`. Схема допускает и производный тип `ScheduleFix`, но для поправок на отдельные даты предусмотрен отдельный вызов `SetScheduleFix`.", "Не проверено: как служба сопоставляет даты начала цикла при различии времени или смещений часовых поясов."]
+    }
+  },
+  "SetScheduleFix": {
+    "purpose": {"en": "Adds or updates exceptions for specific dates in a schedule.", "ru": "Добавляет или изменяет исключения на конкретные даты в расписании."},
+    "notes": {
+      "en": ["Weekly access schedules are documented as unsupported for this operation.", "`INDEX` is required in each `ScheduleFix` record even though the service documentation marks it as unused.", "Not verified: the service response for a weekly access schedule or an undocumented `ACTION` value."],
+      "ru": ["Согласно описанию службы, операция не применяется к недельным расписаниям доступа.", "В каждой записи `ScheduleFix` требуется `INDEX`, хотя в описании службы поле отмечено как неиспользуемое.", "Не проверено: ответ службы при недельном расписании доступа или недокументированном значении `ACTION`."]
+    }
+  },
+  "UnblockPerson": {
+    "purpose": {"en": "Removes blocks from a previously blocked access subject.", "ru": "Снимает блокировки с ранее заблокированного субъекта доступа."},
+    "notes": {
+      "en": ["Requires `personEditRef` from `OpenPersonEditingSession`; MCP consumes it on a confirmed `Result=0`.", "Not verified: which identifiers are changed or whether restrictions imposed by other means are affected."],
+      "ru": ["Требуется `personEditRef` из `OpenPersonEditingSession`; при подтверждённом `Result=0` MCP погашает её.", "Не проверено: какие идентификаторы меняются и затрагиваются ли ограничения, заданные другими способами."]
+    }
+  },
+  "ValidateExtraFieldValue": {
+    "purpose": {"en": "Checks a proposed custom field value against the service's validation rules without writing it.", "ru": "Проверяет предлагаемое значение дополнительного поля по правилам службы, не записывая его."},
+    "notes": {
+      "en": ["The input is an `ExtraFieldValue` record with a template ID and an optional typed `VALUE`. The validation outcome is reported in `Result` and, when present, `ErrorMessage`.", "Not verified: how the service handles an omitted record or value, or which value types it accepts for each template."],
+      "ru": ["Входная запись `ExtraFieldValue` содержит ID шаблона и необязательное типизированное `VALUE`. Итог проверки возвращается в `Result` и, при наличии, в `ErrorMessage`.", "Не проверено: как служба обрабатывает пропущенную запись или значение и какие типы значений принимает для каждого шаблона."]
+    }
+  }
+}

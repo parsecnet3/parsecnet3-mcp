@@ -1,0 +1,28 @@
+ParsecNET 3 MCP
+Copyright 2026 Kravenrus (project author)
+
+Independent project; not affiliated with, authorized, sponsored or endorsed
+by the manufacturer. Parsec and ParsecNET are trademarks of their respective
+owners.
+
+The manufacturer's logo is used solely to identify compatibility (nominative
+use). It is not covered by the Apache License, Version 2.0. It is embedded or
+reproduced in assets/banner.svg, assets/flow.svg, assets/architecture.svg,
+assets/social-preview.svg, assets/social-preview.png, and
+assets/third-party/parsec-logo.svg. At the rights holder's request, the logo
+will be removed from all these files.
+The ParsecNET SDK and its documentation are not included in this repository
+and remain the property of the manufacturer.
+
+Это независимый проект, не аффилированный с производителем, не авторизованный,
+не спонсируемый и не одобренный им. Parsec и ParsecNET — товарные знаки их
+правообладателей.
+
+Логотип производителя используется только для указания совместимости
+(номинативное использование). На него не распространяется Apache License 2.0.
+Он встроен или воспроизведён в assets/banner.svg, assets/flow.svg,
+assets/architecture.svg, assets/social-preview.svg, assets/social-preview.png
+и assets/third-party/parsec-logo.svg. По требованию правообладателя логотип
+будет удалён из всех этих файлов.
+SDK ParsecNET и его документация не входят в репозиторий и остаются
+собственностью производителя.

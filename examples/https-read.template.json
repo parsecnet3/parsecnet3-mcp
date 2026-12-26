@@ -1,0 +1,10 @@
+{
+  "allow-rule": ["domain:org-unit;risk:read;data:organization"],
+  "internal-session": "allow",
+  "username": "<operator-login>",
+  "password": "<operator-password>",
+  "endpoint": "https://parsec.example.test/IntegrationService/IntegrationService.asmx",
+  "expect-selection": "0000000000000000000000000000000000000000000000000000000000000000",
+  "allow-insecure-http": false,
+  "allow-remote-http": false
+}
