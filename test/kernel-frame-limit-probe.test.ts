@@ -59,7 +59,7 @@ const OPTIONS = { target: 'ES2024', lib: ['ES2024'], module: 'NodeNext', moduleR
 function diagnosticsOfMeasurer(body: string): string[] {
   const contract = join(root, 'contracts', 'kernel.d.mts').replaceAll('\\', '/');   // an absolute path: the tree is temporary and lies outside the repository
   const files = { 'package.json': '{ "type": "module" }\n', 'tsconfig.json': JSON.stringify({ compilerOptions: OPTIONS, include: ['probe.mts'] }),
-    'probe.mts': `import type { FrameContext } from '${contract}';\nexport const measure: FrameContext['measure'] = (r) => { ${body} };\n` };
+    'probe.mts': `import type { FrameContext } from ${JSON.stringify(contract)};\nexport const measure: FrameContext['measure'] = (r) => { ${body} };\n` };
   return withTempTree(files, (tree) => {
     const run = spawnSync(process.execPath, [TSC, '-p', join(tree, 'tsconfig.json')], { cwd: tree, encoding: 'utf8', timeout: 120_000 });
     assert.ok(run.status === 0 || run.status === 2, `the compiler ran (status ${run.status}, ${run.stderr})`);
