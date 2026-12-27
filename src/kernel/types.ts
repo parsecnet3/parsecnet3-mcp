@@ -5,21 +5,24 @@
 // `encodeFields` принимает необязательный третий аргумент — ВНУТРЕННЮЮ деталь, не часть контракта: приёмник событий `{sink}` (его подставляет `encodeSoap`) либо пределы сборщика WireNode {maxDepth, maxNodes, baseDepth}.
 // `typeModelOf` — узкая замороженная проекция модели типов привязанной декларации (owner, resolve, typeOf) для soap.ts и schema.ts; объявлена в contracts/kernel.d.mts.
 
-import type { CodecTable, JsonObject, LexicalView, RecordType, ResolvedField, TypeModel, WireNode, XmlNode, XsdTypeDecl } from '../../contracts/kernel.d.mts';
+import type { JsonObject, LexicalView, RecordType, ResolvedField, TypeModel, WireNode, XmlNode, XsdTypeDecl } from '../../contracts/kernel.d.mts';
 import { decodeTopRecord } from './types-decode.ts';
-import { type EncodeOptions, encodeTopFields } from './types-encode.ts';
-import { createTable, typeModelOf as modelOf } from './types-table.ts';
+import { encodeTopFields } from './types-encode.ts';
+import type { Sink, SinkLimits } from './types-sink.ts';
+import { type BoundTable, createTable, typeModelOf as modelOf } from './types-table.ts';
 
 export { isDerivedType } from './types-hierarchy.ts';
 export { acceptsExplicitLexical, normalizeExplicitWhitespace } from './types-xsd.ts';
 
 /** Таблица кодеков по декларациям (WSDL_TYPES и др.): все QName разрешаются при компиляции, неразрешимый — TypeError. */
-export function compileTypes(decls: readonly XsdTypeDecl[]): CodecTable {
+export function compileTypes(decls: readonly XsdTypeDecl[]): BoundTable {
   return createTable(decls);
 }
 
 /** Закодированные элементы полей запроса (WireNode) в порядке WSDL; `type` и `fields[i].field` привязаны через `CodecTable.bind`. */
-export function encodeFields(type: RecordType, fields: readonly ResolvedField[], limits?: EncodeOptions | null): readonly WireNode[] | undefined {
+export function encodeFields(type: RecordType, fields: readonly ResolvedField[], limits: { readonly sink: Sink }): undefined;
+export function encodeFields(type: RecordType, fields: readonly ResolvedField[], limits?: (SinkLimits & { readonly sink?: undefined }) | null): readonly WireNode[];
+export function encodeFields(type: RecordType, fields: readonly ResolvedField[], limits?: { readonly sink: Sink } | (SinkLimits & { readonly sink?: undefined }) | null): readonly WireNode[] | undefined {
   return encodeTopFields(type, fields, limits);
 }
 

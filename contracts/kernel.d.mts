@@ -354,15 +354,15 @@ export interface RecordModelEntry { readonly kind: "record"; readonly name: QNam
 export type TypeModelEntry =
   | RecordModelEntry
   | { readonly kind: "array"; readonly name: QName; readonly decl: ArrayTypeDecl; readonly item: FieldDecl }
-  | { readonly kind: "simple"; readonly name: QName; readonly decl?: SimpleTypeDecl; readonly codec: { readonly id: string; readonly rootKind: RootKind; schema(direction: "input" | "output"): JsonSchema } }
-  | { readonly kind: "any"; readonly name: QName; readonly decl?: SimpleTypeDecl };
+  | { readonly kind: "simple"; readonly name: QName; readonly decl?: SimpleTypeDecl | undefined; readonly codec: { readonly id: string; readonly rootKind: RootKind; schema(direction: "input" | "output"): JsonSchema } }
+  | { readonly kind: "any"; readonly name: QName; readonly decl?: SimpleTypeDecl | undefined };
 export interface TypeModel {
   /** Для привязанного поля — запись (или массив), которой оно принадлежит; для привязанной декларации — `undefined`. */
   readonly owner: RecordType | ArrayTypeDecl | undefined;
   resolve(name: QName): TypeModelEntry | undefined;
   typeOf(field: FieldDecl): TypeModelEntry;
 }
-export declare function typeModelOf(value: object): TypeModel | undefined;
+export declare function typeModelOf(value: unknown): TypeModel | undefined;
 /** @module src/kernel/schema.ts
  *  Форма `schemaFor` (общая для слоя типов и исполнителя): схема замороженная; корень записи — `type:"object"` на месте (`properties`/`required`), прочие типы — по виду;
  *  именованные типы — в корневом `$defs` по ЛОКАЛЬНОМУ имени типа (только достижимые), ссылки — локальные `#/$defs/<имя>` (имя с `~`/`/` экранируется по JSON Pointer);
@@ -371,7 +371,7 @@ export declare function typeModelOf(value: object): TypeModel | undefined;
 export declare function schemaFor(type: XsdTypeDecl, direction: "input" | "output"): JsonSchema;
 export declare function assertSchema(schema: JsonSchema): void;
 /** Никогда не возвращает `[]` при исчерпании предела: возвращается проблема с кодом `budget_*`. */
-export declare function validateJson(schema: JsonSchema, value: unknown, budget: ValidationBudget): readonly Issue[];
+export declare function validateJson(schema: JsonSchema, value: unknown, budget: ValidationBudget, omittableNullIssues?: WeakSet<Issue>): readonly Issue[];
 /** Библиотека типов WSDL (раздел 13 п. 8): все объявления один раз; покрывает образцы и внутренние Open/Close; runtime WSDL не читает.
  *  Значение — импорт `wsdl-types.generated.ts` (генератор `scripts/gen-wsdl-types.ts`); заглушка (пустой массив) в рабочем коде не используется.
  *  Производные типы в JSON — дискриминатор `$type` (раздел 13 п. 1). @module src/kernel/wsdl-types.ts */

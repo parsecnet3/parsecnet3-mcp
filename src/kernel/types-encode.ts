@@ -103,6 +103,9 @@ function checkFields(entry: RecordEntry, fields: readonly ResolvedField[]): void
  * Поля запроса в порядке последовательности WSDL: `type` — привязанная запись, `fields` — ResolvedField. `options.sink` — приёмник событий (SOAP-писатель; тогда возвращается `undefined`);
  * иначе `options` — пределы {maxDepth, maxNodes, baseDepth} сборщика WireNode (по умолчанию 64 / 100 000 / 0), результат — массив WireNode.
  */
+export function encodeTopFields(type: RecordType, fields: readonly ResolvedField[], options: { readonly sink: Sink }): undefined;
+export function encodeTopFields(type: RecordType, fields: readonly ResolvedField[], options?: (SinkLimits & { readonly sink?: undefined }) | null): readonly WireNode[];
+export function encodeTopFields(type: RecordType, fields: readonly ResolvedField[], options?: EncodeOptions | null): readonly WireNode[] | undefined;
 export function encodeTopFields(type: RecordType, fields: readonly ResolvedField[], options?: EncodeOptions | null): readonly WireNode[] | undefined {
   const info = infoOf(type);
   const entry = info === undefined || info.owner !== undefined ? undefined : info.model.resolve(type.name);

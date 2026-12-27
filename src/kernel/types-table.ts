@@ -38,7 +38,22 @@ export interface ArrayEntry { readonly kind: 'array'; readonly name: QName; read
 export interface SimpleEntry { readonly kind: 'simple'; readonly name: QName; readonly decl?: SimpleTypeDecl; readonly codec: Codec }
 export interface AnyEntry { readonly kind: 'any'; readonly name: QName; readonly decl?: SimpleTypeDecl }
 export type Entry = RecordEntry | ArrayEntry | SimpleEntry | AnyEntry;
-type Slot = RecordSlot | ArrayEntry | SimpleEntry | AnyEntry;
+/** Запись, зарегистрированная из объявления (в `entries`): `decl` есть всегда; у встроенных записей (вне `entries`) его нет. */
+type DeclaredSimple = SimpleEntry & { readonly decl: SimpleTypeDecl };
+type DeclaredAny = AnyEntry & { readonly decl: SimpleTypeDecl };
+type Slot = RecordSlot | ArrayEntry | DeclaredSimple | DeclaredAny;
+
+/**
+ * Таблица кодеков, как её отдаёт `createTable`: то же, что `CodecTable` контракта, но `bind` возвращает каноническую привязанную декларацию того же `kind`, а не произвольный подтип
+ * `T` (привязанная копия содержит только поля декларации, лишние поля подтипа в неё не попадают). РАСХОЖДЕНИЕ С КОНТРАКТОМ: `bind<T extends XsdTypeDecl>(decl: T): T` обещает `T`,
+ * и честно реализовать это обещание без утверждения типа нельзя; контракт здесь не правится (см. test/helpers/kernel-contract-conformance.ts).
+ */
+export interface BoundTable extends Omit<CodecTable, 'bind'> {
+  bind(decl: RecordType): RecordType;
+  bind(decl: ArrayTypeDecl): ArrayTypeDecl;
+  bind(decl: SimpleTypeDecl): SimpleTypeDecl;
+  bind(decl: XsdTypeDecl): XsdTypeDecl;
+}
 
 /** Внутренняя модель одной таблицы: разрешение имён, тип поля, происхождение типа. */
 export interface TableModel {
@@ -112,7 +127,7 @@ function buildBound(decl: XsdTypeDecl, model: TableModel): XsdTypeDecl {
 }
 
 /** Создаёт таблицу и её модель типов. Модель мутируется только при `bind` нового типа (новые обёртки операций). */
-export function createTable(decls: readonly XsdTypeDecl[]): CodecTable {
+export function createTable(decls: readonly XsdTypeDecl[]): BoundTable {
   if (!Array.isArray(decls)) throw bad('ожидается массив деклараций');
   const entries = new Map<string, Slot>();
   const declOf = (name: QName): XsdTypeDecl | undefined => entries.get(keyOf(name))?.decl;
@@ -195,7 +210,11 @@ export function createTable(decls: readonly XsdTypeDecl[]): CodecTable {
     return entry;
   }
 
-  function bind<T extends XsdTypeDecl>(decl: T): T {
+  function bind(decl: RecordType): RecordType;
+  function bind(decl: ArrayTypeDecl): ArrayTypeDecl;
+  function bind(decl: SimpleTypeDecl): SimpleTypeDecl;
+  function bind(decl: XsdTypeDecl): XsdTypeDecl;
+  function bind(decl: XsdTypeDecl): XsdTypeDecl {
     const info = infoOf(decl);
     if (info !== undefined) {
       if (info.model !== model || info.owner !== undefined) throw new TypeError('bind: декларация привязана к другой таблице либо это поле, а не тип');
@@ -205,7 +224,7 @@ export function createTable(decls: readonly XsdTypeDecl[]): CodecTable {
     const known = entries.get(keyOf(candidate.name));
     if (known !== undefined) {
       if (JSON.stringify(known.decl) !== JSON.stringify(candidate)) throw bad(`${candidate.name.local}: имя уже занято другой декларацией`);
-      return known.decl as T;
+      return known.decl;
     }
     const entry = register(candidate);
     try {
@@ -215,7 +234,7 @@ export function createTable(decls: readonly XsdTypeDecl[]): CodecTable {
       throw error;
     }
     addDescendants(entry);
-    return candidate as T;
+    return candidate;
   }
 
   function rootKind(name: QName): RootKind {
@@ -246,8 +265,8 @@ function codecView(codec: Codec): CodecView {
 function buildView(entry: Entry): TypeModelEntry {
   if (entry.kind === 'record') return { kind: 'record', name: entry.name, decl: entry.decl, fields: entry.fields, descendants: Object.freeze(entry.descendants.map(entryView) as RecordModelEntry[]) };
   if (entry.kind === 'array') return { kind: 'array', name: entry.name, decl: entry.decl, item: entry.item };
-  if (entry.kind === 'any') return { kind: 'any', name: entry.name, decl: entry.decl } as TypeModelEntry;
-  return { kind: 'simple', name: entry.name, decl: entry.decl, codec: codecView(entry.codec) } as TypeModelEntry;
+  if (entry.kind === 'any') return { kind: 'any', name: entry.name, decl: entry.decl };
+  return { kind: 'simple', name: entry.name, decl: entry.decl, codec: codecView(entry.codec) };
 }
 
 /** Замороженный снимок записи таблицы; пересобирается, когда у записи появились новые наследники (привязка обёртки-наследника). */

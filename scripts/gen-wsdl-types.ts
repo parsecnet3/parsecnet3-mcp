@@ -48,6 +48,7 @@ function parseElement(node: XmlNode, namespace: string, label: string): FieldDec
   return {
     name: { uri: namespace, local: name },
     type: type === undefined ? { uri: XS_NS, local: 'anyType' } : resolveQName(node, type),
+    // Known gap of the generator (not fixed in a types-only slice): `minOccurs="unbounded"` gives `min: 'unbounded'`; the cast hides it from the types. It does not occur in the pinned WSDL.
     min: parseOccurs(attrOf(node, 'minOccurs'), 1) as number,
     max: parseOccurs(attrOf(node, 'maxOccurs'), 1),
     nillable: nillable === 'true' || nillable === '1',
@@ -79,6 +80,7 @@ function parseContent(node: XmlNode, namespace: string, label: string): { base: 
 function parseComplexType(node: XmlNode, namespace: string): XsdTypeDecl {
   const name = attrOf(node, 'name');
   expectAttributes(node, ['name'], name ?? '?');
+  // Known gap of the generator: a `complexType` without `name` gives `local: undefined` (the name is not validated); the casts hide it from the types. It does not occur in the pinned WSDL.
   const { base, fields } = parseContent(node, namespace, name as string);
   const typeName = { uri: namespace, local: name as string };
   const wrapsList = base === null && fields.length === 1 && ((fields[0] as FieldDecl).max === 'unbounded' || ((fields[0] as FieldDecl).max as number) > 1);
@@ -91,9 +93,11 @@ function parseSimpleType(node: XmlNode, namespace: string): XsdTypeDecl {
   if (restriction === undefined || rest.length > 0 || !isXs(restriction, 'restriction')) fail(`${name}: only s:restriction is supported`);
   const base = resolveQName(restriction, attrOf(restriction, 'base') as string);
   const facets = kids(restriction);
+  // Known gap of the generator: a `simpleType` without `name` gives `local: undefined` (the name is not validated). It does not occur in the pinned WSDL.
   const typeName = { uri: namespace, local: name as string };
   if (namespace === MS_NS && name === 'guid' && facets.length === 1 && isXs(facets[0] as XmlNode, 'pattern') && attrOf(facets[0] as XmlNode, 'value') === GUID_PATTERN) return { kind: 'simple', name: typeName, base };
   if (facets.length === 0 || !facets.every((facet) => isXs(facet, 'enumeration'))) fail(`${name}: only enumerations are supported`);
+  // Known gap of the generator: an `enumeration` facet without `value` puts `undefined` into the list; the cast hides it from the types. It does not occur in the pinned WSDL.
   return { kind: 'simple', name: typeName, base, enumeration: facets.map((facet) => attrOf(facet, 'value')) as string[] };
 }
 
