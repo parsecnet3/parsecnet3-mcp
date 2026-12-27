@@ -167,3 +167,43 @@ test('обращения к именам читаются по узлам: вы�
   };
   for (const [name, text] of Object.entries(none)) assert.deepEqual(uses(text), [], name);
 });
+
+test('имя createRequire, записанное строкой в списке импорта или реэкспорта, читается до переименования; обычная строка и другое имя — нет', () => {
+  const loads: Record<string, [string, string[]]> = {
+    'import { "createRequire" as make } из локального': ["import { \"createRequire\" as make } from './shared.ts';", ['import:./shared.ts', 'create-require:null']],
+    'import { "createRequire" as make } из node:module': ["import { \"createRequire\" as make } from 'node:module';", ['import:node:module', 'create-require:null']],
+    'import { "createRequire" as make } из module': ["import { \"createRequire\" as make } from 'module';", ['import:module', 'create-require:null']],
+    "import { 'createRequire' as make } (одинарные кавычки)": ["import { 'createRequire' as make } from './shared.ts';", ['import:./shared.ts', 'create-require:null']],
+    'import type { "createRequire" as make }': ["import type { \"createRequire\" as make } from './shared.ts';", ['import:./shared.ts', 'create-require:null']],
+    'export { "createRequire" as make } from': ["export { \"createRequire\" as make } from './shared.ts';", ['export-from:./shared.ts', 'create-require:null']],
+    'export { "createRequire" as make } from node:module': ["export { \"createRequire\" as make } from 'node:module';", ['export-from:node:module', 'create-require:null']],
+    'export { "createRequire" } from': ["export { \"createRequire\" } from 'module';", ['export-from:module', 'create-require:null']],
+    'import { createRequire as make } (идентификатор, как прежде)': ["import { createRequire as make } from './shared.ts';", ['import:./shared.ts', 'create-require:null']],
+  };
+  for (const [name, [text, expected]] of Object.entries(loads)) {
+    assert.deepEqual(kinds(text), expected, name);
+    assert.ok(dynamicLoads(text).length > 0, `${name}: запрет альтернативной загрузки`);
+  }
+  // Контроли: другое строковое имя и значение-строка загрузкой не являются.
+  const quiet: Record<string, [string, string[]]> = {
+    'другое строковое имя': ["import { \"other\" as o } from './x.ts';", ['import:./x.ts']],
+    'реэкспорт другого имени': ["export { \"other\" as o } from './x.ts';", ['export-from:./x.ts']],
+    'строка-значение': ["const a = \"createRequire\";\nexport { a };", []],
+    'строка в массиве и объекте': ["export const a = ['createRequire', { k: \"createRequire\" }];", []],
+  };
+  for (const [name, [text, expected]] of Object.entries(quiet)) { assert.deepEqual(kinds(text), expected, name); assert.deepEqual(dynamicLoads(text), [], name); }
+});
+
+test('обращение по литеральному имени члена — использование имени (new globalThis["WebSocket"](), holder["createConnection"]()); строка-значение и произвольный ключ — нет', () => {
+  const names = (text: string): string[] => codeUses(text).filter((use) => use.kind === 'name').map((use) => use.name);
+  assert.ok(names('new globalThis["WebSocket"]("ws://x");').includes('WebSocket'));
+  assert.ok(names("new globalThis['XMLHttpRequest']();").includes('XMLHttpRequest'));
+  assert.ok(names('holder["createConnection"]();').includes('createConnection'));
+  assert.ok(names('holder?.["createConnection"]?.();').includes('createConnection'));
+  assert.ok(names('new globalThis[`WebSocket`]("ws://x");').includes('WebSocket'));
+  assert.ok(names('new globalThis.WebSocket("ws://x");').includes('WebSocket'));
+  for (const text of ['export const a = "WebSocket";', "export const a = ['XMLHttpRequest', { k: 'createConnection' }];", 'export const a = `WebSocket ${1} createConnection`;', 'holder[key]();', 'holder["WebSocketLike"]();', '// holder["WebSocket"]\nexport const a = 1;']) {
+    const found = names(text).filter((name) => name === 'WebSocket' || name === 'XMLHttpRequest' || name === 'createConnection');
+    assert.deepEqual(found, [], text);
+  }
+});

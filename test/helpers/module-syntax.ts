@@ -113,6 +113,8 @@ export function moduleReferences(text: string): ModuleReference[] {
       found.push(bare('import-type', ts.isLiteralTypeNode(node.argument) ? literal(node.argument.literal) : null));
     } else if (ts.isIdentifier(node) && node.text === 'createRequire') found.push(bare('create-require', null));
     else if (ts.isElementAccessExpression(node) && literal(unwrap(node.argumentExpression)) === 'createRequire') found.push(bare('create-require', null));
+    // A name written as a string in an import or re-export list (`import { "createRequire" as make } from 'x'`, `export { "createRequire" as make } from 'x'`): the name before the rename counts.
+    else if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && (node.propertyName ?? node.name).kind === ts.SyntaxKind.StringLiteral && (node.propertyName ?? node.name).text === 'createRequire') found.push(bare('create-require', null));
     ts.forEachChild(node, visit);
   };
   visit(parse(text));
@@ -178,7 +180,11 @@ export function codeUses(text: string): readonly CodeUse[] {
       const callee = unwrap(node.expression);
       if (ts.isIdentifier(callee)) found.push({ kind, name: callee.text, member: false, path: [callee.text], assigned: false });
       else if (isMember(callee)) found.push({ kind, name: keyOf(callee), member: true, path: pathOf(callee), assigned: false });
-    } else if (isMember(node)) found.push({ kind: 'member', name: keyOf(node), member: true, path: pathOf(node), assigned: targets.has(node) });
+    } else if (isMember(node)) {
+      found.push({ kind: 'member', name: keyOf(node), member: true, path: pathOf(node), assigned: targets.has(node) });
+      // A member named by a literal key is a use of that name as well (`new globalThis["WebSocket"]()`, `holder["createConnection"]()`), like `x.WebSocket`; an arbitrary string elsewhere is none.
+      if (ts.isElementAccessExpression(node)) { const key = literal(unwrap(node.argumentExpression)); if (key !== null) found.push({ kind: 'name', name: key, member: false, path: [key], assigned: false }); }
+    }
     ts.forEachChild(node, visit);
   };
   visit(parse(text));

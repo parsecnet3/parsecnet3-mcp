@@ -663,3 +663,40 @@ test('eval, new Function, process.* и сетевые вызовы читают�
   assert.equal(processEnvWrites("process.env.X = '1'; process . env ['Y'] ||= '2'; process.env[key] = '3'; globalThis.process.env.Z += '4';"), 4);
   assert.equal(processEnvWrites("if (process.env.X == '1') run(process.env); const s = 'process.env.X = 1';"), 0);
 });
+
+test('сетевые имена через литеральный ключ и createRequire строкой в списке импорта: гейты отклоняют; строки-значения не срабатывают', () => {
+  const network: Record<string, string> = {
+    'new globalThis["WebSocket"](…)': "export const a = new globalThis[\"WebSocket\"]('ws://127.0.0.1:9');\n",
+    "new globalThis['XMLHttpRequest']()": "export const a = new globalThis['XMLHttpRequest']();\n",
+    'new globalThis[`WebSocket`](…)': "export const a = new globalThis[`WebSocket`]('ws://127.0.0.1:9');\n",
+    'new globalThis.WebSocket(…)': "export const a = new globalThis.WebSocket('ws://127.0.0.1:9');\n",
+  };
+  for (const [name, text] of Object.entries(network)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => {
+      const problems = forbiddenCodeProblems(loadSourceTree(root));
+      assert.ok(problems.includes('kernel/refs.ts: a network call'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+    assert.deepEqual(codeRuleHits(text, ['XMLHttpRequest or WebSocket']), ['XMLHttpRequest or WebSocket'], name);
+  }
+  for (const text of ['export const a = (h: { createConnection(): void }): void => h["createConnection"]();\n', 'export const a = (h?: { createConnection?(): void }): void => h?.["createConnection"]?.();\n']) assert.deepEqual(codeRuleHits(text, ['createConnection']), ['createConnection'], text);
+  // Список импорта и реэкспорта: строковое имя createRequire читается до переименования, и для node:module, и для module, и для локального модуля.
+  const loads: Record<string, string> = {
+    'import { "createRequire" as make } из ./shared.ts': "import { \"createRequire\" as make } from './shared.ts';\nexport const a = make;\n",
+    'import { "createRequire" as make } из node:module': "import { \"createRequire\" as make } from 'node:module';\nexport const a = make;\n",
+    'import { "createRequire" as make } из module': "import { \"createRequire\" as make } from 'module';\nexport const a = make;\n",
+    'export { "createRequire" as make } from ./shared.ts': "export { \"createRequire\" as make } from './shared.ts';\n",
+  };
+  for (const [name, text] of Object.entries(loads)) {
+    withTree(tree({ 'kernel/refs.ts': text, 'kernel/shared.ts': 'export const other = 1;\n' }), (root) => {
+      const problems = builtinImportProblems(loadSourceTree(root));
+      assert.ok(problems.includes('kernel/refs.ts: dynamic import or require'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Контроли: строки-значения и ключи, не являющиеся этими именами, ничего не нарушают.
+  const quiet = "export const a = ['WebSocket', 'XMLHttpRequest', 'createConnection', \"createRequire\", { k: `WebSocket` }];\nexport const b = (h: Record<string, () => void>): void => h['WebSocketLike']?.();\n";
+  withTree(tree({ 'kernel/refs.ts': quiet }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+  });
+  assert.deepEqual(codeRuleHits(quiet, ['XMLHttpRequest or WebSocket', 'createConnection']), []);
+});
