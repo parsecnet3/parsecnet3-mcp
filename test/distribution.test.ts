@@ -563,7 +563,8 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: bash scripts\/check-dco\.sh "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
   assert.equal((hygiene.match(/check-dco/g) ?? []).length, 1);
   // The ratchet of the typing backlog: the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
-  assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
+  assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
+  assert.doesNotMatch(hygiene, /check-backlog-ratchet\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-backlog-ratchet/g) ?? []).length, 1);
   assert.ok(hygiene.indexOf('check-dco.sh') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
   assert.equal((hygiene.match(/^ {6}- name: /gm) ?? []).length, 5, 'hygiene steps: checkout, Node.js, audit, sign-off, ratchet');

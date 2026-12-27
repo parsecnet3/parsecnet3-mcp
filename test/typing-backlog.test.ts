@@ -63,7 +63,7 @@ test('tsconfig.json keeps the strict options, has no exclude, and the include pa
 
 test('the list has the strict format and names only existing .ts files of the project (exact names)', () => {
   assert.deepEqual(backlog.problems, []);
-  assert.ok(backlog.entries.length > 0, 'the backlog is not empty yet');
+  // An empty list is allowed: the slice that types the last file empties the list, and the next one (the final slice) deletes the driver, the list, the snapshot and this test.
   const files = new Set(filesOf(root, patterns));
   assert.deepEqual(backlog.entries.filter((entry) => !files.has(entry)), [], 'every entry is a file that the include patterns find');
 });

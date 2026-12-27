@@ -38,12 +38,13 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: bash scripts/check-dco.sh "origin/${BASE_REF}" "${HEAD_SHA}"
       # The typing backlog only shrinks: the list of the pull request must be a subset of the list of the target branch (an entry removed earlier cannot come back).
+      # The base is the FULL remote-tracking reference: a tag named `origin/<branch>` would win over the short name `origin/<branch>`, and the script accepts no short name.
       - name: Typing backlog ratchet
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.sha }}
-        run: node scripts/check-backlog-ratchet.ts "origin/${BASE_REF}" "${HEAD_SHA}"
+        run: node scripts/check-backlog-ratchet.ts "refs/remotes/origin/${BASE_REF}" "${HEAD_SHA}"
 
   checks:
     runs-on: ${{ matrix.os }}
