@@ -19,8 +19,8 @@ const TSC = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
 
 /** Files that were typed before the rename slice, and the files of the check itself; they must stay outside the list. */
 const ALWAYS_TYPED: readonly string[] = [
-  'scripts/check-dependency-policy.ts', 'scripts/lib/dependency-policy.ts', 'scripts/lib/source-files.ts', 'scripts/lib/typecheck.ts', 'scripts/typecheck.ts',
-  'test/audit-typescript.test.ts', 'test/dependency-policy.test.ts', 'test/helpers/source-gates.ts', 'test/helpers/temp-tree.ts',
+  'scripts/check-backlog-ratchet.ts', 'scripts/check-dependency-policy.ts', 'scripts/lib/dependency-policy.ts', 'scripts/lib/source-files.ts', 'scripts/lib/typecheck.ts', 'scripts/typecheck.ts',
+  'test/audit-typescript.test.ts', 'test/backlog-ratchet.test.ts', 'test/dependency-policy.test.ts', 'test/helpers/source-gates.ts', 'test/helpers/temp-tree.ts',
   'test/implementation-matrix-sources.test.ts', 'test/kernel-doubles-hook.test.ts', 'test/kernel-stdio-typescript-entry.test.ts',
   'test/source-files.test.ts', 'test/source-gates.test.ts', 'test/temp-tree.test.ts', 'test/test-contours.test.ts', 'test/typing-backlog.test.ts',
 ];
