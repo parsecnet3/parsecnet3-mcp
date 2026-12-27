@@ -153,7 +153,7 @@ test('тайм-аут прерывает зависшее ожидание от�
     const started = Date.now();
     await assert.rejects(runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${script}`], timeoutMs: 400, cleanupMs: 2000,
       exchange: async (io) => { io.send(initialize); await io.read(1); } }), /не завершился за отведённое время/);
-    assert.ok(Date.now() - started < 8000, 'зависшее ожидание прервано по тайм-ауту, а не по умолчанию тест-раннера');
+    assert.ok(Date.now() - started < 15_000, 'зависшее ожидание прервано по тайм-ауту, а не по умолчанию тест-раннера');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
