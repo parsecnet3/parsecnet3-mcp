@@ -19,7 +19,9 @@ const bytes = (text) => new Uint8Array(Buffer.from(text, 'utf8'));
 const req11 = (method = 'GetVersion') => ({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: `"${NS}/${method}"`, body: bytes(soapRequest({ version: '1.1', method })) });
 const req12 = (method = 'GetVersion') => ({ version: '1.2', contentType: `application/soap+xml; charset=utf-8; action="${NS}/${method}"`, soapAction: null, body: bytes(soapRequest({ version: '1.2', method })) });
 const ok11 = (method = 'GetVersion') => soapResponse({ version: '1.1', method, contents: '<GetVersionResult>1.2.3</GetVersionResult>' });
-const soon = (ms = 5000) => ({ phase: 'method', deadlineMs: performance.now() + ms });
+// Срок здесь — только верхний предел, а не предмет проверки: запас в десятки секунд, чтобы пауза загруженного раннера не превращала успех в таймаут.
+// Сами таймауты проверяют тесты ниже: на двойнике с фиксированными часами или на loopback с запасом на соединение.
+const soon = (ms = 30_000) => ({ phase: 'method', deadlineMs: performance.now() + ms });
 const expectFailure = (promise, code, delivery, phase = 'method') => assert.rejects(promise, (error) => {
   assert.ok(error instanceof TransportFailure && error instanceof KernelError, 'TransportFailure');
   assert.deepEqual([error.code, error.delivery, error.phase, error.closeState], [code, delivery, phase, 'not_attempted'], `${error.code}/${error.delivery}`);
@@ -36,7 +38,7 @@ test('HTTP loopback: ровно один POST; точные заголовки; 
   const { result, posts, counters } = await withSoapFixture({ protocol: 'http', replies: [{ body, headers: { 'Set-Cookie': 'a=b' } }, body] }, async (fx) => {
     const post = createTransport(httpCfg(fx));
     const first = await post(req11(), soon());
-    const second = await post(req11(), { phase: 'open', deadlineMs: performance.now() + 5000 });
+    const second = await post(req11(), { phase: 'open', deadlineMs: performance.now() + 30_000 });
     return { first, second };
   });
   assert.deepEqual([result.first.status, result.first.contentType, Buffer.from(result.first.body).toString('utf8')], [200, 'text/xml; charset=utf-8', body]);
@@ -212,22 +214,87 @@ test('обрывы: разрыв до ответа, неполное тело (C
   await expectFailure(createTransport(cfg(refused, { 'allow-insecure-http': true }))(req11(), soon()), 'transport_failed', 'not_sent');
 });
 
-test('дедлайн абсолютен: ответ порциями с паузами, каждая меньше срока, сумма — больше: transport_timeout по сроку, а не по паузе; задержка до ответа; срок в прошлом — до соединения', async () => {
-  const slow = { chunks: [{ body: ok11().slice(0, 20) }, { body: ok11().slice(20, 40), delayMs: 120 }, { body: ok11().slice(40, 60), delayMs: 120 }, { body: ok11().slice(60), delayMs: 120 }] };
+// Срок истекает по настоящему таймеру транспорта (setTimeout на остаток срока), поэтому проверка без гонок строится на порядке событий, а не на близких значениях времени:
+//  • часы транспорта (`now`) зафиксированы, остаток срока постоянен и не зависит от пауз раннера;
+//  • двойник сам отдаёт события socket/connect/response/data/end: установка соединения — микрозадача, она всегда раньше любого таймера;
+//  • ответ, который «заканчивается» строго позже срока, длится в разы дольше самого срока.
+function trickleDouble(parts, pauseMs) {
+  const calls = [];
+  const httpRequest = (options, callback) => {
+    let timer;
+    const state = { emitted: 0, ended: false, destroyed: false };
+    calls.push(state);
+    const req = Object.assign(new EventEmitter(), { end() {}, destroy() { state.destroyed = true; clearTimeout(timer); } });
+    queueMicrotask(() => {
+      const socket = new EventEmitter();
+      req.emit('socket', socket);
+      socket.emit('connect');
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, rawHeaders: ['Content-Type', 'text/xml'] });
+      callback(res);
+      const next = () => {
+        if (state.emitted < parts.length) { res.emit('data', parts[state.emitted++]); timer = setTimeout(next, pauseMs); return; }
+        state.ended = true;
+        res.emit('end');
+        res.emit('close');
+      };
+      next();
+    });
+    return req;
+  };
+  return { httpRequest, calls };
+}
+
+test('дедлайн абсолютен (двойник, часы зафиксированы): порции ответа с паузами, каждая короче срока, вместе длиннее — transport_timeout/possibly_sent по сроку, а не по паузе; ответ не доведён до конца; при большом сроке тот же ответ принимается', async () => {
+  const body = ok11();
+  const PARTS = 8, PAUSE_MS = 25, DEADLINE_MS = 80;                          // пауза 25 < срока 80; весь ответ ≥ 7·25 = 175 > срока
+  const size = Math.ceil(body.length / PARTS);
+  const parts = Array.from({ length: PARTS }, (_, i) => Buffer.from(body.slice(i * size, (i + 1) * size)));
+  const { httpRequest, calls } = trickleDouble(parts, PAUSE_MS);
+  const post = createTransport(cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true }), { now: () => 0, httpRequest });
+  await expectFailure(post(req11(), { phase: 'open', deadlineMs: DEADLINE_MS }), 'transport_timeout', 'possibly_sent', 'open');
+  await expectFailure(post(req11(), { phase: 'close', deadlineMs: DEADLINE_MS }), 'transport_timeout', 'possibly_sent', 'close');
+  assert.equal(calls.length, 2);
+  for (const state of calls) assert.deepEqual([state.ended, state.destroyed, state.emitted > 0 && state.emitted < PARTS], [false, true, true], 'ответ начался, до конца не дошёл, запрос закрыт транспортом');
+  const full = await post(req11(), { phase: 'method', deadlineMs: 30_000 });
+  assert.equal(Buffer.from(full.body).toString('utf8'), body, 'при достаточном сроке медленный ответ принимается целиком');
+  assert.deepEqual([calls.length, calls[2].ended], [3, true]);
+});
+
+// Настоящий loopback: срок в прошлом не создаёт ни соединения, ни POST (проверяется ДО всех остальных обращений: счётчики двойника службы нулевые);
+// срок, истёкший после соединения, — таймаут по таймеру транспорта: срок 1,5 с много больше установки соединения и доставки запроса на loopback, а ответ двойника службы
+// (30 с задержки либо порции с паузами по 1 с) заведомо длиннее срока. Перед итоговыми утверждениями ждём фактического прихода каждого запроса на двойник службы (до 10 с).
+test('дедлайн на loopback: срок в прошлом — ни соединения, ни POST; срок истёк после соединения (ответ порциями с паузами по 1 с либо задержка 30 с) — possibly_sent, запрос дошёл до службы; достаточный срок — медленный ответ принимается', async () => {
+  const GRACE_MS = 1500;
+  const until = async (check, what) => {
+    const limit = performance.now() + 10_000;
+    while (!check()) {
+      if (performance.now() > limit) assert.fail(`не дождались: ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const trickling = { chunks: [{ body: ok11().slice(0, 20) }, { body: ok11().slice(20, 60), delayMs: 1000 }, { body: ok11().slice(60), delayMs: 1000 }] };   // паузы 1 с < срока 1,5 с; вместе ≈ 2 с > срока
+  const slowButEnough = { chunks: [{ body: ok11().slice(0, 20) }, { body: ok11().slice(20, 40), delayMs: 120 }, { body: ok11().slice(40, 60), delayMs: 120 }, { body: ok11().slice(60), delayMs: 120 }] };
+  // ответ выбирается по имени метода, а не по порядку прихода: три запроса идут одновременно
+  const replies = (post) => (post.text.includes('GetHang') ? { body: ok11(), delayMs: 30_000 } : post.text.includes('GetEnough') ? slowButEnough : post.text.includes('GetFast') ? { body: ok11() } : trickling);
   const started = performance.now();
-  const { counters } = await withSoapFixture({ protocol: 'http', replies: [slow, { body: ok11(), delayMs: 600 }, { body: ok11() }, slow] }, async (fx) => {
+  const { counters } = await withSoapFixture({ protocol: 'http', replies }, async (fx) => {
     const post = createTransport(httpCfg(fx));
-    await expectFailure(post(req11(), { phase: 'open', deadlineMs: performance.now() + 250 }), 'transport_timeout', 'possibly_sent', 'open');
-    await expectFailure(post(req11(), { phase: 'close', deadlineMs: performance.now() + 200 }), 'transport_timeout', 'possibly_sent', 'close');
     await expectFailure(post(req11(), { phase: 'method', deadlineMs: performance.now() - 1 }), 'transport_timeout', 'not_sent');
     await expectFailure(post(req11(), { phase: 'method', deadlineMs: performance.now() }), 'transport_timeout', 'not_sent');
-    const fast = await post(req11(), soon());
-    assert.equal(fast.status, 200);
-    assert.equal((await post(req11(), soon(3000))).status, 200, 'при достаточном сроке медленный ответ принимается');
+    assert.deepEqual(fx.counters(), { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 }, 'просроченный срок не создал ни соединения, ни POST');
+    const deadline = () => performance.now() + GRACE_MS;
+    await Promise.all([
+      expectFailure(post(req11(), { phase: 'open', deadlineMs: deadline() }), 'transport_timeout', 'possibly_sent', 'open'),
+      expectFailure(post(req11(), { phase: 'close', deadlineMs: deadline() }), 'transport_timeout', 'possibly_sent', 'close'),
+      expectFailure(post(req11('GetHang'), { phase: 'method', deadlineMs: deadline() }), 'transport_timeout', 'possibly_sent'),
+    ]);
+    await until(() => fx.posts.length === 3, 'три запроса, отправленные до истечения срока, дошли до двойника службы');
+    assert.equal((await post(req11('GetFast'), soon())).status, 200);
+    assert.equal((await post(req11('GetEnough'), soon())).status, 200, 'при достаточном сроке медленный ответ принимается');
   });
-  assert.ok(performance.now() - started < 4000);
+  assert.ok(performance.now() - started < 20_000, 'срок сработал по таймеру транспорта, а не по задержке ответа службы (30 с)');
   assert.equal(counters.unexpected, 0);
-  assert.equal(counters.posts, 4, 'просроченный срок не создал POST');
+  assert.deepEqual([counters.tcp, counters.posts], [5, 5], 'POST — только у запросов, отправленных до истечения срока');
 });
 
 test('часы внедряются (монотонные): срок считается на `now` двойника; ошибки phase/deadline — internal_error до POST', async () => {
@@ -252,8 +319,10 @@ test('delivery по моменту соединения: срок до уста�
     return req;
   };
   const config = cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true });
-  await expectFailure(createTransport(config, { httpRequest: make(false) })(req11(), soon(60)), 'transport_timeout', 'not_sent');
-  await expectFailure(createTransport(config, { httpRequest: make(true) })(req11(), soon(60)), 'transport_timeout', 'possibly_sent');
+  // Часы зафиксированы (остаток срока всегда 60 мс); соединение двойника — микрозадача, всегда раньше таймера срока: порядок событий не зависит от нагрузки.
+  const due = { phase: 'method', deadlineMs: 60 };
+  await expectFailure(createTransport(config, { now: () => 0, httpRequest: make(false) })(req11(), due), 'transport_timeout', 'not_sent');
+  await expectFailure(createTransport(config, { now: () => 0, httpRequest: make(true) })(req11(), due), 'transport_timeout', 'possibly_sent');
   const throwing = () => { throw new Error('SYNTHETIC-INTERNAL'); };
   await expectFailure(createTransport(config, { httpRequest: throwing })(req11(), soon()), 'transport_failed', 'not_sent');
 });

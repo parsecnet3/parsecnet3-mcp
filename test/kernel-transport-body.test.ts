@@ -65,7 +65,7 @@ test('транспорт: тело и верхняя граница блоков
   const run = (status, chunks) => createTransport(config, { httpRequest: (options, callback) => Object.assign(new EventEmitter(), {
     end() { queueMicrotask(() => { const res = Object.assign(new EventEmitter(), { statusCode: status, headers: {}, rawHeaders: ['Content-Type', 'text/xml'] }); callback(res); queueMicrotask(() => { for (const c of chunks) res.emit('data', c); res.emit('end'); res.emit('close'); }); }); },
     destroy() {},
-  }) })(request, { phase: 'method', deadlineMs: performance.now() + 5000 });
+  }), now: () => 0 })(request, { phase: 'method', deadlineMs: 30_000 });   // часы транспорта зафиксированы: пауза раннера не превращает ответ двойника в таймаут
   const faultBody = Buffer.from(fault({ text: 'f'.repeat(MAX - fault({ text: '' }).length) }));
   assert.equal(faultBody.length, MAX);
   const okBody = Buffer.from(`<r>${'a'.repeat(MAX - 7)}</r>`);
