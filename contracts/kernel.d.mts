@@ -1,13 +1,13 @@
 // Контракт ядра ParsecNET MCP v2.1. Единственный источник интерфейсов для слоя XML/SOAP/кодеков типов, исполнителя операций, слоя запуска/конфигурации/транспорта/RPC и сборки.
 // Types and signatures only; there is no executable code in this file.
 // Every change to the contract must keep all modules that implement it consistent.
-// Расположение исполняемых экспортов: каждая функция/класс объявлены с `@module` — файл в src/kernel/ либо src/registry.mjs.
+// Расположение исполняемых экспортов: каждая функция/класс объявлены с `@module` — файл в src/kernel/ либо src/registry.ts.
 
 // ───────────────────────── Базовые типы ─────────────────────────
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type JsonObject = { readonly [key: string]: Json };
-/** Объект JSON Schema 2020-12 в подмножестве, разрешённом ядром (`schema.mjs`). */
+/** Объект JSON Schema 2020-12 в подмножестве, разрешённом ядром (`schema.ts`). */
 export type JsonSchema = JsonObject;
 /** Указатель JSON (RFC 6901) относительно корня `data`; корень `""` для замен и проверок запрещён. */
 export type JsonPointer = string;
@@ -16,7 +16,7 @@ declare const brand: unique symbol;
 /** Номинальный бренд: значение существует только как результат функции-владельца (проверка — WeakSet модуля), не по форме. */
 export type Brand<Name extends string> = { readonly [brand]: Name };
 
-/** Маркер «результата нет» (отлично от `null`). В JSON клиента не бывает. @module src/kernel/shared.mjs */
+/** Маркер «результата нет» (отлично от `null`). В JSON клиента не бывает. @module src/kernel/shared.ts */
 export declare const ABSENT: unique symbol;
 export type Absent = typeof ABSENT;
 export declare function isAbsent(value: unknown): value is Absent;
@@ -109,7 +109,7 @@ export type SlotSpec =
   | { readonly slot: "ref"; readonly arg: string }
   | { readonly slot: "internalSession" };
 export type ManagedSlot = Readonly<SlotSpec> & Brand<"ManagedSlot">;
-/** @module src/kernel/shared.mjs */
+/** @module src/kernel/shared.ts */
 export declare function managedSlot(spec: SlotSpec): ManagedSlot;
 export declare function isManagedSlot(value: unknown): value is ManagedSlot;
 
@@ -148,13 +148,13 @@ export interface Warning { readonly code: string; readonly message: string }
 export interface RefReplacement { readonly from: JsonPointer; readonly to: JsonPointer }
 
 /** Правила опускания служебных ключей (решение 12). Два источника.
- *  (1) Семантика поля в графе типов: (QName объявляющего типа, QName поля, RefKind) — глобальный список `KEY_FIELD_RULES` (`wsdl-types.mjs`).
+ *  (1) Семантика поля в графе типов: (QName объявляющего типа, QName поля, RefKind) — глобальный список `KEY_FIELD_RULES` (`wsdl-types.ts`).
  *  (2) Путь результата КОНКРЕТНОЙ операции для контекстного ключа (например `GuidResult.Value` открывателя отчёта): `projection.keyPaths` спецификации.
  *  `defineOperation` использует оба источника и `replace` при построении публичной схемы и `projection.omit`. Признак «значение похоже на GUID» не
  *  используется; `RootOrgUnitID`/`RootTerritoryID` не ключи и остаются. Пример правила типа: `{declaringType: Session, field: SessionID, kind: "session"}`
  *  (тип `Session` в WSDL; `SessionResult.Value` имеет тип `Session`). Конкретные ПУТИ полей внутри массивов и производных записей определяются по
  *  ФАКТИЧЕСКИ ДЕКОДИРОВАННОМУ типу, а не заранее перечисляются в статическом `projection.omit` (там — только то, что известно по декларации);
- *  точные пути принимает `SessionResult.omitted`. Модуль `operation.mjs` вправе импортировать `wsdl-types.mjs` (обратное запрещено). */
+ *  точные пути принимает `SessionResult.omitted`. Модуль `operation.ts` вправе импортировать `wsdl-types.ts` (обратное запрещено). */
 export interface KeyFieldRule { readonly declaringType: QName; readonly field: QName; readonly kind: RefKind }
 export interface ContextKeyRule { readonly path: JsonPointer; readonly kind: RefKind }
 /** Итог для операции: путь относительно `data` и происхождение правила. */
@@ -177,7 +177,7 @@ export type ValueReceiptCheck = (data: Readonly<Json> | Absent) => boolean;
 
 /** Приватное доказательство найденного ключа службы (частичный внутренний Open): передаётся ОТДЕЛЬНО от качества всего `Value`, чтобы
  *  однозначно проверенный ключ можно было закрыть, даже если остальной `Value` непригоден. Создаёт только разбор открывателя;
- *  читает только `session.mjs`/`refs.mjs` (`src/kernel/shared.mjs`: `createKeyProof`/`openKeyProof`). */
+ *  читает только `session.ts`/`refs.ts` (`src/kernel/shared.ts`: `createKeyProof`/`openKeyProof`). */
 export type KeyProof = Brand<"KeyProof">;
 export interface OpenInspection {
   readonly receipt: ReceiptState;
@@ -269,15 +269,15 @@ export interface Revision {
   rowFor(name: string): RevisionRow | undefined;
   names(): readonly string[];
 }
-/** @module src/kernel/revision.mjs (интегратор). Редакция = закреплённая базовая таблица меток (`v2/inventory.mjs`) плюс дельты риска; `data` — одна базовая метка на
+/** @module src/kernel/revision.ts (интегратор). Редакция = закреплённая базовая таблица меток (`v2/inventory.ts`) плюс дельты риска; `data` — одна базовая метка на
  *  операцию (смешанные метки допускаются для отдельных операций; списка в контракте нет); `sha256` — хеш канонического JSON строк `[name, domain, risk, data[]]` в порядке реестра. */
 export declare const REVISION: Revision;
 export declare const RISK_DELTAS: Readonly<Record<string, Risk>>;
 
-/** @module src/registry.mjs */
+/** @module src/registry.ts */
 export declare const REGISTRY: Registry;
 /** Источник допуска набора операторских сеансов (OpenSession, OpenSessionWithInLocale, ContinueSession, CloseSession): атомарное наличие `operation` у всех четырёх. Не выводится из argv; пока `false` — операции S2 блокируются
- *  с причиной `blocked_dependency`. У заглушки без операций — `false`. @module src/registry.mjs */
+ *  с причиной `blocked_dependency`. У заглушки без операций — `false`. @module src/registry.ts */
 export declare function l0Accepted(entries?: Registry): boolean;
 
 // ───────────────────────── §4. XML, SOAP, типы, схемы ─────────────────────────
@@ -336,19 +336,19 @@ export interface WireNode {
 export interface SoapFault { readonly fault: true; readonly version: SoapVersion; readonly httpStatus: number }
 
 // Слой XML/SOAP и кодеков типов
-/** @module src/kernel/xml.mjs */
+/** @module src/kernel/xml.ts */
 export declare function parseXml(bytes: Uint8Array, budget: XmlBudget): XmlNode;
 export declare function resolveQName(node: XmlNode, lexical: string): QName;
-/** @module src/kernel/soap.mjs */
+/** @module src/kernel/soap.ts */
 export declare function encodeSoap(binding: Binding, fields: readonly ResolvedField[], budget: SoapBudget): Request;
 /** Возвращает элемент Body либо типизированный fault (§4: «либо типизированный fault»). */
 export declare function decodeSoap(binding: Binding, reply: HttpReply, budget: XmlBudget): XmlNode | SoapFault;
-/** @module src/kernel/types.mjs */
+/** @module src/kernel/types.ts */
 export declare function compileTypes(decls: readonly XsdTypeDecl[]): CodecTable;
 export declare function encodeFields(type: RecordType, fields: readonly ResolvedField[]): readonly WireNode[];
 export declare function decodeRecord(type: RecordType, node: XmlNode): { value: JsonObject; lexical: LexicalView };
 /** Проекция модели типов: замороженная, без доступа к таблице и её изменению. Заменяет прежнюю скрытую связь через общий символ реестра;
- *  читают только `soap.mjs` (владелец поля → запись-запрос) и `schema.mjs` (граф типов для `schemaFor`). `typeModelOf(value)` не получает ожидаемой таблицы: для привязанной декларации или поля ЛЮБОЙ таблицы
+ *  читают только `soap.ts` (владелец поля → запись-запрос) и `schema.ts` (граф типов для `schemaFor`). `typeModelOf(value)` не получает ожидаемой таблицы: для привязанной декларации или поля ЛЮБОЙ таблицы
  *  возвращает проекцию таблицы самого значения; копия декларации и непривязанное значение дают `undefined`. Принадлежность проверяет вызывающий: `TypeModel.typeOf` отвергает (TypeError) поле другой таблицы. */
 export interface RecordModelEntry { readonly kind: "record"; readonly name: QName; readonly decl: RecordType; readonly fields: readonly FieldDecl[]; readonly descendants: readonly RecordModelEntry[] }
 export type TypeModelEntry =
@@ -363,7 +363,7 @@ export interface TypeModel {
   typeOf(field: FieldDecl): TypeModelEntry;
 }
 export declare function typeModelOf(value: object): TypeModel | undefined;
-/** @module src/kernel/schema.mjs
+/** @module src/kernel/schema.ts
  *  Форма `schemaFor` (общая для слоя типов и исполнителя): схема замороженная; корень записи — `type:"object"` на месте (`properties`/`required`), прочие типы — по виду;
  *  именованные типы — в корневом `$defs` по ЛОКАЛЬНОМУ имени типа (только достижимые), ссылки — локальные `#/$defs/<имя>` (имя с `~`/`/` экранируется по JSON Pointer);
  *  запись — закрытый объект (`additionalProperties:false`); у записи с наследниками — `oneOf` из базовой ветви БЕЗ `$type` и ветвей наследников с `properties.$type:{const:"<локальное имя>"}`
@@ -373,13 +373,13 @@ export declare function assertSchema(schema: JsonSchema): void;
 /** Никогда не возвращает `[]` при исчерпании предела: возвращается проблема с кодом `budget_*`. */
 export declare function validateJson(schema: JsonSchema, value: unknown, budget: ValidationBudget): readonly Issue[];
 /** Библиотека типов WSDL (раздел 13 п. 8): все объявления один раз; покрывает образцы и внутренние Open/Close; runtime WSDL не читает.
- *  Значение — импорт `wsdl-types.generated.mjs` (генератор `scripts/gen-wsdl-types.mjs`); заглушка (пустой массив) в рабочем коде не используется.
- *  Производные типы в JSON — дискриминатор `$type` (раздел 13 п. 1). @module src/kernel/wsdl-types.mjs */
+ *  Значение — импорт `wsdl-types.generated.ts` (генератор `scripts/gen-wsdl-types.ts`); заглушка (пустой массив) в рабочем коде не используется.
+ *  Производные типы в JSON — дискриминатор `$type` (раздел 13 п. 1). @module src/kernel/wsdl-types.ts */
 export declare const WSDL_TYPES: readonly XsdTypeDecl[];
-/** Источник (1) правил опускания ключей: (объявляющий тип, поле, RefKind). @module src/kernel/wsdl-types.mjs */
+/** Источник (1) правил опускания ключей: (объявляющий тип, поле, RefKind). @module src/kernel/wsdl-types.ts */
 export declare const KEY_FIELD_RULES: readonly KeyFieldRule[];
 
-// ───────────────────────── Бюджеты и лимиты (§5 `limits.mjs`) ─────────────────────────
+// ───────────────────────── Бюджеты и лимиты (§5 `limits.ts`) ─────────────────────────
 
 /** Ключи совпадают с флагами без `--` (§6, схема `Budgets`). Единицы: секунды — `snapshot-ttl`, `ref-ttl`; в минуту — `rate-limit*`
  *  (окно 60 с); миллисекунды — `timeout-ms` (вход, метод, закрытие); байты — `max-*-bytes`, `max-soap-*`, `snapshot-bytes`. */
@@ -403,7 +403,7 @@ export interface Budgets {
   readonly "max-service-message-bytes": number;   // 4096; 1..65536
 }
 export type BudgetKey = keyof Budgets;
-/** Имена необязательных пределов для CLI, предпросмотра, RefStore и `limit.name`. @module src/kernel/shared.mjs */
+/** Имена необязательных пределов для CLI, предпросмотра, RefStore и `limit.name`. @module src/kernel/shared.ts */
 export declare const REF_LIMIT_FLAGS: Readonly<{
   report: "max-refs-report"; personEdit: "max-refs-person-edit"; orgUnitEdit: "max-refs-org-unit-edit";
 }>;
@@ -431,12 +431,12 @@ export interface Admission {
   /** Занимает допуск (до `await`); освобождение — возвращённой функцией в `finally`. Close внутреннего цикла новый допуск не расходует. */
   enter(options: { readonly internalLogin: boolean }): () => void;
 }
-/** @module src/kernel/limits.mjs */
+/** @module src/kernel/limits.ts */
 export declare const BUDGET_SPECS: readonly { [K in BudgetKey]-?: BudgetSpec<K> }[BudgetKey][];
 export declare function resolveBudgets(raw: RawBudgets): Budgets;
 export declare function createAdmission(options: { readonly budgets: Budgets; readonly now: () => number }): Admission;
 
-// ───────────────────────── Ошибки и результаты (§4 `errors.mjs`, выход) ─────────────────────────
+// ───────────────────────── Ошибки и результаты (§4 `errors.ts`, выход) ─────────────────────────
 
 export type KernelPhase = "validate" | "resolve" | "open" | "method" | "close" | "deliver";
 export type CloseStateKernel = "not_attempted" | "closed" | "unconfirmed";
@@ -450,7 +450,7 @@ export type KernelErrorCode =
   | "xml_depth_limit" | "xml_nodes_limit" | "snapshot_limit" | "ref_capacity"
   | "transport_timeout" | "transport_failed" | "http_status" | "soap_fault" | "soap_header_unsupported"
   | "soap_version_mismatch" | "xml_invalid" | "bad_receipt" | "unsafe_output" | "internal_error"
-  // код нереализованного пути: словарь сообщений errors.mjs; штатно не выдаётся (заглушек в рабочем коде нет)
+  // код нереализованного пути: словарь сообщений errors.ts; штатно не выдаётся (заглушек в рабочем коде нет)
   | "not_implemented";
 /** `limit={name,max,actual,atLeast?:true}`. */
 export interface LimitInfo { readonly name: string; readonly max: number; readonly actual: number; readonly atLeast?: true }
@@ -480,7 +480,7 @@ export declare class KernelError extends Error {
   readonly reason?: KernelReason;
 }
 /** Коды отказа запуска. Отказ несёт код и, при известном флаге, ИМЯ флага без значения. `bootstrap` превращает `LaunchRefusal` в код выхода 2
- *  с фиксированной причиной; любое иное исключение — код 1. Бросают `parseLaunch`, `readConfigFile`, `compilePolicy`. @module src/kernel/errors.mjs */
+ *  с фиксированной причиной; любое иное исключение — код 1. Бросают `parseLaunch`, `readConfigFile`, `compilePolicy`. @module src/kernel/errors.ts */
 export type LaunchRefusalCode =
   | "unknown_flag" | "duplicate_flag" | "missing_value" | "invalid_value" | "flag_conflict"
   | "event_url_invalid"
@@ -498,7 +498,7 @@ export declare class LaunchRefusal extends Error {
   readonly hint?: LaunchRefusalHint;
 }
 /** Ошибка транспорта несёт `delivery` (§6). Исполнитель назначает итоговую фазу и исход ЦЕЛЕВОГО метода даже при падении внутреннего Open/Close.
- *  @module src/kernel/errors.mjs */
+ *  @module src/kernel/errors.ts */
 export declare class TransportFailure extends KernelError {
   constructor(init: KernelErrorInit & { readonly delivery: "not_sent" | "possibly_sent" });
   readonly delivery: "not_sent" | "possibly_sent";
@@ -549,14 +549,14 @@ export type ToolResult =
   | { readonly content: TextContent; readonly structuredContent: Failure; readonly isError: true };
 /** Результат пагинатора (§5 `PublicResult`) — готовый `ToolResult`. */
 export type PublicResult = ToolResult;
-/** @module src/kernel/errors.mjs. Сообщения берутся из фиксированного словаря исполнителя. */
+/** @module src/kernel/errors.ts. Сообщения берутся из фиксированного словаря исполнителя. */
 export declare function toToolFailure(error: unknown): Extract<ToolResult, { readonly structuredContent: Failure }>;
 
 /** Кадр JSON-RPC: все методы используют ТОТ ЖЕ сериализатор RPC. `measure` — размер кадра с ТЕКУЩИМ `id` и завершающим LF и предел кадра
  *  (`{actual,max}`); `fits` ВЫВОДИТСЯ из `measure` (`actual <= max`); `fitsWorstCase` — с действительно максимальным экранированием допустимого `id`
  *  (128 экранируемых символов). Бинарный поиск страниц проверяет И `fits`, И `fitsWorstCase`. Создаёт RPC-слой. Допущение: `measure`,
  *  `fits` и `fitsWorstCase` — монотонный измеритель размера на ОДНОМ и том же сериализаторе RPC (`serializeFrameLine`): больший результат не даёт меньший размер,
- *  экранирование не зависит от позиции в кадре, `fitsWorstCase` не мягче `fits`. Исполнитель и пагинатор опираются на это допущение при бинарном поиске страниц. @module src/kernel/shared.mjs */
+ *  экранирование не зависит от позиции в кадре, `fitsWorstCase` не мягче `fits`. Исполнитель и пагинатор опираются на это допущение при бинарном поиске страниц. @module src/kernel/shared.ts */
 export interface FrameContext {
   readonly measure: (result: ToolResult) => { readonly actual: number; readonly max: number };
   readonly fits: (result: ToolResult) => boolean;
@@ -567,20 +567,20 @@ export interface FrameContext {
  *  без сериализации объектов и кандидатов. Фабрика вызывает её ОДИН раз в try при создании и записывает целое число в диапазоне [0, 770) в закрытый WeakMap, ключ — возвращаемый контекст; иначе «подсказки нет».
  *  У контекста свойства `idSlack` нет; регистрации произвольных функций и установки подсказки извне не существует. Финальная проверка каждой страницы реальным измерителем остаётся обязательной. */
 export declare function createFrameContext(frame: { readonly measure: FrameContext["measure"]; readonly fitsWorstCase: FrameContext["fitsWorstCase"]; readonly idSlack?: () => number }): FrameContext;
-/** Подсказка запаса худшего id контекста, созданного `createFrameContext` с входом `idSlack`; `undefined` — подсказки нет (в том числе у любого стороннего объекта). Только чтение. @module src/kernel/shared.mjs */
+/** Подсказка запаса худшего id контекста, созданного `createFrameContext` с входом `idSlack`; `undefined` — подсказки нет (в том числе у любого стороннего объекта). Только чтение. @module src/kernel/shared.ts */
 export declare function frameSlack(frame: FrameContext): number | undefined;
 /** Значимость исхода определяется по `effect`, а не только по `changesData`: значим любой эффект, кроме `read` (`resource_open`, `resource_close`,
- *  `session_touch` и `credential_issue` тоже). Инвариант `defineOperation`: `changesData !== false` ⇒ `effect !== "read"`. @module src/kernel/shared.mjs */
+ *  `session_touch` и `credential_issue` тоже). Инвариант `defineOperation`: `changesData !== false` ⇒ `effect !== "read"`. @module src/kernel/shared.ts */
 export declare function isSignificantOutcome(op: Pick<Operation, "effect">): boolean;
 /** Исход до отправки целевого POST у значимой операции или чтения S2 только по операторской ссылке. */
 export declare function outcomeBeforeSend(op: Pick<Operation, "effect" | "sessionClass" | "refs">): "not_sent" | null;
-/** Доказательство ключа (частичный внутренний Open). `openKeyProof` читают только `session.mjs` и `refs.mjs` (проверяет граф-тест). @module src/kernel/shared.mjs */
+/** Доказательство ключа (частичный внутренний Open). `openKeyProof` читают только `session.ts` и `refs.ts` (проверяет граф-тест). @module src/kernel/shared.ts */
 export declare function createKeyProof(key: string): KeyProof;
 export declare function openKeyProof(proof: KeyProof): string;
 /** Приватный перенос метаданных удаления ключа (интеграция; проектное решение: сырые значения НЕ выдаются наружу). `Parsed` их не несёт ни перечислимыми, ни неперечислимыми
- *  свойствами: точные пути (`OmittedKey`) и СТРОКИ удалённых ключей запечатываются в `WeakMap` модуля `shared.mjs` и не попадают в JSON, копии и снимки.
- *  `sealOmission` вызывает только разбор ответа (`operation*.mjs`), `openOmission` читает только сеанс (`session*.mjs`) — проверяет граф-тест. Для `Parsed` без
- *  запечатывания (двойник, отказ) `openOmission` даёт пустые списки. `SessionResult.omitted` — те же пути; ключи доходят до `checkKeyReflection`. @module src/kernel/shared.mjs */
+ *  свойствами: точные пути (`OmittedKey`) и СТРОКИ удалённых ключей запечатываются в `WeakMap` модуля `shared.ts` и не попадают в JSON, копии и снимки.
+ *  `sealOmission` вызывает только разбор ответа (`operation*.ts`), `openOmission` читает только сеанс (`session*.ts`) — проверяет граф-тест. Для `Parsed` без
+ *  запечатывания (двойник, отказ) `openOmission` даёт пустые списки. `SessionResult.omitted` — те же пути; ключи доходят до `checkKeyReflection`. @module src/kernel/shared.ts */
 export interface Omission {
   readonly paths: readonly OmittedKey[];
   readonly keys: readonly string[];
@@ -592,7 +592,7 @@ export declare function openOmission(parsed: object): Omission;
 
 // ───────────────────────── Исполнитель: аннотации, ссылки, сеанс, страницы ─────────────────────────
 
-/** @module src/kernel/annotations.mjs */
+/** @module src/kernel/annotations.ts */
 export declare function deriveAnnotations(title: string, effect: Effect): ToolAnnotations;
 
 export type PublicRef = string; // непрозрачный случайный токен, типизированный, привязан к поколению процесса/родителя
@@ -635,7 +635,7 @@ export interface RefStore {
   finish(reservation: Reservation, outcome: "not_sent" | "rejected" | "unknown"): void;
   invalidate(lease: PrivateLease, reason: "confirmed_close" | "documented_autoclose"): void;
   /** Операторские сеансы: продление ЛОКАЛЬНОГО срока опубликованной ссылки после подтверждённого `lifecycle.touch` (ContinueSession, код 0). Срок отсчитывается заново; ёмкость, состояние и дочерние ссылки
-   *  не меняются, срок на службе он не определяет. Для недействительной аренды — `ref_invalid`/`ref_expired`. Вызывает только сеанс (`session.mjs`). */
+   *  не меняются, срок на службе он не определяет. Для недействительной аренды — `ref_invalid`/`ref_expired`. Вызывает только сеанс (`session.ts`). */
   touch(lease: PrivateLease): void;
 }
 /** `ttlMs` — миллисекунды (флаг `--ref-ttl` в секундах переводит вызывающий). `random` — production: CSPRNG. `maxProtectedKeys` — предел набора защищаемых ключей процесса (по умолчанию 65536);
@@ -681,7 +681,7 @@ export interface SessionEngine {
 }
 /** Зависимости сеанса (блокирующий стык 1). `bindingFor` использует фиксированную версию SOAP, `wsdl.actions[version]` и проверенные QName обёрток;
  *  внутренние Open/Close используют ТУ ЖЕ версию. `internalSession` применяется в подготовке (до POST); в `ExecutorDeps` не дублируется.
- *  @module src/kernel/session.mjs */
+ *  @module src/kernel/session.ts */
 export interface SessionDeps {
   readonly post: Post;
   readonly codecs: CodecTable;
@@ -714,7 +714,7 @@ export interface Pager {
   retained(): { readonly snapshots: number; readonly bytes: number };
 }
 /** `ttlMs` — миллисекунды; `maxBytes` — суммарный объём снимков (`--snapshot-bytes`). `timers` (необязательно, для тестов) — планировщик освобождения просроченных снимков на ближайшем
- *  сроке: по умолчанию настоящий таймер с `unref`. @module src/kernel/pagination.mjs */
+ *  сроке: по умолчанию настоящий таймер с `unref`. @module src/kernel/pagination.ts */
 export declare function createPager(options: {
   readonly maxBytes: number; readonly ttlMs: number; readonly now: () => number; readonly random: (bytes: number) => Uint8Array;
   readonly timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
@@ -737,23 +737,23 @@ export interface ExecutorDeps {
 export type Executor = (op: Operation, args: unknown, frame: FrameContext) => Promise<ToolResult>;
 /** `createExecutor`: prepare → enter → run → finally; ключ квитанции удаляется адресно; отражение проверяется во всех остальных выдаваемых
  *  данных. Неясный/неподтверждённый Close НЕ меняет результат метода (§4: `close:"unconfirmed"`); положительная квитанция не заменяется
- *  `response_too_large`; если разрешённый `ErrorMessage` не помещается — опускается с фиксированным предупреждением. @module src/kernel/operation.mjs */
+ *  `response_too_large`; если разрешённый `ErrorMessage` не помещается — опускается с фиксированным предупреждением. @module src/kernel/operation.ts */
 export declare function defineOperation(spec: OperationSpec): Readonly<Operation>;
 export declare function createExecutor(deps: ExecutorDeps): Executor;
 
 // ───────────────────────── Конфигурация, транспорт, RPC ─────────────────────────
 
 export type StartEnv = { readonly [key: string]: string | undefined };
-/** Чтение `--config`: путь → корневой объект JSON. Реализация — `readConfigFile` (`config-file.mjs`): предел 1 МиБ, строгие UTF-8/JSON,
+/** Чтение `--config`: путь → корневой объект JSON. Реализация — `readConfigFile` (`config-file.ts`): предел 1 МиБ, строгие UTF-8/JSON,
  *  дубли ключей (включая эквивалентные escape) — здесь, до потери при JSON-разборе. Проверка ключей и значений — в `parseLaunch` (закрытая схема). */
 export type ConfigReader = (path: string) => Promise<JsonObject>;
 /** Чтение сертификатов ключа `tls-ca-file`: путь файла настроек и значение ключа (относительный путь — от каталога файла настроек) → PEM-строки 1…64 сертификатов. */
 export type CaReader = (configPath: string, caPath: string) => Promise<readonly string[]>;
-/** @module src/kernel/config-file.mjs. Один дескриптор, обычный локальный файл, чтение не более 1 МиБ+1, закрытие в finally; устройства и
+/** @module src/kernel/config-file.ts. Один дескриптор, обычный локальный файл, чтение не более 1 МиБ+1, закрытие в finally; устройства и
  *  UNC не принимаются. `node:fs` разрешён только этому модулю. */
 export declare function readConfigFile(path: string): Promise<JsonObject>;
 /** Те же проверки файла, что у `readConfigFile`, и строгий PEM: только блоки `CERTIFICATE` (1…64), каждый — допустимый X.509; приватный ключ, мусор и повреждённый блок — `config_invalid_value`
- *  по ключу `tls-ca-file`. Читается один раз на запуск (в том числе в предпросмотре). @module src/kernel/config-file.mjs */
+ *  по ключу `tls-ca-file`. Читается один раз на запуск (в том числе в предпросмотре). @module src/kernel/config-file.ts */
 export declare function readCaFile(configPath: string, caPath: string): Promise<readonly string[]>;
 /** Нормализованная конфигурация запуска: ключи — как в схеме JSON-файла `--config` §6 (единственный источник; командная строка настроек не несёт). Значения по умолчанию:
  *  правила пусты, `internal-session` = deny, SOAP 1.1, оба HTTP-разрешения false, `service-messages` = show, `credential-reflection` = exact. `endpoint`/`domain` необязательны в типе:
@@ -833,14 +833,14 @@ export type TransportDoubles = Readonly<{
   httpRequest?: typeof import("node:http").request;
   httpsRequest?: typeof import("node:https").request;
 }>;
-/** @module src/kernel/config.mjs */
+/** @module src/kernel/config.ts */
 export declare function parseLaunch(argv: readonly string[], env: StartEnv, readConfig: ConfigReader, readCa?: CaReader): Promise<LaunchResult>;
 /** `registry` — именно проверяемый (в том числе тестовый) реестр, глобальный не берётся неявно. Набор операторских сеансов определяется вызовом существующего `l0Accepted(registry)`
- *  (`config.mjs` вправе импортировать `../registry.mjs`); список четырёх имён в `config.mjs` НЕ дублируется. */
+ *  (`config.ts` вправе импортировать `../registry.ts`); список четырёх имён в `config.ts` НЕ дублируется. */
 export declare function compilePolicy(config: KernelConfig, registry: Registry, revision?: Revision): FrozenSelection;
-/** @module src/kernel/transport.mjs. Ошибка несёт `delivery: "not_sent" | "possibly_sent"` (`TransportFailure`). `node:http`/`node:https` — только здесь. */
+/** @module src/kernel/transport.ts. Ошибка несёт `delivery: "not_sent" | "possibly_sent"` (`TransportFailure`). `node:http`/`node:https` — только здесь. */
 export declare function createTransport(config: TransportConfig, deps?: TransportDoubles): Post;
-/** Инструмент для RPC-слоя v2: `rpc-tools.mjs` публикует определение; RPC вызывает `invoke` после общего допуска по имени. */
+/** Инструмент для RPC-слоя v2: `rpc-tools.ts` публикует определение; RPC вызывает `invoke` после общего допуска по имени. */
 export interface RpcTool {
   readonly name: string;
   readonly title: string;
@@ -850,7 +850,7 @@ export interface RpcTool {
   readonly outputSchema: JsonSchema;
   invoke(args: unknown, frame: FrameContext): Promise<ToolResult>;
 }
-/** @module src/kernel/rpc-tools.mjs */
+/** @module src/kernel/rpc-tools.ts */
 export declare function toRpcTool(op: Operation, execute: Executor): RpcTool;
 
 // ───────────────────────── Интегратор: bootstrap ─────────────────────────
@@ -866,11 +866,11 @@ export interface BootstrapHost {
   readonly registry?: Registry;
   readonly revision?: Revision;
 }
-/** Код выхода по исключению запуска (`LaunchRefusal` → 2 с фиксированной причиной без значения флага; иное → 1 без текста исключения); `src/server.mjs` вызывает его для отказа `parseLaunch` ДО `bootstrap`
- *. Нужны только `host.diagnostics`. @module src/kernel/bootstrap.mjs */
+/** Код выхода по исключению запуска (`LaunchRefusal` → 2 с фиксированной причиной без значения флага; иное → 1 без текста исключения); `src/server.ts` вызывает его для отказа `parseLaunch` ДО `bootstrap`
+ *. Нужны только `host.diagnostics`. @module src/kernel/bootstrap.ts */
 export declare function reportLaunchFailure(error: unknown, host: Pick<BootstrapHost, "diagnostics">): 1 | 2;
 /** Отказ запуска: `LaunchRefusal` → код выхода 2 с фиксированной причиной (код и имя флага, без значения); неизвестные исключения → 1; авария stdio → 4.
- *  Связывание: профиль → выбор → лимиты, транспорт, RefStore, Pager и исполнитель (один набор) → stdio. Вызывается из `src/server.mjs` для режимов
- *  `help|preview|serve`; никто из модулей ядра не импортирует `bootstrap`. @module src/kernel/bootstrap.mjs */
+ *  Связывание: профиль → выбор → лимиты, транспорт, RefStore, Pager и исполнитель (один набор) → stdio. Вызывается из `src/server.ts` для режимов
+ *  `help|preview|serve`; никто из модулей ядра не импортирует `bootstrap`. @module src/kernel/bootstrap.ts */
 export declare function bootstrap(launch: LaunchResult, host: BootstrapHost): Promise<ExitCode>;
 

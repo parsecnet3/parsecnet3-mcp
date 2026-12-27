@@ -4,7 +4,7 @@
 
 Requests a QR credential based on a card code for use with Parsec readers.
 
-This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.mjs`). Names, types and obligations of arguments are those of the declaration.
+This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.
 
 ## Metadata
 

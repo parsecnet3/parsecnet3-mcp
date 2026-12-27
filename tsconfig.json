@@ -15,8 +15,7 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
     "skipLibCheck": false,
-    "allowJs": true,
-    "checkJs": false
+    "allowJs": false
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "acceptance/**/*.ts", "scripts/**/*.ts", "contracts/**/*.d.mts"]
 }

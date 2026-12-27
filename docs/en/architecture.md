@@ -6,9 +6,9 @@
 
 | Layer | Responsibility |
 |---|---|
-| [`src/server.mjs`](../../src/server.mjs) and [`bootstrap.mjs`](../../src/kernel/bootstrap.mjs) | Parse startup settings; serve help or preview, or validate the selection and start stdio |
-| [`src/rpc.mjs`](../../src/rpc.mjs) | MCP lifecycle, tool listing and dispatch; one fixed set of exposed names |
-| [`src/registry.mjs`](../../src/registry.mjs) and [`src/operations/`](../../src/operations/) | Bind WSDL names to declarative schemas, session and risk metadata, and operation contracts |
+| [`src/server.ts`](../../src/server.ts) and [`bootstrap.ts`](../../src/kernel/bootstrap.ts) | Parse startup settings; serve help or preview, or validate the selection and start stdio |
+| [`src/rpc.ts`](../../src/rpc.ts) | MCP lifecycle, tool listing and dispatch; one fixed set of exposed names |
+| [`src/registry.ts`](../../src/registry.ts) and [`src/operations/`](../../src/operations/) | Bind WSDL names to declarative schemas, session and risk metadata, and operation contracts |
 | [`src/kernel/`](../../src/kernel/) | Validate arguments, resolve references, enforce budgets, manage the session workflow, interpret receipts, and page results |
 | SOAP transport | Send typed requests to the configured endpoint and decode bounded responses |
 

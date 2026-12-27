@@ -19,11 +19,11 @@ Rejected alternatives:
 - Compiling into a `dist` directory. It adds a second artifact to verify, to keep in step with the sources and to run, and the code that is tested is no longer the code that is run.
 - Third-party loaders or runners. They add a runtime dependency and another code-execution path to a server that runs next to a physical access control system.
 
-The change is applied in stages. The checks and the dependency policy come first and already read both `.mjs` and `.ts` files; a module may exist in one extension only. The sources are then renamed in steps. At the end the launch path becomes `src/server.ts`.
+The change is applied in stages. The checks and the dependency policy come first and already read both `.mjs` and `.ts` files; a module may exist in one extension only. All sources are then renamed to `.ts` in one mechanical change (the launch path becomes `src/server.ts`), with files that are not typed yet named one by one in `typing-backlog.txt` (no masks); typing proceeds in slices, each removes its files from that list (and never edits `typing-backlog.initial.txt`, the pinned snapshot of the first list, against which the driver refuses any added or swapped entry; on a pull request `scripts/check-backlog-ratchet.ts` also refuses an entry that the target branch has removed and the pull request puts back) and makes `npm run typecheck` green without hiding them, and at the end the list is empty.
 
 ## Consequences
 
-Command line options, the JSON settings, the protocol, the schemas and the approved pins do not change. The only change visible to an operator is the launch path in the host configuration (`node src/server.ts` instead of `node src/server.mjs`) when the last stage lands; it is announced in the changelog. Running the server needs no `node_modules` and no installation.
+Command line options, the JSON settings, the protocol, the schemas and the approved pins do not change. The only change visible to an operator is the launch path in the host configuration (`node src/server.ts` instead of `node src/server.mjs`) from the rename stage on; it is announced in the changelog. Running the server needs no `node_modules` and no installation.
 
 A type error does not stop the server, because Node.js does not check types; the gate is `npm run typecheck`. Only syntax that can be erased is allowed, which excludes the TypeScript features that need generated code.
 
@@ -33,4 +33,4 @@ To roll back, revert the pull request of the stage: the earlier files and the ea
 
 ## Status
 
-Accepted; applied in stages. Current stage: the type check, the dependency policy and the discovery of both extensions are in place; the sources of the server are still `.mjs` and it is started with `src/server.mjs`; new tests and the new scripts of the checks are already `.ts`.
+Accepted; applied in stages. Current stage: all sources are `.ts` and the server is started with `src/server.ts`; the files that are not typed yet are named one by one in `typing-backlog.txt` and the temporary driver `scripts/typecheck.ts` does not report their diagnostics (every other diagnostic is reported, including that of a new file); typing slices remove their files from the list and leave the snapshot `typing-backlog.initial.txt` untouched (its hash is pinned), and the final slice removes the driver, the list, the snapshot and the discovery of `.mjs`, and keeps the ratchet (`scripts/check-backlog-ratchet.ts`, its test and its CI step) for good, so that nobody can open the queue again.

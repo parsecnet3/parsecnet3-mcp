@@ -4,7 +4,7 @@
 
 Checks whether an event subscription exists by its GUID without changing it.
 
-This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.mjs`). Names, types and obligations of arguments are those of the declaration.
+This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.
 
 ## Metadata
 

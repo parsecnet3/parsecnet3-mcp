@@ -1,4 +1,4 @@
-// Контуры тестов в двух расширениях: маска `<каталог>/*.test.{mjs,ts}` в сценариях package.json и запуск тех же файлов проверкой выпуска (scripts/release-check.mjs).
+// Контуры тестов в двух расширениях: маска `<каталог>/*.test.{mjs,ts}` в сценариях package.json и запуск тех же файлов проверкой выпуска (scripts/release-check.ts).
 // Проверено на закреплённом Node: раннер понимает маску с фигурными скобками и находит оба расширения, но пустую маску принимает молча (код 0) — поэтому проверка выпуска сама
 // перечисляет файлы массивом аргументов и отказывает при пустом списке, пропавшем каталоге, дубликате и чужой маске. Деревья синтетические, во временном каталоге теста.
 import assert from 'node:assert/strict';
@@ -53,8 +53,8 @@ test('раннер Node на закреплённой версии: маска �
 
 /** Явный перечень файлов проекта, которые читает проверка выпуска: сама проверка, её модули, закреплённая версия Node и файлы метаданных. Каталог `scripts/` целиком не копируется. */
 const RELEASE_FILES = [
-  'scripts/release-check.mjs', 'scripts/lib/publication-links.mjs', 'scripts/lib/public-audit.mjs', 'scripts/lib/dependency-policy.ts', 'scripts/lib/source-files.ts',
-  'src/meta.mjs', 'package-lock.json', '.node-version', '.gitignore',
+  'scripts/release-check.ts', 'scripts/lib/publication-links.ts', 'scripts/lib/public-audit.ts', 'scripts/lib/dependency-policy.ts', 'scripts/lib/source-files.ts',
+  'src/meta.ts', 'package-lock.json', '.node-version', '.gitignore',
 ] as const;
 
 /** Минимальная копия проекта для проверки выпуска: перечисленные файлы, метаданные пакета и сами файлы тестов контуров; без остальных исходников и без установленных пакетов. */
@@ -69,7 +69,7 @@ async function releaseRoot(files: Record<string, string>, mutatePackage: (script
   } catch (error) { removeTempDir(dir); throw error; }
   return dir;
 }
-const release = (dir: string) => spawnSync(process.execPath, ['scripts/release-check.mjs'], { cwd: dir, encoding: 'utf8', env: freshEnv(), timeout: 600_000 });
+const release = (dir: string) => spawnSync(process.execPath, ['scripts/release-check.ts'], { cwd: dir, encoding: 'utf8', env: freshEnv(), timeout: 600_000 });
 const contourLine = (stdout: string, name: string): string => stdout.split('\n').find((line) => line.includes(name)) ?? `нет строки «${name}»`;
 
 test('проверка выпуска запускает файлы `.ts` и `.mjs` контуров: падение теста в `.ts` видно, а прохождение обоих расширений — PASS', async () => {

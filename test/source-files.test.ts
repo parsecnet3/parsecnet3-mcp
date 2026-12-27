@@ -64,9 +64,9 @@ test('контур тестов: маска `<каталог>/*.test.{mjs,ts}` �
   });
 });
 
-test('контур тестов: настоящие контуры проекта видят и `.mjs`, и этот самый файл `.ts`', () => {
+test('контур тестов: настоящие контуры проекта видят файлы `.ts`, в том числе этот самый', () => {
   const main = contourFiles(repository, CONTOUR_MASKS['test'] ?? '');
-  assert.ok(main.includes('test/distribution.test.mjs'), 'файл .mjs в основном контуре');
+  assert.ok(main.includes('test/distribution.test.ts'), 'файл распределения в основном контуре');
   assert.ok(main.includes('test/source-files.test.ts'), 'файл .ts в основном контуре');
   assert.ok(!main.some((file) => file.startsWith('test/docs/')), 'контур документации не входит в основной');
   assert.ok(contourFiles(repository, CONTOUR_MASKS['test:docs'] ?? '').every((file) => file.startsWith('test/docs/')));

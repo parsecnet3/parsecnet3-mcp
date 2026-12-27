@@ -1,4 +1,4 @@
-// Подмена модулей слоя XML/SOAP/кодеков двойниками (test/helpers/kernel-doubles-env.mjs) для модулей `.ts`: хук разрешения узнаёт подменяемый модуль по логическому имени в любом из двух
+// Подмена модулей слоя XML/SOAP/кодеков двойниками (test/helpers/kernel-doubles-env.ts) для модулей `.ts`: хук разрешения узнаёт подменяемый модуль по логическому имени в любом из двух
 // расширений и ведёт на двойник с тем расширением, которое у двойника есть. Контрольная часть различает режимы на настоящих загрузках: при двойнике реальный модуль НЕ выполняется
 // (его побочный эффект не наступает), без двойника — выполняется. Деревья синтетические, во временном каталоге теста.
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { createResolveHook } from './helpers/kernel-doubles-env.mjs';
+import { createResolveHook } from './helpers/kernel-doubles-env.ts';
 import { linkInside, removeInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
 
 const MARK = 'pn3DoublesHookRealModuleRan';

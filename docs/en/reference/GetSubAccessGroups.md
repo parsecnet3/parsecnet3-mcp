@@ -4,7 +4,7 @@
 
 Inspects the subgroups of an access group, including the schedules and territories they refer to.
 
-This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.mjs`). Names, types and obligations of arguments are those of the declaration.
+This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.
 
 ## Metadata
 

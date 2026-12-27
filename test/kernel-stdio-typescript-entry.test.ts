@@ -1,4 +1,4 @@
-// Оснастка дочернего процесса (acceptance/helpers/kernel-stdio.mjs) запускает вход в расширении `.ts` под моделью разрешений Node с теми же правами, что и вход `.mjs`: чтение — на каталог
+// Оснастка дочернего процесса (acceptance/helpers/kernel-stdio.ts) запускает вход в расширении `.ts` под моделью разрешений Node с теми же правами, что и вход `.mjs`: чтение — на каталог
 // src/, на файл наблюдателя и на сам запускаемый файл, сети нет в списке прав сверх прежнего. Типы стираются самим Node, сборки нет. Тестовый вход — синтетический, во временном каталоге;
 // настоящий сервер здесь не запускается и ничего не открывает в сети.
 import assert from 'node:assert/strict';
@@ -6,8 +6,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
-import { KERNEL_ENTRY, KERNEL_FLAGS, SERVER_FILE, SOURCE_DIR, call, runKernelStdio } from '../acceptance/helpers/kernel-stdio.mjs';
-import { OBSERVER_FILE } from '../acceptance/helpers/observed-child.mjs';
+import { KERNEL_ENTRY, KERNEL_FLAGS, SERVER_FILE, SOURCE_DIR, call, runKernelStdio } from '../acceptance/helpers/kernel-stdio.ts';
+import { OBSERVER_FILE } from '../acceptance/helpers/observed-child.ts';
+
+// `acceptance/helpers/kernel-stdio.ts` is still untyped (see typing-backlog.txt); this is the shape of the parts of it that this test uses.
+interface KernelStdioIo { send(message: ReturnType<typeof call>): void; read(id: number): Promise<{ readonly result?: unknown }> }
+interface KernelStdioLaunch { readonly args: readonly string[]; readonly script?: string; readonly flags?: readonly string[]; readonly exchange?: (io: KernelStdioIo) => Promise<void> }
+interface KernelStdioRun { readonly code: number | null; readonly stderr: string; readonly observer: { readonly attempts: number } }
+const runKernelStdioTyped = runKernelStdio as unknown as (launch: KernelStdioLaunch) => Promise<KernelStdioRun>;
 
 const entryText = (marker: string): string => [
   "import { stdin, stdout } from 'node:process';",
@@ -31,7 +37,7 @@ test('оснастка запускает вход `.ts` под --permission: т
   try {
     const script = writeInside(dir, 'echo-entry.ts', entryText('typescript-entry'));
     const answers: unknown[] = [];
-    const run = await runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${script}`], exchange: async (io) => {
+    const run = await runKernelStdioTyped({ args: [], script, flags: [`--allow-fs-read=${script}`], exchange: async (io) => {
       io.send(call(7, 'anything'));
       answers.push((await io.read(7)).result);
     } });
@@ -47,11 +53,11 @@ test('модуль `.ts`, на который нет права чтения, н
   try {
     const sibling = writeInside(dir, 'sibling.ts', "export const marker: string = 'sibling';\n");
     const script = writeInside(dir, 'imports-sibling.ts', "import { marker } from './sibling.ts';\nprocess.stderr.write(`loaded ${marker}\\n`);\n");
-    const denied = await runKernelStdio({ args: [], script, flags: [] });
+    const denied = await runKernelStdioTyped({ args: [], script, flags: [] });
     assert.notEqual(denied.code, 0, 'файл вне выданных прав чтения не загружен');
     assert.match(denied.stderr, /ERR_ACCESS_DENIED|Access to this API has been restricted/);
     assert.doesNotMatch(denied.stderr, /loaded sibling/);
-    const allowed = await runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${sibling}`] });
+    const allowed = await runKernelStdioTyped({ args: [], script, flags: [`--allow-fs-read=${sibling}`] });
     assert.equal(allowed.code, 0, allowed.stderr);
     assert.match(allowed.stderr, /loaded sibling/);
   } finally { removeTempDir(dir); }

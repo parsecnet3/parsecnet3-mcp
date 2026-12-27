@@ -33,7 +33,7 @@ The account pair is required if the selection includes a session opener such as 
 
 ## Budgets
 
-Use JSON integers under `budgets`, except for the three-integer `timeout-ms` array. The implementation’s table is in [`limits.mjs`](../../src/kernel/limits.mjs).
+Use JSON integers under `budgets`, except for the three-integer `timeout-ms` array. The implementation’s table is in [`limits.ts`](../../src/kernel/limits.ts).
 
 | Key | Default | Range |
 |---|---:|---:|

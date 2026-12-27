@@ -4,7 +4,7 @@
 
 Requests an advanced QR credential with a validity period, a time window, controller groups, and a CardID.
 
-This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.mjs`). Names, types and obligations of arguments are those of the declaration.
+This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.
 
 ## Metadata
 

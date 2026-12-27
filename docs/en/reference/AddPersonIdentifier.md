@@ -4,7 +4,7 @@
 
 Adds an identifier to an access subject or updates one already assigned to that subject.
 
-This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.mjs`). Names, types and obligations of arguments are those of the declaration.
+This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.
 
 ## Metadata
 

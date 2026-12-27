@@ -2,7 +2,7 @@
 
 [English](../en/catalog.md)
 
-Каталог `2026.09`, хеш редакции селекторов `38e58e70c211393303e42b6433d7c68689495dd1bc3d5dc5055fd2f9ed6d2d10`. Таблица собрана из реестра (`src/registry.mjs`), закреплённой редакции селекторов и компилятора допуска. Классы риска SDK: [data/function-risk.json](../../data/function-risk.json). См. [выбор операций](operation-selection.md) и [добавление операций](adding-operations.md).
+Каталог `2026.09`, хеш редакции селекторов `38e58e70c211393303e42b6433d7c68689495dd1bc3d5dc5055fd2f9ed6d2d10`. Таблица собрана из реестра (`src/registry.ts`), закреплённой редакции селекторов и компилятора допуска. Классы риска SDK: [data/function-risk.json](../../data/function-risk.json). См. [выбор операций](operation-selection.md) и [добавление операций](adding-operations.md).
 
 Состояние допуска: `реализовано` — у операции есть адаптер (справочник — в колонке «Справочник»); `заблокирована` — операция зависит от недоступного; `нет адаптера` — кода нет. Явный выбор имени без адаптера или заблокированного **останавливает запуск**, а широкое правило (`all`, метки) выбирает только исполнимое и показывает остаток в предпросмотре — запуск не останавливается, но широкий выбор требует пина (ключ `expect-selection` файла настроек). Выбор явный: по умолчанию ноль операций. Права оператора в ParsecNET назначает администратор ParsecNET независимо от MCP.
 
@@ -169,4 +169,4 @@
 | `UnblockPerson` | `person` | `security` | `access-policy` | реализовано | ссылка редактирования: `personEditRef` | да | [справочник](reference/UnblockPerson.md) | `confirmed` |
 | `ValidateExtraFieldValue` | `unknown` | `read` | `field-value` | реализовано | внутренний или sessionRef | нет | [справочник](reference/ValidateExtraFieldValue.md) | `confirmed` |
 
-Не редактировать таблицу вручную: она создаётся `scripts/gen-catalog.mjs`. Проверка — `npm run docs:check`, обновление — `npm run docs:generate`.
+Не редактировать таблицу вручную: она создаётся `scripts/gen-catalog.ts`. Проверка — `npm run docs:check`, обновление — `npm run docs:generate`.

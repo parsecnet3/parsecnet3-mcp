@@ -8,13 +8,13 @@ Use a host that can launch a **local stdio** MCP server. The configuration locat
 {
   "command": "C:\\path\\to\\node.exe",
   "args": [
-    "C:\\path\\to\\parsecnet3-mcp\\src\\server.mjs",
+    "C:\\path\\to\\parsecnet3-mcp\\src\\server.ts",
     "--config=C:\\path\\to\\settings.json"
   ]
 }
 ```
 
-On other systems, use the corresponding absolute paths, for example `/path/to/node` and `/path/to/parsecnet3-mcp/src/server.mjs`. Each argument is one array item, even if a path contains spaces; do not add shell quoting inside an item. Point the host at the program, not at a wrapper that writes banners or logs to stdout. Do not pass `--preview` to the host or put credentials in the command or arguments.
+On other systems, use the corresponding absolute paths, for example `/path/to/node` and `/path/to/parsecnet3-mcp/src/server.ts`. Each argument is one array item, even if a path contains spaces; do not add shell quoting inside an item. Point the host at the program, not at a wrapper that writes banners or logs to stdout. Do not pass `--preview` to the host or put credentials in the command or arguments.
 
 1. Start with `examples/offline.json` and confirm `matrix_status` appears.
 2. Verify the host follows `tools/list` cursors before relying on its displayed tool list.
