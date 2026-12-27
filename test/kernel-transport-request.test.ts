@@ -18,8 +18,10 @@ const CT12 = `application/soap+xml; charset=utf-8; action="${NS}/M"`;
 async function attempt(soap, request) {
   let sent = 0;
   const fake = () => { sent++; return Object.assign(new EventEmitter(), { end() {}, destroy() {} }); };
-  const post = createTransport(config(soap), { httpRequest: fake });
-  try { await post(request, { phase: 'method', deadlineMs: performance.now() + 30 }); return { sent, error: null }; } catch (error) { return { sent, error }; }
+  // Часы транспорта зафиксированы: остаток срока всегда 30 мс независимо от пауз процесса (сборка мусора, нагрузка раннера).
+  // Раньше срок считался от реального performance.now(), и пауза дольше 30 мс до проверки срока давала «не отправлено» (0 вместо 1) на загруженном Windows.
+  const post = createTransport(config(soap), { httpRequest: fake, now: () => 0 });
+  try { await post(request, { phase: 'method', deadlineMs: 30 }); return { sent, error: null }; } catch (error) { return { sent, error }; }
 }
 const req11 = (body, contentType = CT11, soapAction = `"${NS}/M"`) => ({ version: '1.1', contentType, soapAction, body: bytes(body) });
 const req12 = (body, contentType = CT12) => ({ version: '1.2', contentType, soapAction: null, body: bytes(body) });
@@ -32,6 +34,13 @@ test('допустимые формы XML принимаются (ровно о�
   for (const body of accepted11) { const r = await attempt('1.1', req11(body)); assert.equal(r.sent, 1, body.slice(0, 70)); }
   const accepted12 = [soapRequest({ version: '1.2', method: 'M' }), env(NS12, { quote: "'" }), `<Envelope xmlns="${NS12}"/>`, `<?xml version="1.0"?>${env(NS12)}`];
   for (const body of accepted12) { const r = await attempt('1.2', req12(body)); assert.equal(r.sent, 1, body.slice(0, 70)); }
+});
+
+test('пауза процесса дольше срока не влияет на проверку формы: часы транспорта зафиксированы, отправка одна', async () => {
+  const good = req11(env(NS11));
+  const stalled = { ...good, get body() { const until = performance.now() + 80; while (performance.now() < until) { /* имитация паузы раннера */ } return good.body; } };
+  const r = await attempt('1.1', stalled);
+  assert.equal(r.sent, 1);
 });
 
 test('настоящий КОРЕНЬ: вложенный, закомментированный и текстовый Envelope правильной версии при неверном корне — несогласованность, ноль отправок', async () => {
