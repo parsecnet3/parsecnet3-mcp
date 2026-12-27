@@ -112,7 +112,7 @@ test('двоичные поля (бинарный вид лексики) — bas
   assert.doesNotThrow(() => reflect(entry('безобидные двоичные данные'.repeat(8)), null));
 });
 
-test('производительность — проверка текста не зависит от числа ключей (65 536 против 1 024) и от длины серий: 256 проверок с длинными base64/hex-подобными полями стоят порядка одной постройки индекса (отношение времён)', () => {
+test('производительность — проверка текста не зависит от числа ключей (65 536 против 1 024) и от длины серий: 192 проверки полей, в том числе с длинными base64/hex-подобными полями стоят порядка одной постройки индекса (отношение времён)', () => {
   const build = (count) => {
     const keys = Array.from({ length: count }, () => randomUUID());
     const started = performance.now();
@@ -122,13 +122,15 @@ test('производительность — проверка текста н�
     return { keys, factory: () => index.hits, first: performance.now() - started };
   };
   const fields = (n) => [`Праздник ${n}`, `Описание ${n} без ключей`, 'x'.repeat(40), Buffer.from(randomBytes(1500)).toString('base64'), Buffer.from(randomBytes(1500)).toString('hex'), `ИМЯ-${n}`];
-  const run = ({ factory }) => { const started = performance.now(); for (let n = 0; n < 64; n += 1) { const check = factory(); for (const field of fields(n)) assert.equal(check(field), false); } return performance.now() - started; };
+  // поля (в том числе случайные base64/hex) готовятся ДО замера: измеряется только проверка
+  const batches = Array.from({ length: 32 }, (_, n) => fields(n));
+  const run = ({ factory }) => { const started = performance.now(); for (const batch of batches) { const check = factory(); for (const field of batch) assert.equal(check(field), false); } return performance.now() - started; };
   const small = build(1024), big = build(65_536);
   // минимум из нескольких прогонов: один выброс (сборка мусора, пауза планировщика) не считается ростом стоимости проверки
   const fastest = (built) => Math.min(...Array.from({ length: 5 }, () => run(built)));
   const smallTime = fastest(small), bigTime = fastest(big);
   assert.ok(bigTime < big.first * 8 + 20, `проверки растут вместе с индексом: ${bigTime.toFixed(1)} мс против постройки ${big.first.toFixed(1)} мс`);
-  assert.ok(bigTime < smallTime * 6 + 30, `стоимость проверки зависит от числа ключей: 65536 — ${bigTime.toFixed(1)} мс, 1024 — ${smallTime.toFixed(1)} мс`);
+  assert.ok(bigTime < smallTime * 6 + 15, `стоимость проверки зависит от числа ключей: 65536 — ${bigTime.toFixed(1)} мс, 1024 — ${smallTime.toFixed(1)} мс`);
   const probe = big.keys[40_000];
   for (const form of [Buffer.from(probe).toString('base64'), Buffer.from(probe).toString('hex'), probe.toUpperCase()]) assert.equal(big.factory()(`поле ${form}`), true, form.slice(0, 12));
 });

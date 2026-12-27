@@ -1,7 +1,7 @@
 // Ключи сеансов редактирования в base64-записях. Записи: две самостоятельные base64-записи с завершающим «=» в одном тексте (LF и CRLF; одной строкой и по строкам 16/32/64/76) оцениваются КАЖДАЯ — padding закрывает серию, следующая
 // запись начинается заново; многострочная запись MIME (строки одной ширины без padding, последняя короче или с padding) склеивается как прежде. Линейность: поиск границ декодированного текста и все прочие
-// проходы линейны — на строках из тысяч подряд идущих «-», «{», «}» и на вложенном JSON глубиной 1024 одна проверка занимает миллисекунды; проверяется ОТНОШЕНИЕ времён при росте входа в 8 раз
-// (замер — минимум из 15 коротких серий вызовов; входы до 32 тыс. знаков), а не абсолютные миллисекунды. Ключи и данные синтетические.
+// проходы линейны — на строках из тысяч подряд идущих «-», «{», «}» и на вложенном JSON глубиной 1024 одна проверка занимает миллисекунды; проверяется ОТНОШЕНИЕ времён при росте входа в 16 раз
+// (замер — минимум из 15 коротких серий вызовов; входы до 64 тыс. знаков) и дополнительно потолок времени на самом большом входе, а не абсолютные миллисекунды на малом. Ключи и данные синтетические.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createKeyIndex } from '../src/kernel/session-keys.ts';
@@ -71,11 +71,11 @@ test('записи: продолжения одной MIME-записи скле
 
 /**
  * Время ОДНОГО вызова (мс), устойчивое к шуму машины. После прогрева число повторов подбирается так, чтобы один замер длился около `targetMs`, затем берётся МИНИМУМ из `rounds` замеров.
- * Замер короткий (единицы миллисекунд, меньше кванта планировщика): среди многих замеров всегда находится не прерванный паузой процесса или сборкой мусора, а минимум их не учитывает.
- * Прежний вариант сравнивал минимумы из трёх одиночных вызовов; на общей машине вход побольше выходил за кэш процессора и «рос» быстрее линейного (4,4× на удвоении входа),
- * хотя алгоритм линеен: поэтому входы ниже держатся в области, где стоимость на знак постоянна (до ~40 тыс. знаков строки), а разброс размеров берётся широким.
+ * Замер короткий (около миллисекунды, меньше кванта планировщика): среди многих замеров всегда находится не прерванный паузой процесса или сборкой мусора, а минимум их не учитывает.
+ * Прежний вариант сравнивал минимумы из трёх одиночных вызовов малого времени; на общей машине такое отношение «росло» быстрее линейного (4,4× на удвоении входа), хотя алгоритм линеен.
+ * Входы ниже не выходят за область, где стоимость на знак постоянна (проверено до 64 тыс. знаков: отношение времён при росте в 16 раз — 15…16,3).
  */
-const perCall = (action, rounds = 15, targetMs = 3) => {
+const perCall = (action, rounds = 15, targetMs = 1) => {
   action();
   let reps = 1;
   for (;;) {
@@ -92,35 +92,51 @@ const perCall = (action, rounds = 15, targetMs = 3) => {
   }
   return min;
 };
+/**
+ * Измеряет малый и большой входы и возвращает минимумы времён. Если отношение или потолок не выполнены, замер повторяется (до 5 попыток), а минимум берётся по всем попыткам:
+ * пауза машины даёт случайный выброс, и повтор его не воспроизводит, а настоящая квадратичная стоимость присутствует в каждой попытке и результат не меняется.
+ * На спокойной машине первая же попытка проходит, повторов нет.
+ */
+const BIG_MS = 200, LARGE_ROUNDS = 9, ATTEMPTS = 5;
+const measure = (smallAction, largeAction, limit) => {
+  let first = Infinity, second = Infinity;
+  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+    first = Math.min(first, perCall(smallAction));
+    second = Math.min(second, perCall(largeAction, LARGE_ROUNDS));
+    if (second <= first * limit && second < BIG_MS) break;
+  }
+  return { first, second };
+};
 const nestedObject = (depth) => `${'{"a":'.repeat(depth)}"x"${'}'.repeat(depth)}`;
 const nestedArray = (depth) => `${'['.repeat(depth)}"x"${']'.repeat(depth)}`;
 
-test('линейность — строки из подряд идущих «-», «{», «}» (обрамляющие знаки декодированного текста; прямо, в base64 и в hex) и вложенный JSON глубиной до 1024: при росте входа в 8 раз время растёт не более чем в 24 раза (линейный рост — 8, квадратичный — 64), одна проверка — миллисекунды', () => {
+test('линейность — строки из подряд идущих «-», «{», «}» (обрамляющие знаки декодированного текста; прямо, в base64 и в hex) и вложенный JSON глубиной до 1024: при росте входа в 16 раз время растёт не более чем в 28 раз (линейный рост — 16, квадратичный — 256), одна проверка самого большого входа — единицы миллисекунд', () => {
   const guard = index();
-  // Вход строится ВНЕ замера (измеряется только проверка). Размеры — в байтах декодированного текста: строка до 32 тыс. знаков (base64 — 4k…32k, hex — 4k…32k, прямая — 4k…32k).
-  // Вход растёт в 8 раз: линейный рост даёт отношение 8, квадратичный — 64; порог 24 — трёхкратный запас на шум и всё ещё в 2,7 раза ниже квадратичного.
-  // Порог ловит квадратичное слагаемое от ≈ 40 % линейной стоимости на малом входе (на 4 тыс. знаков это ≈ 6 пс на пару знаков — любой наивный двойной проход).
-  const LINEAR = 8, LIMIT = 24;
+  // Вход строится ВНЕ замера (измеряется только проверка). Размеры — в байтах декодированного текста: прямая строка 4k…64k знаков, base64 3k…48k байт (4k…64k знаков), hex 2k…32k байт (4k…64k знаков).
+  // Предел отношения — 1,75 от линейного (28 при росте в 16 раз). Измерено: линейный код даёт 1,00…1,02 от линейного без нагрузки и до 1,25 при 32 нагрузчиках (по одному на ядро и сверх), то есть запас над шумом — 1,4×, а выброс снимается повтором замера (measure).
+  // Квадратичная примесь ловится с запасом: при T(n) = 0,000075·n + 5·10⁻⁹·n² мс (строка 4 тыс. знаков: 0,3 мс; 200 тыс. знаков: 215 мс — отклонялось прежним тестом) отношение при росте в 16 раз ≈ 66 (на мутации измерено 83) против предела 28
+  // (при росте в 8 раз было бы ≈ 20 — почти на пороге). Поэтому растёт вход ровно в 16 раз, а не в 8.
+  // Дополнительный потолок на самом большом входе (BIG_MS) ловит грубое замедление, одинаковое на всех размерах (отношением не видно): обычное время ≤ 7 мс, потолок в 30 раз выше.
   const ratioOk = (label, make, small, large) => {
     const smallText = make(small), largeText = make(large);
-    const first = perCall(() => assert.equal(guard.hits(smallText), false, label));
-    const second = perCall(() => assert.equal(guard.hits(largeText), false, label));
-    assert.ok(second <= first * LIMIT, `${label}: ${small} → ${first.toFixed(3)} мс, ${large} → ${second.toFixed(3)} мс (отношение ${(second / first).toFixed(1)} выше предела ${LIMIT}; линейное — ${LINEAR})`);
-    assert.ok(second < 2000, `${label}: ${large} — ${second.toFixed(0)} мс`);
+    const growth = large / small, limit = 1.75 * growth;
+    const { first, second } = measure(() => assert.equal(guard.hits(smallText), false, label), () => assert.equal(guard.hits(largeText), false, label), limit);
+    assert.ok(second <= first * limit, `${label}: ${small} → ${first.toFixed(3)} мс, ${large} → ${second.toFixed(3)} мс (отношение ${(second / first).toFixed(1)} выше предела ${limit}; линейное — ${growth})`);
+    assert.ok(second < BIG_MS, `${label}: ${large} — ${second.toFixed(1)} мс (потолок ${BIG_MS} мс)`);
   };
   for (const frame of ['-', '{', '}', '-{}']) {
     const body = (bytes) => frame.repeat(Math.ceil(bytes / frame.length));
-    ratioOk(`base64 от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('base64'), 3_000, 24_000);
-    ratioOk(`hex от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('hex'), 2_000, 16_000);
-    ratioOk(`прямая строка «${frame}»×n и «x»`, (bytes) => `${body(bytes)}x`, 4_000, 32_000);
-    ratioOk(`base64 от цифр между знаками набора «${frame}»`, (bytes) => Buffer.from(`${body(bytes / 2)}${'ab12'.repeat(8)}${body(bytes / 2)}x`).toString('base64'), 3_000, 24_000);
+    ratioOk(`base64 от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('base64'), 3_000, 48_000);
+    ratioOk(`hex от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('hex'), 2_000, 32_000);
+    ratioOk(`прямая строка «${frame}»×n и «x»`, (bytes) => `${body(bytes)}x`, 4_000, 64_000);
+    ratioOk(`base64 от цифр между знаками набора «${frame}»`, (bytes) => Buffer.from(`${body(bytes / 2)}${'ab12'.repeat(8)}${body(bytes / 2)}x`).toString('base64'), 3_000, 48_000);
   }
   for (const make of [nestedObject, nestedArray]) {
-    const shallow = make(128), deep = make(1024);
-    const first = perCall(() => assert.equal(guard.hits(shallow), false)), second = perCall(() => assert.equal(guard.hits(deep), false));
-    assert.ok(second <= first * LIMIT && second < 200, `вложенный JSON: глубина 128 → ${first.toFixed(3)} мс, 1024 → ${second.toFixed(3)} мс (отношение ${(second / first).toFixed(1)} выше предела ${LIMIT}; линейное — ${LINEAR})`);
+    const shallow = make(128), deep = make(1024), limit = 14;
+    const { first, second } = measure(() => assert.equal(guard.hits(shallow), false), () => assert.equal(guard.hits(deep), false), limit);
+    assert.ok(second <= first * limit && second < BIG_MS, `вложенный JSON: глубина 128 → ${first.toFixed(3)} мс, 1024 → ${second.toFixed(3)} мс (отношение ${(second / first).toFixed(1)} выше предела ${limit}; линейное — 8)`);
   }
-  for (const text of [Buffer.from(nestedObject(1024)).toString('base64'), Buffer.from(nestedObject(1024)).toString('hex'), JSON.stringify({ doc: nestedObject(600) })]) assert.ok(perCall(() => assert.equal(guard.hits(text), false)) < 200, 'вложенный JSON в кодировке');
+  for (const text of [Buffer.from(nestedObject(1024)).toString('base64'), Buffer.from(nestedObject(1024)).toString('hex'), JSON.stringify({ doc: nestedObject(600) })]) assert.ok(perCall(() => assert.equal(guard.hits(text), false), 5) < BIG_MS, 'вложенный JSON в кодировке');
 });
 
 test('обрамляющие дефисы и скобки не меняют смысла — полный ключ с «-» и «{» по краям находится, фрагмент ключа и чужой GUID с такими краями — нет', () => {
