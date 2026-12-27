@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { staticReferences, stripComments } from './helpers/module-syntax.ts';
 import { copyRegularFiles, insideTemp, linkInside, makeTempDir, mkdirInside, removeInside, removeTempDir, trackedFilesOf, withTempTree, writeInside } from './helpers/temp-tree.ts';
 
 /** Хеш содержимого каталога: имена и тексты всех файлов, в порядке имён. */
@@ -167,11 +168,13 @@ test('удаление каталога со ссылкой внутри не и
 
 /** Текст без комментариев; со `strings` — ещё и без строк-литералов: остаются вызовы, а не слова в заголовках тестов. */
 function codeOf(text: string, strings = true): string {
-  const bare = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const bare = stripComments(text, 'head');   // комментарии — по синтаксическому дереву (test/helpers/module-syntax.ts): знак комментария в строке ничего не вырезает
   return strings ? bare.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "''") : bare;
 }
 const DIRECT = /\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|truncateSync)\s*\(/;
-const DIRECT_IMPORT = /import\s*\{[^}]*\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|truncateSync)\b[^}]*\}\s*from\s*'node:fs(?:\/promises)?'/;
+const WRITERS: ReadonlySet<string> = new Set(['cpSync', 'cp', 'copyFile', 'copyFileSync', 'writeFileSync', 'writeFile', 'appendFile', 'appendFileSync', 'mkdirSync', 'mkdir', 'mkdtempSync', 'mkdtemp', 'symlinkSync', 'symlink', 'renameSync', 'rename', 'rmSync', 'rm', 'rmdirSync', 'rmdir', 'unlinkSync', 'unlink', 'truncateSync']);
+/** Whether a text imports a writing or copying function by name from `node:fs` or `node:fs/promises` (`import { cp as copy }` and `import type { cp }` included). The imports are nodes of the syntax tree, not a text search. */
+const importsWriter = (text: string): boolean => staticReferences(text).some((reference) => (reference.spec === 'node:fs' || reference.spec === 'node:fs/promises') && reference.named.some((item) => WRITERS.has((item.replace(/^type /, '').split(' as ')[0]) ?? '')));
 
 test('другие тесты `.ts` не пишут и не копируют файлы напрямую: запись — через test/helpers/temp-tree.ts, который проверяет реальный путь; рабочая копия проекта нигде не копируется', () => {
   const directory = fileURLToPath(new URL('./', import.meta.url));
@@ -183,12 +186,15 @@ test('другие тесты `.ts` не пишут и не копируют ф�
   for (const name of tests) {
     const text = readFileSync(join(directory, name), 'utf8');
     if (DIRECT.test(codeOf(text))) violations.push(`${name}: прямой вызов записи или копирования`);
-    if (DIRECT_IMPORT.test(codeOf(text, false))) violations.push(`${name}: импорт записи или копирования из node:fs`);
+    if (importsWriter(text)) violations.push(`${name}: импорт записи или копирования из node:fs`);
   }
   assert.deepEqual(violations, []);
   // Контроль: правило узнаёт именно такую запись, какой был опасный тест (`cpSync` настоящего `src/` с последующей `writeFileSync`).
   const old = "import { cpSync, writeFileSync } from 'node:fs';\ncpSync(fileURLToPath(new URL('../src/', import.meta.url)), copy, { recursive: true });\nwriteFileSync(path, text);\n";
-  assert.ok(DIRECT.test(codeOf(old)) && DIRECT_IMPORT.test(codeOf(old, false)));
+  assert.ok(DIRECT.test(codeOf(old)) && importsWriter(old));
+  // Импорт записи узнаётся по узлу дерева: без пробелов, с переносами, псевдонимом, из `node:fs/promises`, между строками со знаками комментария; слово в строке или комментарии — нет.
+  for (const form of ["import{cp}from'node:fs';", "import {\n  rm as remove,\n} from\n  'node:fs/promises';", "import type { writeFile } from 'node:fs';", "const open = '/*';\nimport { mkdirSync } from 'node:fs';\nconst close = '*/';"]) assert.ok(importsWriter(form), form);
+  for (const form of ["import { readFileSync, existsSync } from 'node:fs';", "const a = \"import { cp } from 'node:fs'\";", "// import { cp } from 'node:fs';", "import { cp } from './mine.ts';"]) assert.ok(!importsWriter(form), form);
   // Тест выпуска `distribution.test.ts` копирует дерево через оснастку (только обычные файлы из перечня Git), а не рекурсивным `cp`.
   const distribution = codeOf(readFileSync(join(directory, 'distribution.test.ts'), 'utf8'));
   assert.ok(!/\bcp\s*\(|cpSync\s*\(/.test(distribution) && distribution.includes('copyRegularFiles('));

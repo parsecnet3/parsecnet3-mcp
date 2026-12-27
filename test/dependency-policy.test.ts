@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { moduleReferences } from './helpers/module-syntax.ts';
 import { copyRegularFiles, makeTempDir, mkdirInside, removeInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { ALLOWED_PACKAGE_FIELDS, APPROVED_DEV_DEPENDENCIES, APPROVED_PACKAGES, dependencyProblems, LIFECYCLE_SCRIPTS, lockProblems, manifestProblems, rootFileProblems } from '../scripts/lib/dependency-policy.ts';
 
@@ -213,9 +214,11 @@ test('в job `checks` проверка политики идёт до устан
   assert.equal((checks.match(/check-dependency-policy/g) ?? []).length, 1);
   // Шаг не зависит от установки: сценарий импортирует только встроенные модули Node и модуль политики.
   const script = await readFile(join(root, 'scripts', 'check-dependency-policy.ts'), 'utf8');
-  assert.deepEqual([...script.matchAll(/^import .*from '([^']+)';$/gm)].map((match) => match[1]), ['node:path', 'node:url', './lib/dependency-policy.ts']);
+  // Ссылки на модули читаются по узлам синтаксического дерева (test/helpers/module-syntax.ts): любой иной импорт, `import()`, `require` или `createRequire` нарушают список.
+  const referencesOf = (text: string): string[] => moduleReferences(text).map((reference) => `${reference.kind}:${reference.spec}`);
+  assert.deepEqual(referencesOf(script), ['import:node:path', 'import:node:url', 'import:./lib/dependency-policy.ts']);
   const policyModule = await readFile(join(root, 'scripts', 'lib', 'dependency-policy.ts'), 'utf8');
-  assert.deepEqual([...policyModule.matchAll(/^import .*from '([^']+)';$/gm)].map((match) => match[1]), ['node:fs/promises', 'node:path']);
+  assert.deepEqual(referencesOf(policyModule), ['import:node:fs/promises', 'import:node:path']);
 });
 
 /** Явный перечень публичных файлов, нужных политике и её сценарию: дерево собирается из них, а не копированием рабочей копии (в неё могли попасть игнорируемые локальные данные). */

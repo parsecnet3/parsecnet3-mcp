@@ -13,7 +13,11 @@ const read = (f) => {
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return tree.read(file);
 };
-const importsOf = (f) => specifiers(read(f));
+const importsOf = (f) => {
+  const file = fileOf(tree, logicalName(f));
+  if (file === undefined) throw new Error(`нет модуля ${f}`);
+  return specifiers(tree.text(file));
+};
 
 test('исходники: нет исполнения команд, eval, динамического импорта, воркеров, VM и сетевых модулей вне транспорта ядра', () => {
   // Правило вынесено в test/helpers/source-gates.ts: те же проверки доказываются на синтетическом дереве `.ts` (test/source-gates.test.ts).

@@ -6,6 +6,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.ts';
+import { moduleReferences } from './helpers/module-syntax.ts';
 import { loadSourceTree, localImports } from './helpers/source-gates.ts';
 import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
 import { CONTOUR_MASKS, listSourceFiles, resolveSourceModule } from '../scripts/lib/source-files.ts';
@@ -55,7 +56,7 @@ test('package.json: лицензия, закрытый пакет, без runtim
   for (const name of ['start','typecheck','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
   // Проверка типов — собственный сценарий проекта на локальном компиляторе из node_modules (не npx): он запускает его на tsconfig.json и не выводит ошибки только тех файлов, что поимённо перечислены в typing-backlog.txt (маски там нет).
   assert.equal(pkg.scripts.typecheck,'node scripts/typecheck.ts','проверка типов — сценарий проекта, компилятор локальный из node_modules, не npx');
-  assert.match(await read('scripts/typecheck.ts'),/^import ts from 'typescript';$/m,'сценарий берёт локальный пакет typescript');
+  assert.ok(moduleReferences(await read('scripts/typecheck.ts')).some(reference => reference.kind === 'import' && reference.spec === 'typescript' && reference.shape === 'default' && reference.defaultName === 'ts' && !reference.typeOnly),'сценарий берёт локальный пакет typescript');
   assert.match(await read('scripts/typecheck.ts'),/runTypecheck\(.*, ts\)/,'сценарий запускает общую проверку scripts/lib/typecheck.ts с локальным компилятором');
   assert.doesNotMatch(await read('tsconfig.json'),/"exclude"/,'очередь типизации — typing-backlog.txt, а не маска в tsconfig.json');
   // Одна проверенная маска на оба расширения в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).

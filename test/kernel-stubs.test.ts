@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runObserved } from '../acceptance/helpers/observed-child.ts';
 import * as kernel from '../src/kernel/index.ts';
+import { referenceProblems } from './helpers/source-gates.ts';
 import { ABSENT, createFrameContext, isAbsent, isManagedSlot, managedSlot } from '../src/kernel/shared.ts';
 
 const dir = (p) => new URL(p, import.meta.url);
@@ -139,12 +140,11 @@ test('модули ядра и индекс не имеют побочных э�
 });
 
 test('реестр и shared импортируют только допустимое', async () => {
-  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts (shared — только типы контракта: одна строка `import type`, стираемая до загрузки)
-  const contract = '../../contracts/kernel.d.mts';
-  for (const [f, allowed] of [['kernel/shared.ts', [contract]], ['registry.ts', ['./operations/index.ts', './operations/bind.ts']]]) {
-    const code = (await readFile(dir(`../src/${f}`), 'utf8')).replace(/^\s*\/\/.*$/gm, '');
-    assert.deepEqual([...code.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]), allowed, f);
-    assert.equal([...code.matchAll(/^import type \{[^{}]*\} from '\.\.\/\.\.\/contracts\/kernel\.d\.mts';$/gm)].length, allowed.includes(contract) ? 1 : 0, `${f}: контракт — только import type`);
+  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts; shared — ничего, кроме одного `import type` из контракта (стирается до загрузки).
+  // Ссылки на модули читаются по узлам синтаксического дерева (test/helpers/module-syntax.ts), тем же анализатором, что у правил графа: записи `from'x'`, переносы строк, комментарии между частями,
+  // `import()`, `require`, `createRequire` и реэкспорты ничего не скрывают. Остаток после вычета разрешённого контрактного импорта должен совпасть с перечнем ровно.
+  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 0]]) {
+    assert.deepEqual(referenceProblems(f, await readFile(dir(`../src/${f}`), 'utf8'), allowed, contractImports), [], f);
   }
 });
 

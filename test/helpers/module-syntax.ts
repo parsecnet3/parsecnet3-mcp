@@ -1,0 +1,198 @@
+// The one reader of the syntax of a source file for every gate that looks at modules: which modules a file imports, re-exports or loads, and where its comments are. It is built on the
+// real TypeScript parser (the pinned `typescript` dev dependency): a reference is a NODE of the syntax tree, so a string, a template, a regular expression or a comment that merely contains
+// the text of an import neither is one nor hides one, and no text is cut out of the file before it is read. Gates never search the text for `import`, `from`, `require` or comment marks.
+import ts from 'typescript';
+
+export type ModuleReferenceKind =
+  | 'import'          // `import … from 'x'`, `import 'x'`, `import type …`
+  | 'import-equals'   // `import x = require('x')`
+  | 'export-from'     // `export … from 'x'`, `export * from 'x'`, `export type … from 'x'`
+  | 'dynamic-import'  // `import('x')`
+  | 'import-type'     // `import('x').T` in a type position
+  | 'require'         // `require('x')` and `x.require('x')`
+  | 'create-require'; // the name `createRequire`, wherever it is written
+
+/** What a static clause binds: nothing (`import 'x'`), a default, a namespace (`* as x`), a named list, a mix, or `export * from`. */
+export type BindingShape = 'side-effect' | 'default' | 'namespace' | 'named' | 'mixed' | 'star';
+
+export interface ModuleReference {
+  readonly kind: ModuleReferenceKind;
+  /** The module the clause names; null when it is not a literal (a computed `import(x)`) or the reference is the name `createRequire`. */
+  readonly spec: string | null;
+  /** `import type …`, `export type … from`, `import type x = require()`: the clause itself is marked type-only (a single `type` inside the braces does not make it so). */
+  readonly typeOnly: boolean;
+  readonly shape: BindingShape;
+  /** The default binding of an `import`, or null. */
+  readonly defaultName: string | null;
+  /** The names of a named list as written: `a`, `a as b`, `type a`. */
+  readonly named: readonly string[];
+}
+
+const CACHE_LIMIT = 512;
+const parsed = new Map<string, ts.SourceFile>();
+
+function parse(text: string): ts.SourceFile {
+  const known = parsed.get(text);
+  if (known !== undefined) return known;
+  const file = ts.createSourceFile('module.ts', text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  if (parsed.size >= CACHE_LIMIT) { const oldest = parsed.keys().next(); if (oldest.done !== true) parsed.delete(oldest.value); }
+  parsed.set(text, file);
+  return file;
+}
+
+const literal = (node: ts.Node | undefined): string | null => (node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null);
+const nameOf = (node: ts.Identifier | ts.StringLiteral): string => node.text;
+const bare = (kind: ModuleReferenceKind, spec: string | null): ModuleReference => ({ kind, spec, typeOnly: false, shape: 'side-effect', defaultName: null, named: [] });
+
+function importDeclaration(node: ts.ImportDeclaration): ModuleReference {
+  const spec = ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
+  const clause = node.importClause;
+  if (clause === undefined) return bare('import', spec);
+  const typeOnly = clause.phaseModifier === ts.SyntaxKind.TypeKeyword;
+  const defaultName = clause.name === undefined ? null : clause.name.text;
+  const bindings = clause.namedBindings;
+  if (bindings === undefined) return { kind: 'import', spec, typeOnly, shape: 'default', defaultName, named: [] };
+  if (ts.isNamespaceImport(bindings)) return { kind: 'import', spec, typeOnly, shape: defaultName === null ? 'namespace' : 'mixed', defaultName, named: [] };
+  const named = bindings.elements.map((item) => `${item.isTypeOnly ? 'type ' : ''}${item.propertyName === undefined ? '' : `${nameOf(item.propertyName)} as `}${item.name.text}`);
+  return { kind: 'import', spec, typeOnly, shape: defaultName === null ? 'named' : 'mixed', defaultName, named };
+}
+
+function exportDeclaration(node: ts.ExportDeclaration): ModuleReference | undefined {
+  if (node.moduleSpecifier === undefined) return undefined;
+  const spec = ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
+  const clause = node.exportClause;
+  const typeOnly = node.isTypeOnly;
+  if (clause === undefined) return { kind: 'export-from', spec, typeOnly, shape: 'star', defaultName: null, named: [] };
+  if (ts.isNamespaceExport(clause)) return { kind: 'export-from', spec, typeOnly, shape: 'namespace', defaultName: null, named: [] };
+  const named = clause.elements.map((item) => `${item.isTypeOnly ? 'type ' : ''}${item.propertyName === undefined ? '' : `${nameOf(item.propertyName)} as `}${nameOf(item.name)}`);
+  return { kind: 'export-from', spec, typeOnly, shape: 'named', defaultName: null, named };
+}
+
+/**
+ * Every reference of a text to another module, in the order of the source: static imports and re-exports, `import x = require()`, dynamic `import()`, `import()` types, calls of `require`,
+ * and the name `createRequire`. Syntax errors do not stop the reading: the parser recovers, and what it still recognises as a reference is reported.
+ */
+export function moduleReferences(text: string): ModuleReference[] {
+  const found: ModuleReference[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) found.push(importDeclaration(node));
+    else if (ts.isExportDeclaration(node)) { const reference = exportDeclaration(node); if (reference !== undefined) found.push(reference); }
+    else if (ts.isImportEqualsDeclaration(node)) {
+      const target = node.moduleReference;
+      if (ts.isExternalModuleReference(target)) found.push({ ...bare('import-equals', literal(target.expression)), typeOnly: node.isTypeOnly, shape: 'default', defaultName: node.name.text });
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const first = node.arguments[0];
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) found.push(bare('dynamic-import', literal(first)));
+      else if ((ts.isIdentifier(callee) && callee.text === 'require') || (ts.isPropertyAccessExpression(callee) && callee.name.text === 'require')) found.push(bare('require', literal(first)));
+    } else if (ts.isImportTypeNode(node)) {
+      found.push(bare('import-type', ts.isLiteralTypeNode(node.argument) ? literal(node.argument.literal) : null));
+    } else if (ts.isIdentifier(node) && node.text === 'createRequire') found.push(bare('create-require', null));
+    ts.forEachChild(node, visit);
+  };
+  visit(parse(text));
+  return found;
+}
+
+/** The references that load a module at run time other than by a static clause: `import()`, an `import()` type, `require`, `createRequire`. */
+export const dynamicLoads = (text: string): ModuleReference[] => moduleReferences(text).filter((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type' || reference.kind === 'require' || reference.kind === 'create-require');
+
+const isStatic = (reference: ModuleReference): boolean => reference.kind === 'import' || reference.kind === 'import-equals' || reference.kind === 'export-from';
+
+/** The static clauses (imports, `import x = require()`, re-exports) that name a literal module, imports first and then re-exports, each group in the order of the source. */
+export function staticReferences(text: string): ModuleReference[] {
+  const clauses = moduleReferences(text).filter((reference) => isStatic(reference) && reference.spec !== null);
+  return [...clauses.filter((reference) => reference.kind !== 'export-from'), ...clauses.filter((reference) => reference.kind === 'export-from')];
+}
+
+/** The specifiers of `staticReferences`. */
+export const staticSpecifiers = (text: string): string[] => staticReferences(text).flatMap((reference) => (reference.spec === null ? [] : [reference.spec]));
+
+// ───────────────────────────── comments ─────────────────────────────
+
+/** A comment of a file: `[pos, end)` of the text, block (`/* … */`) or line (`// …` up to, not including, the line break). */
+export interface SourceComment { readonly pos: number; readonly end: number; readonly block: boolean }
+
+const isLineBreak = (code: number): boolean => code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+
+/**
+ * Reads the comments inside `[from, to)`, the trivia in front of one token. Trivia holds only white space and comments (and a shebang line), never a string, a template or a regular
+ * expression, so a plain scan of it is exact: nothing is mistaken for a comment mark.
+ */
+function scanTrivia(text: string, from: number, to: number, into: Map<number, SourceComment>): void {
+  let index = from;
+  while (index < to) {
+    const code = text.charCodeAt(index);
+    if (code === 35 && index === 0 && text.charCodeAt(1) === 33) { while (index < to && !isLineBreak(text.charCodeAt(index))) index += 1; continue; }
+    if (code === 47 && text.charCodeAt(index + 1) === 47) {
+      let end = index + 2;
+      while (end < to && !isLineBreak(text.charCodeAt(end))) end += 1;
+      into.set(index, { pos: index, end, block: false });
+      index = end;
+    } else if (code === 47 && text.charCodeAt(index + 1) === 42) {
+      const close = text.indexOf('*/', index + 2);
+      const end = close < 0 || close + 2 > to ? to : close + 2;
+      into.set(index, { pos: index, end, block: true });
+      index = end;
+    } else index += 1;
+  }
+}
+
+const commentCache = new Map<string, readonly SourceComment[]>();
+
+/** The comments of a text, in the order of the source, found by the leaves of the syntax tree: a comment mark inside a string, a template or a regular expression is no comment. */
+export function commentsOf(text: string): readonly SourceComment[] {
+  const known = commentCache.get(text);
+  if (known !== undefined) return known;
+  const file = parse(text);
+  const found = new Map<number, SourceComment>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isJSDoc(node) || (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)) return;
+    const children = node.getChildren(file);
+    if (children.length === 0) scanTrivia(text, node.pos, node.getStart(file), found);
+    else for (const child of children) visit(child);
+  };
+  visit(file);
+  const comments = [...found.values()].sort((left, right) => left.pos - right.pos);
+  if (commentCache.size >= CACHE_LIMIT) { const oldest = commentCache.keys().next(); if (oldest.done !== true) commentCache.delete(oldest.value); }
+  commentCache.set(text, comments);
+  return comments;
+}
+
+const isSpace = (character: string | undefined): boolean => character !== undefined && /\s/.test(character);
+const isBreak = (character: string | undefined): boolean => character !== undefined && isLineBreak(character.charCodeAt(0));
+
+/** `text` without the given ranges (disjoint, ascending). */
+function without(text: string, ranges: readonly { readonly from: number; readonly to: number }[]): string {
+  let out = '';
+  let at = 0;
+  for (const range of ranges) { out += text.slice(at, range.from); at = range.to; }
+  return out + text.slice(at);
+}
+
+/**
+ * The text without comments, in two grades that keep the meaning the gates have always read: `head` drops every block comment and every line comment that stands alone on its line
+ * (with the white space in front of it, back to the start of its line), `all` drops in addition a line comment that follows a statement or block mark (`;`, `{`, `}`, `)` or `,`) after
+ * white space. Which comments exist is decided by the syntax tree (`commentsOf`), not by the text.
+ */
+export function stripComments(text: string, grade: 'head' | 'all'): string {
+  const comments = commentsOf(text);
+  const blocks = comments.filter((comment) => comment.block);
+  const flat = without(text, blocks.map((comment) => ({ from: comment.pos, to: comment.end })));
+  let removed = 0;
+  let nextBlock = 0;
+  const ranges: { from: number; to: number }[] = [];
+  for (const comment of comments) {
+    if (comment.block) continue;
+    while (nextBlock < blocks.length && (blocks[nextBlock]?.end ?? Infinity) <= comment.pos) { const block = blocks[nextBlock]; removed += block === undefined ? 0 : block.end - block.pos; nextBlock += 1; }
+    const pos = comment.pos - removed;
+    const end = comment.end - removed;
+    let runStart = pos;
+    while (runStart > 0 && isSpace(flat[runStart - 1])) runStart -= 1;
+    let lineStart = runStart;
+    while (lineStart <= pos && lineStart > 0 && !isBreak(flat[lineStart - 1])) lineStart += 1;
+    if (lineStart <= pos) ranges.push({ from: lineStart, to: end });
+    else if (grade === 'all' && runStart < pos && runStart > 0 && ';{}),'.includes(flat[runStart - 1] ?? '')) ranges.push({ from: runStart, to: end });
+  }
+  return without(flat, ranges);
+}

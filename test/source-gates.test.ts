@@ -323,9 +323,9 @@ test('локальное ребро: `?`, `#`, процентное кодиро
       const loaded = loadSourceTree(root);
       const problems = kernelGraphProblems(loaded);
       // Спецификатор читается как записан в тексте (обратная косая в строке — удвоенная).
-      const written = JSON.stringify(spec).slice(1, -1);
-      assert.ok(problems.some((line) => line.startsWith(`kernel/soap.ts: ${written} names no file of the tree`) && expected.test(line)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
-      const edge = edgesOf(loaded, 'kernel/soap.ts').find((item) => item.spec === written);
+      // Спецификатор — значение строки в дереве (то, что читает загрузчик): обратная косая в записи `".\\xml.ts"` — один символ.
+      assert.ok(problems.some((line) => line.startsWith(`kernel/soap.ts: ${spec} names no file of the tree`) && expected.test(line)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+      const edge = edgesOf(loaded, 'kernel/soap.ts').find((item) => item.spec === spec);
       assert.equal(edge?.target, null, name);
     });
   }
@@ -420,7 +420,7 @@ test('типы контракта: `import type` из contracts/kernel.d.mts —
         assert.ok(unresolvedEdgeProblems(loaded).some((item) => item.startsWith('kernel/errors.ts: ') && /may only be imported with `import type`/.test(item)), `${decoyName} + ${realName}`);
         assert.ok(kernelGraphProblems(loaded).some((item) => /may only be imported with `import type`/.test(item)), `${decoyName} + ${realName}: граф ядра`);
         const seen = localImports(loaded, 'kernel/errors.ts').filter((clause) => clause.spec === contract);
-        assert.ok(seen.some((clause) => !clause.typeOnly || clause.keyword === 'export'), `${decoyName} + ${realName}: обход достижимости не видит настоящий импорт`);
+        assert.ok(seen.some((clause) => !clause.typeOnly || clause.kind === 'export-from'), `${decoyName} + ${realName}: обход достижимости не видит настоящий импорт`);
       });
     }
   }
@@ -435,11 +435,88 @@ test('типы контракта: `import type` из contracts/kernel.d.mts —
   withTree(graphTree({ 'kernel/errors.ts': `import type from '${contract}';\nexport const errors = 1;\n` }), (root) => assert.ok(edgesOf(loadSourceTree(root), 'kernel/errors.ts').some((edge) => edge.target === null), 'import type from — это импорт по умолчанию, не type-only'));
 });
 
+test('правила графа и гигиены читают дерево разбора: знаки комментария и слова import, require, eval в строках и шаблонах не прячут настоящий импорт и не создают ложный', () => {
+  const contract = '../../contracts/kernel.d.mts';
+  const between = (middle: string): string => `const open = '/*';\n${middle}\nconst close = '*/';\nexport const errors = 1;\n`;
+  // Граф ядра: errors вправе зависеть только от shared; импорт annotations, спрятанный любым способом, — отказ; импорт контракта без type — отказ.
+  const hidden: Record<string, string> = {
+    'между строками с /* и */': between("import './annotations.ts';"),
+    'from без пробела': between("import{a}from'./annotations.ts';"),
+    'между строками, перенос и комментарии внутри записи': between("import /* c */ {\n  a,\n} from // d\n  './annotations.ts';"),
+    'после строки с «; //» внутри': "const s = \"x; // y\"; import './annotations.ts';\nexport const errors = 1;\n",
+    'после шаблонной строки с import': "const t = `import x from './shared.ts'`;\nimport './annotations.ts';\nexport const errors = 1;\n",
+    'после шаблона с переносами и //': "const t = `\n// not a comment\nimport x from './shared.ts'\n`; import './annotations.ts';\nexport const errors = 1;\n",
+    'реэкспорт между строками': between("export { a } from './annotations.ts';"),
+  };
+  for (const [name, text] of Object.entries(hidden)) {
+    withTree(graphTree({ 'kernel/errors.ts': text }), (root) => {
+      const problems = kernelGraphProblems(loadSourceTree(root));
+      assert.ok(problems.some((line) => /kernel\/errors\.ts: the dependency \.\/annotations\.ts is outside the graph of the module errors/.test(line)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Мутация: побочный и обычный импорт контракта между строками с /* и */, после «; //» и после шаблона — отказ; допустимый type-импорт в тех же местах — не ребро.
+  const contractForms: Record<string, string> = {
+    'побочный между строками с /* и */': between(`import '${contract}';`),
+    'обычный между строками с /* и */': between(`import { A } from '${contract}';`),
+    'побочный после «; //» внутри строки': `const s = "x; // y"; import '${contract}';\nexport const errors = 1;\n`,
+    'побочный после шаблона с import type': `const t = \`import type { A } from '${contract}'\`;\nimport '${contract}';\nexport const errors = 1;\n`,
+    'без пробела': between(`import{A}from'${contract}';`),
+  };
+  for (const [name, text] of Object.entries(contractForms)) {
+    withTree(graphTree({ 'kernel/errors.ts': text }), (root) => {
+      const loaded = loadSourceTree(root);
+      assert.ok(unresolvedEdgeProblems(loaded).some((line) => /may only be imported with `import type`/.test(line)), `${name}: ${unresolvedEdgeProblems(loaded).join(' | ') || 'нет замечаний'}`);
+      assert.ok(localImports(loaded, 'kernel/errors.ts').some((clause) => clause.spec === contract), `${name}: обход достижимости не видит импорт`);
+    });
+  }
+  withTree(graphTree({ 'kernel/errors.ts': between(`import type { A } from '${contract}';`) }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual(edgesOf(loaded, 'kernel/errors.ts'), []);
+    assert.deepEqual(localImports(loaded, 'kernel/errors.ts'), []);
+    assert.deepEqual(kernelGraphProblems(loaded), []);
+  });
+  // Ложных срабатываний нет: строки, шаблоны, регулярные выражения и комментарии со словами импорта дерево не меняют.
+  const harmless = "const a = \"import x from './annotations.ts'\";\nconst t = `import './annotations.ts'; import('./annotations.ts'); require('node:fs')`;\nconst re = /import\\s+x\\s+from\\s+'.\\/annotations.ts'/;\n// import './annotations.ts';\n/* export * from './annotations.ts'; */\nexport const errors = 1;\n";
+  withTree(graphTree({ 'kernel/errors.ts': harmless }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual(kernelGraphProblems(loaded), []);
+    assert.deepEqual(edgesOf(loaded, 'kernel/errors.ts'), []);
+  });
+  withTree(tree({ 'kernel/errors.ts': harmless }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+  });
+  // Правила запрещённого кода и встроенных модулей: `import()`, `require`, `createRequire`, запрещённый модуль и `eval`, спрятанные между строками с /* и */ или после «; //» внутри строки.
+  const bad: Record<string, [string, RegExp, RegExp | null]> = {
+    'import() между строками': [between("export const load = (): Promise<unknown> => import('node:fs');"), /kernel\/session\.ts: dynamic import$/, /kernel\/session\.ts: dynamic import or require$/],
+    'import() в типе между строками': [between("export type Loaded = import('node:fs').Stats;"), /kernel\/session\.ts: dynamic import$/, /kernel\/session\.ts: dynamic import or require$/],
+    'require между строками': [between("export const fs = require('node:fs');"), /^$/, /kernel\/session\.ts: dynamic import or require$/],
+    'createRequire между строками': [between("export const make = createRequire;"), /^$/, /kernel\/session\.ts: dynamic import or require$/],
+    'запрещённый модуль после «; //» внутри строки': ["const s = \"x; // y\"; import 'node:child_process';\nexport const session = 1;\n", /kernel\/session\.ts: forbidden module node:child_process$/, /kernel\/session\.ts: forbidden module node:child_process$/],
+    'запрещённый модуль между строками, без пробела': [between("import{x}from'node:vm';"), /kernel\/session\.ts: forbidden module node:vm$/, /kernel\/session\.ts: forbidden module node:vm$/],
+    'eval между строками': [between('export const run = (s: string): unknown => eval(s);'), /kernel\/session\.ts: eval$/, null],
+    'new Function между строками': [between("export const run = (): unknown => new Function('return 1');"), /kernel\/session\.ts: new Function$/, null],
+  };
+  for (const [name, [text, forbidden, builtinRule]] of Object.entries(bad)) {
+    withTree(tree({ 'kernel/session.ts': text.replace('export const errors = 1;', 'export const session = 1;') }), (root) => {
+      const loaded = loadSourceTree(root);
+      if (forbidden.source !== '^$') assert.ok(forbiddenCodeProblems(loaded).some((line) => forbidden.test(line)), `${name}: ${forbiddenCodeProblems(loaded).join(' | ') || 'нет замечаний'}`);
+      if (builtinRule !== null) assert.ok(builtinImportProblems(loaded).some((line) => builtinRule.test(line)), `${name}: ${builtinImportProblems(loaded).join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Ложных срабатываний нет и тут: те же слова в строках, шаблонах и комментариях.
+  // (Правила `eval` и `new Function` читают текст без комментариев: слово в строке они по-прежнему видят, поэтому в этой пробе его нет; слова в комментариях не считаются.)
+  withTree(tree({ 'kernel/session.ts': "const a = 'import(\"node:fs\") require(\"fs\") createRequire node:child_process';\nconst t = `import 'node:vm'`;\n// import 'node:net'\n/* eval( new Function( */\nexport const session = 1;\n" }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+  });
+});
+
 /** Дерево, в котором в тексте одного файла заменена строка: в памяти, ничего не записывается и не копируется (настоящий `src/` только читается). */
 function replacedIn(base: SourceTree, file: string, from: string, to: string): SourceTree {
   assert.ok(base.code(file).includes(from), `${file}: ${from}`);
   const swap = (name: string, text: string): string => (name === file ? text.replace(from, to) : text);
-  return { root: base.root, files: base.files, read: (name) => swap(name, base.read(name)), code: (name) => swap(name, base.code(name)) };
+  return { root: base.root, files: base.files, text: (name) => swap(name, base.text(name)), read: (name) => swap(name, base.read(name)), code: (name) => swap(name, base.code(name)) };
 }
 
 test('настоящий src/ в памяти с подменой расширения в импортах без создания файлов (`bind`: ../kernel/operation.mjs, индекс ядра: ./errors.mjs) отвергается обоими графами; на диск ничего не пишется', () => {

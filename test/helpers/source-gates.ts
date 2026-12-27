@@ -4,19 +4,19 @@
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { listSourceFiles, logicalName } from '../../scripts/lib/source-files.ts';
+import { type ModuleReference, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './module-syntax.ts';
 
-/** A source directory: its files (with their real extensions, `/`-separated, sorted) and the readers that return comment-free code. */
+/** A source directory: its files (with their real extensions, `/`-separated, sorted) and the readers of a file: the whole text, and the text without comments in two grades. */
 export interface SourceTree {
   readonly root: string;
   readonly files: readonly string[];
-  /** Code without block comments and full-line comments. */
+  /** The whole text of the file. Every rule about modules (imports, re-exports, `import()`, `require`) reads this one, through the syntax tree. */
+  text(file: string): string;
+  /** Code without block comments and full-line comments. The comments are the ones of the syntax tree, so a comment mark inside a string or a template cuts nothing. */
   read(file: string): string;
   /** Code without any comments, trailing ones after a statement mark included. */
   code(file: string): string;
 }
-
-const stripHead = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-const stripAll = (text: string): string => stripHead(text).replace(/(?<=[;{}),])\s+\/\/.*$/gm, '');
 
 /**
  * The sources below `root` (refuses a module that exists in two extensions). A tree of the project is read as `loadSourceTree(<repository root>, 'src')`: `area` is the path below the
@@ -26,7 +26,7 @@ export function loadSourceTree(root: string, area = ''): SourceTree {
   const files = listSourceFiles(root, { area });
   const base = area === '' ? root : join(root, ...area.split('/'));
   const text = (file: string): string => readFileSync(join(base, ...file.split('/')), 'utf8');
-  return { root: base, files, read: (file) => stripHead(text(file)), code: (file) => stripAll(text(file)) };
+  return { root: base, files, text, read: (file) => stripComments(text(file), 'head'), code: (file) => stripComments(text(file), 'all') };
 }
 
 /** The file of a logical name (`kernel/transport`), or undefined. */
@@ -35,90 +35,17 @@ export const fileOf = (tree: SourceTree, name: string): string | undefined => tr
 /** The specifier of a relative import without its source extension (`./declare.ts` and `./declare.mjs` are both `./declare`). */
 export const logicalSpecifier = (spec: string): string => logicalName(spec);
 
-const WORD = /[\p{L}\p{N}_$]/u;
+/** The specifiers of the static imports and re-exports of a text, imports first, then re-exports (the syntax tree is read by test/helpers/module-syntax.ts; no text search is made). */
+export const specifiers = staticSpecifiers;
 
-/**
- * The specifier of the static import or re-export clause that starts right after the keyword at `from`, with the position of its opening quote; null when the statement
- * has no module specifier (`export const …`, `import(…)`, `import.meta`). The clause is read token by token, so the names it binds may be written in any alphabet
- * (`import процесс from 'node:child_process'`), as `{ 'string name' as x }` or over several lines; the specifier is the string right after the word `from`, or the first
- * token of an `import` (the side-effect form).
- */
-function clauseSpecifier(text: string, keyword: 'import' | 'export', from: number): { spec: string; at: number; typeOnly: boolean } | null {
-  let previousWord = '';
-  let first = true;
-  // `typeOnly`: the clause of an `import` opens with the word `type` and then `{` or `*` (`import type { A } from`, `import type * as x from`). `import type from 'x'` binds a default named `type`,
-  // `import { type A }` keeps a runtime import under `verbatimModuleSyntax`, and `export type { A } from` is a re-export: none of them is a type-only import.
-  let typeOnly = false;
-  let afterType = false;
-  for (let index = from; index < text.length;) {
-    const char = text.charAt(index);
-    if (/\s/.test(char)) { index += 1; continue; }
-    if (text.startsWith('//', index)) { const end = text.indexOf('\n', index); index = end < 0 ? text.length : end; continue; }
-    if (text.startsWith('/*', index)) { const end = text.indexOf('*/', index + 2); index = end < 0 ? text.length : end + 2; continue; }
-    if (afterType) { typeOnly = char === '{' || char === '*'; afterType = false; }
-    if (char === '\'' || char === '"') {
-      let end = index + 1;
-      while (end < text.length && text.charAt(end) !== char && text.charAt(end) !== '\n') end += text.charAt(end) === '\\' ? 2 : 1;
-      if (text.charAt(end) !== char) return null;
-      if ((keyword === 'import' && first) || previousWord === 'from') return { spec: text.slice(index + 1, end), at: index, typeOnly: keyword === 'import' && typeOnly };
-      previousWord = '';
-      first = false;
-      index = end + 1;
-      continue;
-    }
-    if (WORD.test(char)) {
-      let end = index;
-      while (end < text.length && WORD.test(text.charAt(end))) end += 1;
-      const word = text.slice(index, end);
-      if (word === 'import' || word === 'export') return null;
-      if (first && keyword === 'import' && word === 'type') afterType = true;
-      previousWord = word;
-      first = false;
-      index = end;
-      continue;
-    }
-    if (char === ';' || char === '(' || char === '=' || char === '`' || char === '.') return null;
-    previousWord = '';
-    first = false;
-    index += 1;
-  }
-  return null;
-}
-
-/**
- * Static imports and re-exports of a text, in the order imports first, then re-exports: both kinds of quotes, side-effect imports, `export * from`, named and
- * `export type {…} from`, whatever the alphabet of the bound names. Dynamic `import(…)` has no clause and is refused by its own rules.
- */
-export function specifiers(text: string): string[] {
-  return importClauses(text).map((clause) => clause.spec);
-}
-
-/** One static import or re-export clause: the specifier, the keyword that opened it and whether it is a type-only `import type { … }` / `import type * as x` (see `clauseSpecifier`). */
-export interface ImportClause { readonly spec: string; readonly keyword: 'import' | 'export'; readonly typeOnly: boolean }
-
-/** The clauses behind `specifiers`, in the same order (imports first, then re-exports); each is classified by its own syntax, not by a search of the text for a specifier. */
-export function importClauses(text: string): ImportClause[] {
-  const imports: ImportClause[] = [];
-  const reexports: ImportClause[] = [];
-  const seen = new Set<number>();
-  for (const match of text.matchAll(/(?<![\p{L}\p{N}_$.])(import|export)(?![\p{L}\p{N}_$])/gu)) {
-    const keyword = match[1] === 'import' ? 'import' : 'export';
-    const found = clauseSpecifier(text, keyword, match.index + keyword.length);
-    if (found === null || seen.has(found.at)) continue;
-    seen.add(found.at);
-    (keyword === 'import' ? imports : reexports).push({ spec: found.spec, keyword, typeOnly: found.typeOnly });
-  }
-  return [...imports, ...reexports];
-}
 /** Normalisation of built-in modules: `node:fs/promises`, `fs/promises`, `node:fs` → `fs`. Relative and absolute specifiers → null. */
 export function builtin(spec: string): string | null {
   if (spec.startsWith('.') || spec.startsWith('/')) return null;
   return spec.replace(/^node:/, '').split('/')[0] ?? null;
 }
 
-/** Between a callee and its `(`: white space and `// comments` that run to the end of the line (block comments are removed before the text is checked), so `import // note` + newline + `('x')` is still a call. */
+/** Between a callee and its `(`: white space and `// comments` that run to the end of the line (block comments are removed before the text is checked), so `eval // note` + newline + `(s)` is still a call. */
 const GAP = String.raw`(?:\s|//[^\n]*(?:\n|$))*`;
-const CALL_IMPORT = new RegExp(String.raw`\bimport${GAP}\(`);
 const CALL_EVAL = new RegExp(String.raw`\beval${GAP}\(`);
 const CALL_NEW_FUNCTION = new RegExp(String.raw`new\s+Function${GAP}\(`);
 
@@ -129,15 +56,16 @@ export function forbiddenCodeProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   for (const file of tree.files) {
     const text = tree.read(file);
-    const imports = specifiers(text);
+    const references = moduleReferences(tree.text(file));
+    const imports = staticSpecifiers(tree.text(file));
     const isTransport = logicalName(file) === 'kernel/transport';
     // The explicitly allowed outgoing HTTP is in kernel/transport only; there too is the one narrow exception for node:tls, the named import getCACertificates
     // (trust of an instance = the roots of the process + the certificates of tls-ca-file); it opens no TLS connection itself.
     for (const spec of imports) if (FORBIDDEN_MODULES.includes(spec) && !(isTransport && (spec === 'node:http' || spec === 'node:tls'))) problems.push(`${file}: forbidden module ${spec}`);
-    if (imports.includes('node:tls') && !/import\s*\{\s*getCACertificates\s*\}\s*from\s*'node:tls'\s*;/.test(text)) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
+    if (staticReferences(tree.text(file)).some((reference) => reference.spec === 'node:tls' && !isGetCACertificatesImport(reference))) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
     if (CALL_EVAL.test(text)) problems.push(`${file}: eval`);
     if (CALL_NEW_FUNCTION.test(text)) problems.push(`${file}: new Function`);
-    if (CALL_IMPORT.test(text)) problems.push(`${file}: dynamic import`);
+    if (references.some((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type')) problems.push(`${file}: dynamic import`);
     if (/\bprocess\.(binding|dlopen|kill|chdir|exit)\b/.test(text)) problems.push(`${file}: dangerous process.*`);
     if (/\bfetch\s*\(|XMLHttpRequest|WebSocket|\.connect\s*\(/.test(text)) problems.push(`${file}: a network call`);
   }
@@ -146,18 +74,20 @@ export function forbiddenCodeProblems(tree: SourceTree): string[] {
 
 const EVERYWHERE_BANNED = new Set(['child_process', 'vm', 'worker_threads', 'cluster', 'net', 'dns', 'dgram', 'os', 'module', 'inspector', 'repl', 'http2', 'wasi', 'v8', 'perf_hooks']);
 const ALLOWED_BUILTIN_OWNERS: Readonly<Record<string, readonly string[]>> = { http: ['kernel/transport'], https: ['kernel/transport'], tls: ['kernel/transport'], fs: ['kernel/config-file'] };
-const dynamicOrRequire = new RegExp(`${CALL_IMPORT.source}|\\brequire\\s*\\(|\\bcreateRequire\\b`);
+
+/** The one import of `node:tls` that is allowed (in kernel/transport only): `import { getCACertificates } from 'node:tls'`, a value import with that single name and no alias. */
+const isGetCACertificatesImport = (reference: ModuleReference): boolean => reference.kind === 'import' && !reference.typeOnly && reference.shape === 'named' && reference.named.length === 1 && reference.named[0] === 'getCACertificates';
 
 /** Problems of the strict import rule: http/https/tls only in kernel/transport, fs only in kernel/config-file, sockets and DNS nowhere, no dynamic import or require. */
 export function builtinImportProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   const transport = fileOf(tree, 'kernel/transport');
   if (transport === undefined) problems.push('kernel/transport: the module is missing');
-  else if (!/import\s*\{\s*getCACertificates\s*\}\s*from\s*'node:tls'\s*;/.test(tree.code(transport))) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
+  else if (!staticReferences(tree.text(transport)).some((reference) => reference.spec === 'node:tls' && isGetCACertificatesImport(reference))) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
   for (const file of tree.files) {
-    const text = tree.code(file);
-    if (dynamicOrRequire.test(text)) problems.push(`${file}: dynamic import or require`);
-    for (const spec of specifiers(text)) {
+    const text = tree.text(file);
+    if (dynamicLoads(text).length > 0) problems.push(`${file}: dynamic import or require`);
+    for (const spec of staticSpecifiers(text)) {
       const name = builtin(spec);
       if (name === null) continue;
       if (EVERYWHERE_BANNED.has(name)) problems.push(`${file}: forbidden module ${spec}`);
@@ -184,7 +114,7 @@ export function operationModuleProblems(tree: SourceTree): string[] {
   const expected = declareFile === undefined ? undefined : `./${declareFile.slice('operations/'.length)}`;
   for (const name of operationModules(tree)) {
     if (!/^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/.test(name)) problems.push(`operations/${name}: not an <SdkName> module`);
-    const found = specifiers(tree.code(`operations/${name}`));
+    const found = staticSpecifiers(tree.text(`operations/${name}`));
     if (expected !== undefined && (found.length !== 1 || found[0] !== expected)) problems.push(`operations/${name}: imports ${JSON.stringify(found)} instead of only ${expected}`);
   }
   return problems;
@@ -244,10 +174,10 @@ export function edgesOf(tree: SourceTree, file: string): Edge[] {
 /**
  * The clauses of a file that are local imports or re-exports (a relative specifier or an absolute file address), without the allowed type-only imports of the contract. This one function is
  * what both the edge rules (`edgesOf`) and the reachability test (`test/distribution.test.ts`) read, so they cannot disagree about which import is allowed: every clause is classified by its own
- * syntax (`importClauses`), so a string, a comment or a template that merely contains the text of an allowed import neither makes another import allowed nor hides it.
+ * syntax tree node (test/helpers/module-syntax.ts), so a string, a comment or a template that merely contains the text of an allowed import neither makes another import allowed nor hides it.
  */
-export function localImports(tree: SourceTree, file: string): ImportClause[] {
-  return importClauses(tree.code(file)).filter((clause) => clause.spec.startsWith('.') || ABSOLUTE_FILE.test(clause.spec)).filter((clause) => !isContractTypeImport(file, clause));
+export function localImports(tree: SourceTree, file: string): (ModuleReference & { readonly spec: string })[] {
+  return staticReferences(tree.text(file)).flatMap((reference) => (reference.spec !== null && (reference.spec.startsWith('.') || ABSOLUTE_FILE.test(reference.spec)) && !isContractTypeImport(file, reference) ? [{ ...reference, spec: reference.spec }] : []));
 }
 
 /** The declaration file of the kernel contract, below the project root and next to `src/` (the root of a source tree). */
@@ -256,8 +186,23 @@ const CONTRACT_FILE = '../contracts/kernel.d.mts';
 /** Whether `spec`, written exactly as `(../)+contracts/kernel.d.mts`, names the contract declaration file from `file` (a path below the root of the source tree). */
 const namesContract = (file: string, spec: string): boolean => /^(?:\.\.\/)+contracts\/kernel\.d\.mts$/.test(spec) && posix.normalize(posix.join(posix.dirname(file), spec)) === CONTRACT_FILE;
 
-/** The only import of the contract that is allowed: an `import type { … }` / `import type * as x` clause whose specifier, resolved from `file`, is exactly the contract declaration file. It holds no code, and the import is erased before Node loads the module. */
-export const isContractTypeImport = (file: string, clause: ImportClause): boolean => clause.keyword === 'import' && clause.typeOnly && namesContract(file, clause.spec);
+/** The only import of the contract that is allowed: an `import type { … }` / `import type * as x` declaration whose specifier, resolved from `file`, is exactly the contract declaration file. It holds no code, and the import is erased before Node loads the module. */
+export const isContractTypeImport = (file: string, reference: ModuleReference): boolean => reference.kind === 'import' && reference.typeOnly && (reference.shape === 'named' || reference.shape === 'namespace') && reference.spec !== null && namesContract(file, reference.spec);
+
+/**
+ * Problems of an exact list of references: every reference of `text` (the whole text of `file`, a path below `src/`) — static or re-export, `import()`, `require`, `createRequire` — except the
+ * allowed type-only imports of the contract must be exactly `allowed` (`kind:specifier`, in the order of the source), and exactly `contractImports` allowed contract imports must be present.
+ * Nothing that looks like a reference in a string, a template or a comment counts, and nothing written without the usual spaces or across lines is overlooked.
+ */
+export function referenceProblems(file: string, text: string, allowed: readonly string[], contractImports: number): string[] {
+  const references = moduleReferences(text);
+  const rest = references.filter((reference) => !isContractTypeImport(file, reference));
+  const found = rest.map((reference) => `${reference.kind}:${reference.spec}`);
+  const problems: string[] = [];
+  if (JSON.stringify(found) !== JSON.stringify(allowed)) problems.push(`${file}: references ${JSON.stringify(found)} instead of exactly ${JSON.stringify(allowed)}`);
+  if (references.length - rest.length !== contractImports) problems.push(`${file}: ${references.length - rest.length} allowed type-only imports of the contract instead of ${contractImports}`);
+  return problems;
+}
 
 /** Every local import of the tree that names no existing file, with the reason (see `edgesOf`). */
 export function unresolvedEdgeProblems(tree: SourceTree): string[] {
@@ -338,13 +283,13 @@ export function operationsServiceEdgeProblems(tree: SourceTree): string[] {
   const bind = fileOf(tree, 'operations/bind');
   const index = fileOf(tree, 'operations/index');
   if (declare === undefined || bind === undefined || index === undefined) return ['operations: declare, bind and index must all exist'];
-  if (specifiers(tree.code(declare)).length !== 0) problems.push(`${declare}: imports something, it must import nothing`);
+  if (moduleReferences(tree.text(declare)).length !== 0) problems.push(`${declare}: imports something, it must import nothing`);
   const bound = edgesOf(tree, bind);
   const boundTargets = bound.map((edge) => edge.target).sort();
-  if (specifiers(tree.code(bind)).length !== 3 || JSON.stringify(boundTargets) !== JSON.stringify(['kernel/operation', 'kernel/types', 'kernel/wsdl-types'])) {
-    problems.push(`${bind}: imports ${JSON.stringify(specifiers(tree.code(bind)))} (resolved to ${JSON.stringify(boundTargets)}) instead of exactly kernel/operation, kernel/types and kernel/wsdl-types that exist`);
+  if (staticSpecifiers(tree.text(bind)).length !== 3 || JSON.stringify(boundTargets) !== JSON.stringify(['kernel/operation', 'kernel/types', 'kernel/wsdl-types'])) {
+    problems.push(`${bind}: imports ${JSON.stringify(staticSpecifiers(tree.text(bind)))} (resolved to ${JSON.stringify(boundTargets)}) instead of exactly kernel/operation, kernel/types and kernel/wsdl-types that exist`);
   }
-  const imported = specifiers(tree.code(index));
+  const imported = staticSpecifiers(tree.text(index));
   const expected = operationModules(tree).map((name) => `./${name}`);
   if (JSON.stringify(imported) !== JSON.stringify(expected)) problems.push(`${index}: imports ${JSON.stringify(imported)} instead of exactly the operation modules ${JSON.stringify(expected)}`);
   if (JSON.stringify(imported) !== JSON.stringify([...imported].sort())) problems.push(`${index}: the imports are not in alphabetical order`);

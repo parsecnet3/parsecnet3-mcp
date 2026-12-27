@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseWsdlTypes, WSDL_SHA256 } from '../scripts/gen-wsdl-types.ts';
 import { compileTypes } from '../src/kernel/types.ts';
+import { moduleReferences } from './helpers/module-syntax.ts';
 import { KEY_FIELD_RULES, WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 import { independentDecls, MS, NS, q, schema } from './fixtures/kernel-xsd/wsdl-declarations.ts';
 
@@ -89,7 +90,7 @@ test('KEY_FIELD_RULES: Session.SessionID — ключ сеанса; RootOrgUnitI
 test('сгенерированный файл: LF без CR; без дат, путей и абсолютных адресов; лист без импортов; генератор без WSDL и с лишними флагами — код 2 (сравнение с пересборкой — второй контур)', () => {
   assert.ok(!GENERATED.includes('\r') && GENERATED.endsWith('\n') && !GENERATED.endsWith('\n\n'));
   assert.doesNotMatch(GENERATED, /[A-Za-z]:\\\\|\/Users\/|\b20\d\d-\d\d-\d\d\b|node_modules/, 'ни путей, ни дат');
-  assert.doesNotMatch(GENERATED, /\bimport\b/, 'сгенерированный файл — лист без импортов');
+  assert.deepEqual(moduleReferences(GENERATED), [], 'сгенерированный файл — лист без импортов, реэкспортов, import() и require');
   const missing = spawnSync(process.execPath, [SCRIPT, '--check'], { encoding: 'utf8' });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /--wsdl <path> is required/);

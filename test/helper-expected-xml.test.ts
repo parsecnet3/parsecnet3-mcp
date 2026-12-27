@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { moduleReferences } from './helpers/module-syntax.ts';
 import { ENVELOPE_NS, NS, XSI, el, envelope, escapeAttr, escapeText, expectedHeaders, fault, request, response, serialize } from './helpers/expected-xml.ts';
 
 const soap = 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -46,6 +47,6 @@ test('SOAP 1.2: пространство конверта, заголовки в
 
 test('независимость: построитель не импортирует код src/', async () => {
   const text = await readFile(new URL('./helpers/expected-xml.ts', import.meta.url), 'utf8');
-  const code = text.replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(code, /\bimport\b|\brequire\s*\(/);
+  // Ссылки на модули читаются по узлам синтаксического дерева: ни импорта, ни реэкспорта, ни import(), require и createRequire.
+  assert.deepEqual(moduleReferences(text), []);
 });

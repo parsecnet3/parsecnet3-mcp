@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
+import { dynamicLoads } from './helpers/module-syntax.ts';
 import { KERNEL_DEPS, builtin, builtinImportProblems, fileOf, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, specifiers } from './helpers/source-gates.ts';
 
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
@@ -20,7 +21,6 @@ const code = async (f) => {
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return tree.code(file);
 };
-const dynamicOrRequire = /\bimport\s*\(|\brequire\s*\(|\bcreateRequire\b/;
 
 test('извлечение импортов: оба вида кавычек, побочные, реэкспорты и bare-имена нормализуются (самопроверка правила)', () => {
   const samples = [
@@ -34,8 +34,9 @@ test('извлечение импортов: оба вида кавычек, п�
   for (const [text, expected] of samples) assert.deepEqual(specifiers(text), expected, text);
   assert.deepEqual(['node:fs', 'fs', 'fs/promises', 'node:fs/promises', 'node:https', 'https'].map(builtin), ['fs', 'fs', 'fs', 'fs', 'https', 'https']);
   assert.equal(builtin('./fs.mjs'), null);
-  assert.match("await import('node:https')", dynamicOrRequire);
-  assert.match("const r = require('fs')", dynamicOrRequire);
+  // Загрузка модуля не через статический импорт читается по узлам синтаксического дерева: вызов `import()`, `require` и имя `createRequire`; слова в строке или комментарии — нет.
+  for (const text of ["await import('node:https')", "const r = require('fs')", "import { createRequire } from 'node:module';", "const m: typeof import('node:fs') = x;", "const r = module.require('fs')"]) assert.ok(dynamicLoads(text).length > 0, text);
+  for (const text of ["const a = 'import(\"x\") require(y) createRequire';", '// import("x")\n/* require("y") */\nexport const b = 1;', 'const t = `import("x") ${1} require(1)`;', 'const re = /import\\(x\\)/;']) assert.deepEqual(dynamicLoads(text), [], text);
 });
 
 test('встроенные модули: http/https/tls — только kernel/transport; fs — только kernel/config-file; сокетов/DNS — нигде; tls — лишь именованный getCACertificates', async () => {
