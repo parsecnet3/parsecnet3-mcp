@@ -91,6 +91,7 @@ test('сгенерированный файл: LF без CR; без дат, пу
   assert.ok(!GENERATED.includes('\r') && GENERATED.endsWith('\n') && !GENERATED.endsWith('\n\n'));
   assert.doesNotMatch(GENERATED, /[A-Za-z]:\\\\|\/Users\/|\b20\d\d-\d\d-\d\d\b|node_modules/, 'ни путей, ни дат');
   assert.deepEqual(moduleReferences(GENERATED), [], 'сгенерированный файл — лист без импортов, реэкспортов, import() и require');
+  assert.doesNotMatch(GENERATED, /\bimport\b/, 'сгенерированный файл — лист без импортов (прежнее текстовое правило)');
   const missing = spawnSync(process.execPath, [SCRIPT, '--check'], { encoding: 'utf8' });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /--wsdl <path> is required/);

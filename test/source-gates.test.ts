@@ -7,7 +7,8 @@ import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
-import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, codeRuleHits, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, processEnvWrites, processUses, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
+import { blankComments, dynamicLoads } from './helpers/module-syntax.ts';
+import { type CodeRule, type SourceTree, KERNEL_MODULES, astRuleHits, builtin, builtinImportProblems, codeRuleHits, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, loadsModule, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, processEnvWrites, processUses, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
 
 /** Чистое дерево в расширении `.ts`: транспорт вправе брать http/https и getCACertificates, настройки файла — fs, модуль операции — только ./declare. */
 const CLEAN: Record<string, string> = {
@@ -482,9 +483,16 @@ test('правила графа и гигиены читают дерево ра
     assert.deepEqual(kernelGraphProblems(loaded), []);
     assert.deepEqual(edgesOf(loaded, 'kernel/errors.ts'), []);
   });
-  withTree(tree({ 'kernel/errors.ts': harmless }), (root) => {
+  // Правила гигиены — объединение прежних текстовых правил и дерева: слова в комментариях (и знаки комментария в строках) не срабатывают ни там, ни там; слова в строках прежние текстовые правила видели всегда (так и оставлено), дерево — нет.
+  const commentsOnly = "const open = '/*';\n// import('./annotations.ts'); require('fs'); createRequire; eval(s); process.exit(1)\n/* new Function('x'); fetch(u); x.connect(1); import 'node:vm' */\nexport const errors = 1;\nconst close = '*/';\n";
+  withTree(tree({ 'kernel/errors.ts': commentsOnly }), (root) => {
     const loaded = loadSourceTree(root);
     assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+  });
+  withTree(tree({ 'kernel/errors.ts': harmless }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.ok(builtinImportProblems(loaded).includes('kernel/errors.ts: dynamic import or require'), 'слова в строках: прежнее текстовое правило срабатывало и срабатывает');
+    assert.deepEqual(dynamicLoads(harmless), [], 'дерево слова в строке загрузкой не считает');
   });
   // Правила запрещённого кода и встроенных модулей: `import()`, `require`, `createRequire`, запрещённый модуль и `eval`, спрятанные между строками с /* и */ или после «; //» внутри строки.
   const bad: Record<string, [string, RegExp, RegExp | null]> = {
@@ -504,11 +512,12 @@ test('правила графа и гигиены читают дерево ра
       if (builtinRule !== null) assert.ok(builtinImportProblems(loaded).some((line) => builtinRule.test(line)), `${name}: ${builtinImportProblems(loaded).join(' | ') || 'нет замечаний'}`);
     });
   }
-  // Ложных срабатываний нет и тут: те же слова в строках, шаблонах и комментариях.
-  withTree(tree({ 'kernel/session.ts': "const a = 'import(\"node:fs\") require(\"fs\") createRequire node:child_process eval( new Function(';\nconst t = `import 'node:vm' process.exit(1) fetch(u)`;\n// import 'node:net'\n/* eval( new Function( */\nexport const session = 1;\n" }), (root) => {
+  // Слова в комментариях не срабатывают; слова в строках и шаблонах дерево не считает (прежние текстовые правила их видели и видят, см. выше).
+  withTree(tree({ 'kernel/session.ts': "const open = '/*';\n// import 'node:net' eval( new Function( createRequire\n/* import 'node:vm' process.exit(1) fetch(u) */\nexport const session = 1;\nconst close = '*/';\n" }), (root) => {
     const loaded = loadSourceTree(root);
     assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
   });
+  assert.deepEqual(astRuleHits("const a = 'eval( new Function(';\nconst t = `process.exit(1) fetch(u)`;\n", ['eval', 'new Function', 'fetch', 'dangerous process.*']), []);
 });
 
 /** Дерево, в котором в тексте одного файла заменена строка: в памяти, ничего не записывается и не копируется (настоящий `src/` только читается). */
@@ -566,10 +575,13 @@ test('альтернативная загрузка: import x = require(), requi
       assert.ok(problems.includes('kernel/refs.ts: dynamic import or require'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
     });
   }
-  // Положительный контроль: те же слова в строках, шаблонах и комментариях, и обычные ключи.
-  withTree(tree({ 'kernel/refs.ts': "export const a = [\"holder['createRequire']\", `holder['require']('x')`, \"import x = require('y')\"];\n// import x = require('./shared.ts'); holder['createRequire']\nexport const b = { require: 1, createRequireAll: 2 }['require'];\n" }), (root) => {
+  // Положительный контроль: слова в комментариях и обычные ключи не срабатывают; слова в строках и шаблонах прежнее текстовое правило видело всегда (так и оставлено), дерево — нет.
+  const words = "export const a = [\"holder['createRequire']\", `holder['require']('x')`, \"import x = require('y')\"];\n";
+  withTree(tree({ 'kernel/refs.ts': "// import x = require('./shared.ts'); holder['createRequire']\nexport const b = { requireAll: 1, other: 2 }['requireAll'];\n" }), (root) => {
     assert.deepEqual(builtinImportProblems(loadSourceTree(root)), []);
   });
+  withTree(tree({ 'kernel/refs.ts': words }), (root) => assert.ok(builtinImportProblems(loadSourceTree(root)).includes('kernel/refs.ts: dynamic import or require'), 'прежнее текстовое правило'));
+  assert.deepEqual(dynamicLoads(words), [], 'дерево слова в строках загрузкой не считает');
 });
 
 test('node:tls и tls — один модуль: второй импорт из `tls` или `node:tls` рядом со штатным getCACertificates — отказ у обоих правил; штатный импорт один — чисто', () => {
@@ -592,11 +604,10 @@ test('node:tls и tls — один модуль: второй импорт из 
       assert.ok(builtinImportProblems(loaded).some((line) => message.test(line)), `${name}: builtinImportProblems: ${builtinImportProblems(loaded).join(' | ') || 'нет замечаний'}`);
     });
   }
-  // Штатный импорт один — чисто; тот же именованный getCACertificates под именем `tls` — тот же модуль и тоже допустим в транспорте; вне транспорта — отказ под обоими именами.
+  // Штатный импорт один — чисто; тот же getCACertificates под именем `tls` вместо `node:tls` прежнее правило не допускало (нужна точная запись с `node:tls`) и не допускает; вне транспорта — отказ под обоими именами.
   withTree(CLEAN, (root) => assert.deepEqual([...forbiddenCodeProblems(loadSourceTree(root)), ...builtinImportProblems(loadSourceTree(root))], []));
   withTree(tree({ 'kernel/transport.ts': transport.replace("'node:tls'", "'tls'") }), (root) => {
-    const loaded = loadSourceTree(root);
-    assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+    assert.ok(builtinImportProblems(loadSourceTree(root)).some((line) => message.test(line)));
   });
   for (const spec of ['tls', 'node:tls']) {
     withTree(tree({ 'kernel/refs.ts': `import { getCACertificates } from '${spec}';\nexport const r = getCACertificates;\n` }), (root) => {
@@ -650,12 +661,20 @@ test('eval, new Function, process.* и сетевые вызовы читают�
     'слова в шаблоне': 'export const a = `eval(s) new Function(1) process.exit(1) fetch(u) .connect(2) ${1}`;\n',
     'слова в комментариях': "// eval(s) new Function('x') process.exit(1) fetch(u) x.connect(1)\n/* eval(s); process . exit(2); new Function(1) */\nexport const a = 1;\n",
     'слова в регулярном выражении': 'export const a = /eval\\(|new\\s+Function\\(|process\\.exit|fetch\\(|\\.connect\\(/;\n',
-    'знак комментария в строке и слова в соседней': "const open = '/*';\nexport const a = 'process.exit(1) eval(x)';\nconst close = '*/';\n",
+    'знак комментария в строке и слова в комментарии после неё': "const open = '/*';\n// process.exit(1) eval(x)\nexport const a = 1;\nconst close = '*/';\n",
     'похожие имена и безопасные свойства': 'export const a = { exitCode: 0, kill: 1, fetchAll: 2, connectTo: 3, evaluate: 4 };\nexport const b = process.argv;\nexport const c = (p: { exit: number }): number => p.exit;\n',
   };
-  for (const [name, text] of Object.entries(quiet)) {
+  const ALL: CodeRule[] = ['eval', 'new Function', 'fetch', 'XMLHttpRequest or WebSocket', '.connect(', 'dangerous process.*'];
+  // Слова в комментариях, регулярных выражениях и похожие имена не срабатывают ни по тексту, ни по дереву.
+  for (const [name, text] of Object.entries(quiet).filter(([key]) => key !== 'слова в строках' && key !== 'слова в шаблоне')) {
     withTree(tree({ 'kernel/refs.ts': text }), (root) => assert.deepEqual(forbiddenCodeProblems(loadSourceTree(root)), [], name));
-    assert.deepEqual(codeRuleHits(text, ['eval', 'new Function', 'fetch', 'XMLHttpRequest or WebSocket', '.connect(', 'dangerous process.*']), [], name);
+    assert.deepEqual(codeRuleHits(text, ALL), [], name);
+  }
+  // Слова в строках и шаблонах: дерево их не считает (положительный контроль чтения по узлам), прежнее текстовое правило видело их всегда — так и оставлено.
+  for (const key of ['слова в строках', 'слова в шаблоне']) {
+    const text = quiet[key] ?? '';
+    assert.deepEqual(astRuleHits(text, ALL), [], key);
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => assert.notDeepEqual(forbiddenCodeProblems(loadSourceTree(root)), [], `${key}: унаследованное срабатывание текстового правила`));
   }
   // Обращения к process для правил окружения и stdout: те же формы, что и для опасных свойств.
   assert.deepEqual(processUses("run(process.argv, process . env, process?.['stdout'], globalThis.process.env);").map((use) => use.name), ['argv', 'env', 'stdout', 'env']);
@@ -694,9 +713,68 @@ test('сетевые имена через литеральный ключ и cr
   }
   // Контроли: строки-значения и ключи, не являющиеся этими именами, ничего не нарушают.
   const quiet = "export const a = ['WebSocket', 'XMLHttpRequest', 'createConnection', \"createRequire\", { k: `WebSocket` }];\nexport const b = (h: Record<string, () => void>): void => h['WebSocketLike']?.();\n";
-  withTree(tree({ 'kernel/refs.ts': quiet }), (root) => {
+  // Дерево слова-значения не считает; прежнее текстовое правило видело (и видит) их в строках, так и оставлено.
+  assert.deepEqual(astRuleHits(quiet, ['XMLHttpRequest or WebSocket', 'createConnection']), []);
+  assert.deepEqual(dynamicLoads(quiet), []);
+  withTree(tree({ 'kernel/refs.ts': quiet }), (root) => assert.ok(forbiddenCodeProblems(loadSourceTree(root)).includes('kernel/refs.ts: a network call')));
+  // Комментарий со словами и ключ, не являющийся этими именами, не нарушают ничего.
+  withTree(tree({ 'kernel/refs.ts': "// WebSocket XMLHttpRequest createConnection createRequire\nexport const b = (h: Record<string, () => void>): void => h['other']?.();\n" }), (root) => {
     const loaded = loadSourceTree(root);
     assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
   });
-  assert.deepEqual(codeRuleHits(quiet, ['XMLHttpRequest or WebSocket', 'createConnection']), []);
+});
+
+test('гейты — объединение прежних текстовых правил и дерева: всё, что отклоняло прежнее правило, отклоняется и теперь; дерево добавляет формы, которых текст не видел', () => {
+  // Каждая из форм ниже отклонялась прежними правилами (a43575b и origin/main: текст) и должна отклоняться и теперь.
+  const network: Record<string, string> = {
+    'import { "WebSocket" as W } from': "import { \"WebSocket\" as W } from 'node:x';\nexport const a = W;\n",
+    'import { "XMLHttpRequest" as X } from': "import { \"XMLHttpRequest\" as X } from 'node:x';\nexport const a = X;\n",
+    'export { "WebSocket" as W } from': "export { \"WebSocket\" as W } from 'node:x';\n",
+    'export { w as "WebSocket" } from': "export { w as \"WebSocket\" } from 'node:x';\n",
+    'const { "WebSocket": W } = globalThis': "const { \"WebSocket\": W } = globalThis as any;\nexport const a = new W('ws://x');\n",
+    'const { "XMLHttpRequest": X } = globalThis': "const { \"XMLHttpRequest\": X } = globalThis as any;\nexport const a = new X();\n",
+    'new holder.connect()': 'declare const holder: any;\nexport const a = new holder.connect();\n',
+    'new holder?.connect()': 'declare const holder: any;\nexport const a = new holder?.connect();\n',
+    "new holder['connect']() (только дерево)": "declare const holder: any;\nexport const a = new holder['connect']();\n",
+  };
+  for (const [name, text] of Object.entries(network)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => {
+      const problems = forbiddenCodeProblems(loadSourceTree(root));
+      assert.ok(problems.includes('kernel/refs.ts: a network call'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  const names: Record<string, string> = {
+    'import { "createConnection" as c } from': "import { \"createConnection\" as c } from 'node:x';\nexport const a = c;\n",
+    'const { "createConnection": c } = s': "const { \"createConnection\": c } = s as any;\nexport const a = c;\n",
+  };
+  for (const [name, text] of Object.entries(names)) assert.deepEqual(codeRuleHits(text, ['createConnection']), ['createConnection'], name);
+  assert.deepEqual(astRuleHits('import { "WebSocket" as W } from \'node:x\';\nconst { "XMLHttpRequest": X } = g;\nexport { w as "createConnection" } from \'y\';', ['XMLHttpRequest or WebSocket', 'createConnection']), ['XMLHttpRequest or WebSocket', 'createConnection'], 'дерево читает строковые имена в узлах импорта, реэкспорта и деструктуризации');
+  assert.deepEqual(astRuleHits("declare const holder: any;\nexport const a = new holder.connect();\nexport const b = new holder['connect']();\n", ['.connect(']), ['.connect('], 'new с точкой и с []: вызов и `new`');
+  const loads: Record<string, string> = {
+    'new require(x)': "export const a = new require('x');\n",
+    'new holder.require(x)': "declare const holder: any;\nexport const a = new holder.require('x');\n",
+    "new holder['require'](x) (только дерево)": "declare const holder: any;\nexport const a = new holder['require']('x');\n",
+    'const { "createRequire": make } = m': "declare const m: any;\nconst { \"createRequire\": make } = m;\nexport const a = make;\n",
+    'export { make as "createRequire" } from': "export { make as \"createRequire\" } from './shared.ts';\n",
+    'export { "createRequire" as make } from': "export { \"createRequire\" as make } from './shared.ts';\n",
+    'import { "createRequire" as make } from': "import { \"createRequire\" as make } from './shared.ts';\nexport const a = make;\n",
+  };
+  for (const [name, text] of Object.entries(loads)) {
+    withTree(tree({ 'kernel/refs.ts': text, 'kernel/shared.ts': 'export const other = 1;\n' }), (root) => {
+      const problems = builtinImportProblems(loadSourceTree(root));
+      assert.ok(problems.includes('kernel/refs.ts: dynamic import or require'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+    assert.equal(loadsModule(text), true, name);
+  }
+  for (const text of ["export const a = new require('x');\n", "declare const holder: any;\nexport const a = new holder['require']('x');\n", "declare const m: any;\nconst { \"createRequire\": make } = m;\n", "export { make as \"createRequire\" } from './shared.ts';\n"]) assert.ok(dynamicLoads(text).length > 0, `дерево: ${text}`);
+  // Контроли дерева: ключ `require` в деструктуризации — не загрузка, `new` без member-имени connect — не сетевой вызов.
+  assert.deepEqual(dynamicLoads("declare const m: any;\nconst { \"require\": r } = m;\nexport const a = r;\n"), []);
+  assert.deepEqual(astRuleHits('export const a = new Socket();\nexport const b = new holder.other();\n', ['.connect(']), []);
+  // Прежнее текстовое правило остаётся: слово в строке, шаблоне или регулярном выражении было нарушением и осталось им; комментарий — нет (знак комментария в строке комментарием не считается).
+  withTree(tree({ 'kernel/refs.ts': "const open = '/*';\nexport const a = 'x.connect(1)';\nconst close = '*/';\n" }), (root) => assert.ok(forbiddenCodeProblems(loadSourceTree(root)).includes('kernel/refs.ts: a network call'), 'слово в строке после знака комментария в строке'));
+  withTree(tree({ 'kernel/refs.ts': "export const a = 1; // x.connect(1) fetch(u) eval(s) process.exit(1)\n/* x.connect(1) */\n" }), (root) => assert.deepEqual(forbiddenCodeProblems(loadSourceTree(root)), [], 'слова в комментариях'));
+  // Комментарий заменяется пробелом, знак комментария в строке ничего не вырезает.
+  assert.equal(blankComments('new/**/Function(1)'), 'new Function(1)');
+  assert.equal(blankComments('a // b\nc /* d\ne */ f'), 'a  \nc   f');
+  assert.equal(blankComments("const s = '/*'; const t = \"//\"; const u = `/* ${1} */`; x /* y */ z"), "const s = '/*'; const t = \"//\"; const u = `/* ${1} */`; x   z");
 });

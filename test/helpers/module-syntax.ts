@@ -90,6 +90,18 @@ function keyOf(node: Member): string {
 }
 
 /**
+ * The names a node writes as string literals where a name stands: the imported and the exported name of an import or re-export specifier (`import { "x" as y }`, `export { y as "x" }`), the
+ * property of a destructuring (`const { "x": y } = z`), and the key of an object literal, a class or an interface member, an enum member. Not a string value anywhere else.
+ */
+function namesWrittenAsStrings(node: ts.Node): string[] {
+  const names: (ts.Node | undefined)[] = [];
+  if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) names.push(node.propertyName, node.name);
+  else if (ts.isBindingElement(node)) names.push(node.propertyName);
+  else if (ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node) || ts.isMethodSignature(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) || ts.isEnumMember(node)) names.push(node.name);
+  return names.flatMap((name) => (name !== undefined && ts.isStringLiteral(name) ? [name.text] : []));
+}
+
+/**
  * Every reference of a text to another module, in the order of the source: static imports and re-exports, `import x = require()`, dynamic `import()`, `import()` types, calls of `require`
  * (`require(…)`, `x.require(…)`, `x['require'](…)`, optional or parenthesised), and the name `createRequire` (`createRequire`, `x.createRequire`, `x['createRequire']`). Syntax errors do not stop
  * the reading: the parser recovers, and what it still recognises as a reference is reported.
@@ -102,9 +114,10 @@ export function moduleReferences(text: string): ModuleReference[] {
     else if (ts.isImportEqualsDeclaration(node)) {
       const target = node.moduleReference;
       if (ts.isExternalModuleReference(target)) found.push({ ...bare('import-equals', literal(target.expression)), typeOnly: node.isTypeOnly, shape: 'default', defaultName: node.name.text });
-    } else if (ts.isCallExpression(node)) {
-      const first = node.arguments[0];
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push(bare('dynamic-import', literal(first)));
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      // `require(…)` and `new require(…)` both load; `import(…)` is a call only.
+      const first = node.arguments?.[0];
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push(bare('dynamic-import', literal(first)));
       else {
         const callee = unwrap(node.expression);
         if ((ts.isIdentifier(callee) && callee.text === 'require') || (isMember(callee) && keyOf(callee) === 'require')) found.push(bare('require', literal(first)));
@@ -113,8 +126,8 @@ export function moduleReferences(text: string): ModuleReference[] {
       found.push(bare('import-type', ts.isLiteralTypeNode(node.argument) ? literal(node.argument.literal) : null));
     } else if (ts.isIdentifier(node) && node.text === 'createRequire') found.push(bare('create-require', null));
     else if (ts.isElementAccessExpression(node) && literal(unwrap(node.argumentExpression)) === 'createRequire') found.push(bare('create-require', null));
-    // A name written as a string in an import or re-export list (`import { "createRequire" as make } from 'x'`, `export { "createRequire" as make } from 'x'`): the name before the rename counts.
-    else if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && (node.propertyName ?? node.name).kind === ts.SyntaxKind.StringLiteral && (node.propertyName ?? node.name).text === 'createRequire') found.push(bare('create-require', null));
+    // A name written as a string where a name stands (`import { "createRequire" as make }`, `export { make as "createRequire" } from`, `const { "createRequire": make } = m`, `{ "createRequire": 1 }`): the written name counts, before and after a rename.
+    for (const name of namesWrittenAsStrings(node)) if (name === 'createRequire') found.push(bare('create-require', null));
     ts.forEachChild(node, visit);
   };
   visit(parse(text));
@@ -185,6 +198,8 @@ export function codeUses(text: string): readonly CodeUse[] {
       // A member named by a literal key is a use of that name as well (`new globalThis["WebSocket"]()`, `holder["createConnection"]()`), like `x.WebSocket`; an arbitrary string elsewhere is none.
       if (ts.isElementAccessExpression(node)) { const key = literal(unwrap(node.argumentExpression)); if (key !== null) found.push({ kind: 'name', name: key, member: false, path: [key], assigned: false }); }
     }
+    // A name written as a string where a name stands (an import or export specifier, a destructured property, an object key) is a use of that name as well.
+    for (const name of namesWrittenAsStrings(node)) found.push({ kind: 'name', name, member: false, path: [name], assigned: false });
     ts.forEachChild(node, visit);
   };
   visit(parse(text));
@@ -280,4 +295,16 @@ export function stripComments(text: string, grade: 'head' | 'all'): string {
     else if (grade === 'all' && runStart < pos && runStart > 0 && ';{}),'.includes(flat[runStart - 1] ?? '')) ranges.push({ from: runStart, to: end });
   }
   return without(flat, ranges);
+}
+
+/**
+ * The text with every comment replaced by one space. Which comments exist is decided by the syntax tree (`commentsOf`): a comment mark inside a string, a template or a regular expression
+ * is no comment and cuts nothing. A space and not nothing stands in the place of a comment, so that `new/**\/Function` does not become `newFunction`. This is the text the text rules read
+ * (see `LEGACY` in test/helpers/source-gates.ts).
+ */
+export function blankComments(text: string): string {
+  let out = '';
+  let at = 0;
+  for (const comment of commentsOf(text)) { out += `${text.slice(at, comment.pos)} `; at = comment.end; }
+  return out + text.slice(at);
 }

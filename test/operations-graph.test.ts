@@ -8,8 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
-import { dynamicLoads } from './helpers/module-syntax.ts';
-import { type CodeRule, codeRuleHits, fileOf, loadSourceTree, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
+import { type CodeRule, codeRuleHits, fileOf, loadSourceTree, loadsModule, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
 
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
@@ -57,6 +56,6 @@ test('в слое операций нет сетевых вызовов, дин�
   for (const file of layer) {
     assert.deepEqual(codeRuleHits(await text(file), banned), [], file);
     assert.doesNotMatch(await code(file), /\bnode:/, `${file}: node:`);
-    assert.deepEqual(dynamicLoads(await text(file)), [], `${file}: import(), require или createRequire`);
+    assert.equal(loadsModule(await text(file)), false, `${file}: import(), require или createRequire`);
   }
 });

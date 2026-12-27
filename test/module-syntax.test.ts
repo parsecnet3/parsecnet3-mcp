@@ -207,3 +207,28 @@ test('обращение по литеральному имени члена —
     assert.deepEqual(found, [], text);
   }
 });
+
+test('new require(), строковые имена createRequire в деструктуризации, реэкспорте и ключе объекта читаются дерево-узлом; строка-значение и другое строковое имя — нет', () => {
+  const loads: Record<string, [string, string[]]> = {
+    'new require(x)': ["export const a = new require('x');", ['require:x']],
+    'new holder.require(x)': ["export const a = new holder.require('x');", ['require:x']],
+    "new holder['require'](x)": ["export const a = new holder['require']('x');", ['require:x']],
+    'new require без скобок': ['export const a = new require;', ['require:null']],
+    'деструктуризация со строковым ключом': ['const { "createRequire": make } = m;', ['create-require:null']],
+    'реэкспорт make as "createRequire"': ["export { make as \"createRequire\" } from './shared.ts';", ['export-from:./shared.ts', 'create-require:null']],
+    'реэкспорт "createRequire" as make': ["export { \"createRequire\" as make } from './shared.ts';", ['export-from:./shared.ts', 'create-require:null']],
+    'ключ объекта': ['export const a = { "createRequire": 1 };', ['create-require:null']],
+  };
+  for (const [name, [text, expected]] of Object.entries(loads)) {
+    assert.deepEqual(kinds(text), expected, name);
+    assert.equal(dynamicLoads(text).length > 0, expected.length > 0, name);
+  }
+  for (const text of ['const { "require": r } = m;', 'const { "other": o } = m;', 'export const a = "createRequire";', "export { make as \"other\" } from './x.ts';"]) assert.deepEqual(dynamicLoads(text), [], text);
+  const used = (text: string): string[] => codeUses(text).filter((use) => use.kind === 'name').map((use) => use.name);
+  assert.ok(used("import { \"WebSocket\" as W } from 'x';").includes('WebSocket'));
+  assert.ok(used('const { "XMLHttpRequest": X } = g;').includes('XMLHttpRequest'));
+  assert.ok(used("export { w as \"createConnection\" } from 'x';").includes('createConnection'));
+  assert.ok(used('export const a = { "WebSocket": 1 };').includes('WebSocket'));
+  assert.ok(!used('export const a = "WebSocket"; export const b = [\'createConnection\'];').some((name) => name === 'WebSocket' || name === 'createConnection'));
+  assert.deepEqual(codeUses('new holder.connect(); new holder["connect"](); holder.connect();').filter((use) => use.name === 'connect' && (use.kind === 'new' || use.kind === 'call')).map((use) => use.kind), ['new', 'new', 'call']);
+});

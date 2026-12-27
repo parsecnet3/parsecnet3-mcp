@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { moduleReferences } from './helpers/module-syntax.ts';
+import { blankComments, moduleReferences } from './helpers/module-syntax.ts';
 import { ENVELOPE_NS, NS, XSI, el, envelope, escapeAttr, escapeText, expectedHeaders, fault, request, response, serialize } from './helpers/expected-xml.ts';
 
 const soap = 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -49,4 +49,6 @@ test('независимость: построитель не импортиру
   const text = await readFile(new URL('./helpers/expected-xml.ts', import.meta.url), 'utf8');
   // Ссылки на модули читаются по узлам синтаксического дерева: ни импорта, ни реэкспорта, ни import(), require и createRequire.
   assert.deepEqual(moduleReferences(text), []);
+  // И прежнее текстовое правило над текстом без комментариев: ни слова import, ни require(.
+  assert.doesNotMatch(blankComments(text), /\bimport\b|\brequire\s*\(/);
 });

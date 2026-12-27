@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
-import { fileOf, forbiddenCodeProblems, loadSourceTree, processEnvWrites, processUses, specifiers } from './helpers/source-gates.ts';
+import { fileOf, forbiddenCodeProblems, loadSourceTree, processEnvReads, specifiers, usesProcessMember, writesProcessEnv } from './helpers/source-gates.ts';
 
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
@@ -46,12 +46,12 @@ test('исходники: HTTP/S только в выделенных модул
 test('исходники: окружение процесса читается только в server (аргумент запуска), в нём не пишется', () => {
   for (const f of files) {
     const text = read(f);
-    // `process.env` читается по узлам синтаксического дерева: пробелы, комментарии между токенами, `?.` и `process['env']` его не прячут, слово в строке — не обращение.
+    // Объединение двух чтений (test/helpers/source-gates.ts): прежнее текстовое правило над текстом без комментариев И узлы синтаксического дерева (пробелы, комментарии между токенами, `?.`, `process['env']`).
     const whole = textOf(f);
-    const hits = processUses(whole, ['env']);
-    if (logicalName(f) === 'server') assert.equal(hits.length, 1, 'одно чтение окружения при запуске');
-    else assert.equal(hits.length, 0, `${f}: чтение process.env`);
-    assert.equal(processEnvWrites(whole), 0, `${f}: запись в process.env`);
+    const reads = processEnvReads(whole);
+    if (logicalName(f) === 'server') assert.equal(reads, 1, 'одно чтение окружения при запуске');
+    else assert.equal(reads, 0, `${f}: чтение process.env`);
+    assert.equal(writesProcessEnv(whole), false, `${f}: запись в process.env`);
     assert.doesNotMatch(text, /\bparseEnv\b|\bENV_KEYS\b/, `${f}: разбор окружения как настройки`);
   }
 });
@@ -65,13 +65,13 @@ test('исходники: в server.ts окружение идёт только 
   assert.match(text, /parseLaunch\(args, env, readConfigFile, readCaFile\)/);
   assert.match(text, /run\(process\.argv\.slice\(2\), process\.env\)/);
   // конфигурационный модуль окружения не читает вовсе: только переданный объект
-  assert.deepEqual(processUses(textOf('config.ts')), []);
+  assert.equal(usesProcessMember(textOf('config.ts')), false);
 });
 
 test('исходники: запись в stdout только через транспорт; журналы идут в stderr', () => {
   for (const f of files) {
     const text = read(f);
-    if (logicalName(f) !== 'server') assert.deepEqual(processUses(textOf(f), ['stdout']), [], `${f}: process.stdout`);
+    if (logicalName(f) !== 'server') assert.equal(usesProcessMember(textOf(f), ['stdout']), false, `${f}: process.stdout`);
     assert.doesNotMatch(text, /console\.(log|info|debug)\b/, `${f}: console в stdout`);
   }
 });

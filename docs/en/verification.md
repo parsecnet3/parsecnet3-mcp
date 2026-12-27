@@ -38,6 +38,6 @@ The two operations **not called** on either version were:
 
 Offline checks use local mocks and synthetic data and do not require a ParsecNET installation.
 
-Last full run: **3099** offline tests of the main contour, **241** acceptance tests on loopback, and **17** documentation checks, all passing. The second contour, a comparison with the SDK files you hold a licence for, adds **10** tests and is run separately; the check for copied excerpts, run separately against your own local notes, adds another **13** tests (one of them skips itself when the launcher runs the suite, because it starts the launcher; see [Development](development.md)).
+Last full run: **3101** offline tests of the main contour, **241** acceptance tests on loopback, and **17** documentation checks, all passing. The second contour, a comparison with the SDK files you hold a licence for, adds **10** tests and is run separately; the check for copied excerpts, run separately against your own local notes, adds another **13** tests (one of them skips itself when the launcher runs the suite, because it starts the launcher; see [Development](development.md)).
 
 See the [contribution guide](../../CONTRIBUTING.md) for the public commands and the [verification decision](../adr/0006-verification-tracks.en.md) for the distinction between public mock-based checks and local SDK comparison.

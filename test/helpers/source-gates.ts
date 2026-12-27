@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { listSourceFiles, logicalName } from '../../scripts/lib/source-files.ts';
-import { type CodeUse, type ModuleReference, codeUses, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './module-syntax.ts';
+import { type CodeUse, type ModuleReference, blankComments, codeUses, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './module-syntax.ts';
 
 /** A source directory: its files (with their real extensions, `/`-separated, sorted) and the readers of a file: the whole text, and the text without comments in two grades. */
 export interface SourceTree {
@@ -51,38 +51,72 @@ const KERNEL_PROCESS = ['env', 'stdout', 'stderr', 'stdin', ...DANGEROUS_PROCESS
 const ownerOf = (use: CodeUse): string | undefined => use.path[use.path.length - 2];
 const isMemberOf = (use: CodeUse, owner: string, names: readonly string[] | null): boolean => use.kind === 'member' && use.name !== '[]' && ownerOf(use) === owner && (names === null || names.includes(use.name));
 
+/** Between a callee and its `(`: white space (and `// comments`, which the text rules no longer see: comments are blanked first). The pattern of the earlier text rules, kept as it was. */
+const GAP = String.raw`(?:\s|//[^\n]*(?:\n|$))*`;
+
 /**
- * What the hygiene rules forbid in code, as a test of one use of a name (`CodeUse`, read from the syntax tree by test/helpers/module-syntax.ts). A rule is no text search: spaces, comments
- * between the tokens (`new/**\/Function(…)`, `process . exit(…)`), `?.` (`fetch?.(…)`, `process?.exit`) and a literal key (`process['exit']`, `x['connect'](…)`) change nothing, and a word in a string,
- * a template, a regular expression or a comment is no use.
+ * What the hygiene rules forbid in code. Every rule is the UNION of two readings, and the text breaks the rule when EITHER does:
+ *  • `text`: the regular expression the rule has always had (origin/main and a43575b, the broadest of the variants that the gates used), applied to the text with its comments blanked by the
+ *    syntax tree (`blankComments`: a comment mark in a string is no comment, and a space stands in the place of a comment, so `new/**\/Function` is not glued together). It sees a word wherever it
+ *    stands, a string included, exactly as it always did; a false alarm of that kind is old and is left as it is. Nothing the earlier rule rejected can be let through by the syntax tree;
+ *  • `ast`: a test of one use of a name (`CodeUse`, read from the syntax tree by test/helpers/module-syntax.ts), which adds what a text search never saw: spaces, comments between the tokens
+ *    (`process . exit(…)`), `?.` (`fetch?.(…)`, `process?.exit`), a literal key (`process['exit']`, `x['connect'](…)`, `new globalThis["WebSocket"]()`), a name written as a string in a
+ *    specifier or a destructuring, `new x.connect()`. A word in a string, a template, a regular expression or a comment is no use for this reading.
  */
+interface Rule { readonly text: RegExp; readonly ast: (use: CodeUse) => boolean }
 export const CODE_RULES = {
-  'eval': (use) => use.kind === 'call' && use.name === 'eval',
-  'new Function': (use) => use.kind === 'new' && use.name === 'Function' && !use.member,
-  'fetch': (use) => use.kind === 'call' && use.name === 'fetch',
-  'XMLHttpRequest or WebSocket': (use) => use.kind === 'name' && (use.name === 'XMLHttpRequest' || use.name === 'WebSocket'),
-  '.connect(': (use) => use.kind === 'call' && use.member && use.name === 'connect',
-  'createConnection': (use) => use.kind === 'name' && use.name === 'createConnection',
-  'dangerous process.*': (use) => isMemberOf(use, 'process', DANGEROUS_PROCESS),
-  'kernel process.*': (use) => isMemberOf(use, 'process', KERNEL_PROCESS),
-  'process.*': (use) => isMemberOf(use, 'process', null),
-  'console.*': (use) => isMemberOf(use, 'console', null),
-  'dns., tls., net.*': (use) => isMemberOf(use, 'dns', null) || isMemberOf(use, 'tls', null) || isMemberOf(use, 'net', ['Socket', 'connect', 'createConnection']),
-} satisfies Record<string, (use: CodeUse) => boolean>;
+  'eval': { text: new RegExp(String.raw`\beval${GAP}\(`), ast: (use) => use.kind === 'call' && use.name === 'eval' },
+  'new Function': { text: new RegExp(String.raw`new\s+Function${GAP}\(`), ast: (use) => use.kind === 'new' && use.name === 'Function' && !use.member },
+  'fetch': { text: /\bfetch\s*\(/, ast: (use) => use.kind === 'call' && use.name === 'fetch' },
+  'XMLHttpRequest or WebSocket': { text: /XMLHttpRequest|WebSocket/, ast: (use) => use.kind === 'name' && (use.name === 'XMLHttpRequest' || use.name === 'WebSocket') },
+  '.connect(': { text: /\.connect\s*\(/, ast: (use) => (use.kind === 'call' || use.kind === 'new') && use.member && use.name === 'connect' },
+  'createConnection': { text: /\bcreateConnection\b/, ast: (use) => use.kind === 'name' && use.name === 'createConnection' },
+  'dangerous process.*': { text: /\bprocess\.(binding|dlopen|kill|chdir|exit)\b/, ast: (use) => isMemberOf(use, 'process', DANGEROUS_PROCESS) },
+  'kernel process.*': { text: /\bprocess\.(?:env|stdout|stderr|stdin|binding|dlopen|kill|chdir|exit)\b/, ast: (use) => isMemberOf(use, 'process', KERNEL_PROCESS) },
+  'process.*': { text: /\bprocess\.\w+/, ast: (use) => isMemberOf(use, 'process', null) },
+  'console.*': { text: /\bconsole\.\w+/, ast: (use) => isMemberOf(use, 'console', null) },
+  'dns., tls., net.*': { text: /\bdns\.|\btls\.|\bnet\.(?:Socket|connect|createConnection)/, ast: (use) => isMemberOf(use, 'dns', null) || isMemberOf(use, 'tls', null) || isMemberOf(use, 'net', ['Socket', 'connect', 'createConnection']) },
+} satisfies Record<string, Rule>;
 
 export type CodeRule = keyof typeof CODE_RULES;
 
-/** The rules of `rules` that the text breaks, in the order given. */
+/** The rules of `rules` that the text breaks by either reading (see `CODE_RULES`), in the order given. */
 export const codeRuleHits = (text: string, rules: readonly CodeRule[]): CodeRule[] => {
+  const blank = blankComments(text);
   const uses = codeUses(text);
-  return rules.filter((rule) => uses.some(CODE_RULES[rule]));
+  return rules.filter((rule) => CODE_RULES[rule].text.test(blank) || uses.some(CODE_RULES[rule].ast));
 };
 
-/** The members of `process` the text uses (`process.env`, `process['exit']`, `globalThis.process.stdout`), one entry per use: its name and whether it is written to. `names` narrows to some names. */
+/** The rules of `rules` that the syntax tree alone finds: what the text rules add nothing to, and the controls of the syntax-tree reading (a word in a string is no use). */
+export const astRuleHits = (text: string, rules: readonly CodeRule[]): CodeRule[] => {
+  const uses = codeUses(text);
+  return rules.filter((rule) => uses.some(CODE_RULES[rule].ast));
+};
+
+/** The earlier text rule for loading a module other than by a static clause: `import(`, `require(`, the name `createRequire` (the one of `dynamicOrRequire`, with the broadest of its variants). */
+const LEGACY_LOAD = new RegExp(String.raw`\bimport${GAP}\(|\brequire\s*\(|\bcreateRequire\b`);
+const LEGACY_IMPORT_CALL = new RegExp(String.raw`\bimport${GAP}\(`);
+
+/** Whether the text loads a module other than by a static clause: the earlier text rule on the text without comments, OR the syntax tree (`dynamicLoads`: `new require()`, `x['require']()`, `import x = require()`, a name written as a string). */
+export const loadsModule = (text: string): boolean => LEGACY_LOAD.test(blankComments(text)) || dynamicLoads(text).length > 0;
+
+/** The members of `process` the syntax tree finds (`process.env`, `process['exit']`, `globalThis.process.stdout`), one entry per use: its name and whether it is written to. `names` narrows to some names. */
 export const processUses = (text: string, names: readonly string[] | null = null): { readonly name: string; readonly assigned: boolean }[] => codeUses(text).filter((use) => isMemberOf(use, 'process', names)).map((use) => ({ name: use.name, assigned: use.assigned }));
 
-/** The writes to a member of `process.env` (`process.env.X = 1`, `process.env['X'] ||= 1`, `process.env[key] = 1`). */
+/** The writes to a member of `process.env` the syntax tree finds (`process.env.X = 1`, `process.env['X'] ||= 1`, `process.env[key] = 1`). */
 export const processEnvWrites = (text: string): number => codeUses(text).filter((use) => use.kind === 'member' && use.assigned && use.path[use.path.length - 3] === 'process' && use.path[use.path.length - 2] === 'env').length;
+
+/** How many times the text reads `process.env`: the larger of the text count (`process.env` as written, comments blanked) and the count of the syntax tree. */
+export const processEnvReads = (text: string): number => Math.max((blankComments(text).match(/process\.env/g) ?? []).length, processUses(text, ['env']).length);
+
+/** Whether the text writes to a member of `process.env`: the earlier text rule (`process.env.X = …`, `process.env[…] = …`) OR the syntax tree. */
+export const writesProcessEnv = (text: string): boolean => /process\.env\s*(\.[A-Za-z_$][\w$]*|\[[^\]]*\])\s*=[^=]/.test(blankComments(text)) || processEnvWrites(text) > 0;
+
+/** Whether the text uses a member of `process` (`names`, or any when null): the earlier text rule (`process.stdout`, `process.`) OR the syntax tree. */
+export const usesProcessMember = (text: string, names: readonly string[] | null = null): boolean => new RegExp(names === null ? String.raw`process\.` : String.raw`process\.(?:${names.join('|')})`).test(blankComments(text)) || processUses(text, names).length > 0;
+
+/** The earlier text rule for the one import of `node:tls` that is allowed. */
+const LEGACY_TLS_IMPORT = /import\s*\{\s*getCACertificates\s*\}\s*from\s*'node:tls'\s*;/;
 
 const FORBIDDEN_MODULES = ['node:child_process', 'child_process', 'node:vm', 'node:worker_threads', 'node:cluster', 'node:net', 'node:http', 'node:http2', 'node:dgram', 'node:dns', 'node:tls', 'node:inspector', 'node:repl', 'node:module', 'node:os'];
 
@@ -91,17 +125,18 @@ export function forbiddenCodeProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   for (const file of tree.files) {
     const text = tree.text(file);
+    const blank = blankComments(text);
     const references = moduleReferences(text);
     const imports = staticSpecifiers(text);
     const isTransport = logicalName(file) === 'kernel/transport';
     // The explicitly allowed outgoing HTTP is in kernel/transport only; there too is the one narrow exception for node:tls, the named import getCACertificates
     // (trust of an instance = the roots of the process + the certificates of tls-ca-file); it opens no TLS connection itself. `tls` and `node:tls` are the same module.
     for (const spec of imports) if ((FORBIDDEN_MODULES.includes(spec) || isTlsModule(spec)) && !(isTransport && (spec === 'node:http' || isTlsModule(spec)))) problems.push(`${file}: forbidden module ${spec}`);
-    if (staticReferences(text).some((reference) => reference.spec !== null && isTlsModule(reference.spec) && !isGetCACertificatesImport(reference))) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
+    if (staticReferences(text).some((reference) => reference.spec !== null && isTlsModule(reference.spec) && !isGetCACertificatesImport(reference)) || (imports.includes('node:tls') && !LEGACY_TLS_IMPORT.test(blank))) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
     const hits = codeRuleHits(text, ['eval', 'new Function', 'dangerous process.*', 'fetch', 'XMLHttpRequest or WebSocket', '.connect(']);
     if (hits.includes('eval')) problems.push(`${file}: eval`);
     if (hits.includes('new Function')) problems.push(`${file}: new Function`);
-    if (references.some((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type')) problems.push(`${file}: dynamic import`);
+    if (LEGACY_IMPORT_CALL.test(blank) || references.some((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type')) problems.push(`${file}: dynamic import`);
     if (hits.includes('dangerous process.*')) problems.push(`${file}: dangerous process.*`);
     if (hits.includes('fetch') || hits.includes('XMLHttpRequest or WebSocket') || hits.includes('.connect(')) problems.push(`${file}: a network call`);
   }
@@ -124,11 +159,11 @@ export function builtinImportProblems(tree: SourceTree): string[] {
   if (transport === undefined) problems.push('kernel/transport: the module is missing');
   else {
     const tlsReferences = staticReferences(tree.text(transport)).filter((reference) => reference.spec !== null && isTlsModule(reference.spec));
-    if (!tlsReferences.some(isGetCACertificatesImport) || !tlsReferences.every(isGetCACertificatesImport)) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
+    if (!tlsReferences.some(isGetCACertificatesImport) || !tlsReferences.every(isGetCACertificatesImport) || !LEGACY_TLS_IMPORT.test(blankComments(tree.text(transport)))) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
   }
   for (const file of tree.files) {
     const text = tree.text(file);
-    if (dynamicLoads(text).length > 0) problems.push(`${file}: dynamic import or require`);
+    if (loadsModule(text)) problems.push(`${file}: dynamic import or require`);
     for (const spec of staticSpecifiers(text)) {
       const name = builtin(spec);
       if (name === null) continue;
