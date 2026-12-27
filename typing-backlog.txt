@@ -57,7 +57,6 @@ scripts/test-sdk.ts
 src/canonical.ts
 src/config.ts
 src/errors.ts
-src/kernel/annotations.ts
 src/kernel/bootstrap-assembly.ts
 src/kernel/bootstrap-internal.ts
 src/kernel/bootstrap.ts
@@ -72,9 +71,7 @@ src/kernel/config-policy.ts
 src/kernel/config-rules.ts
 src/kernel/config-schema.ts
 src/kernel/config.ts
-src/kernel/errors.ts
 src/kernel/index.ts
-src/kernel/limits.ts
 src/kernel/operation-exec.ts
 src/kernel/operation-keys.ts
 src/kernel/operation-output.ts
@@ -95,7 +92,6 @@ src/kernel/session-cycle.ts
 src/kernel/session-keys-binary.ts
 src/kernel/session-keys.ts
 src/kernel/session.ts
-src/kernel/shared.ts
 src/kernel/soap-decode.ts
 src/kernel/soap-serialize.ts
 src/kernel/soap.ts

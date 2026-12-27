@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.ts';
+import { moduleReferences } from './helpers/module-syntax.ts';
+import { loadSourceTree, localImports } from './helpers/source-gates.ts';
 import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
 import { CONTOUR_MASKS, listSourceFiles, resolveSourceModule } from '../scripts/lib/source-files.ts';
 import { ALLOWED_BINARY, auditFiles, auditPaths, auditTree, isTextPath, LABEL_EXCEPTIONS, labelFindings, labelHits, NAME_EXCEPTIONS, PROCESS_EXCEPTIONS, PROCESS_MARKERS, PRIVATE_MARKERS, walkTree } from '../scripts/lib/public-audit.ts';
@@ -18,11 +20,16 @@ test('в поставке нет альтернативных входов, вс
   const files = listSourceFiles(root, { area: 'src' }).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
   assert.ok(files.length > 0);
   const visited = new Set();
+  const srcDir = fileURLToPath(new URL('src/', root));
+  const tree = loadSourceTree(fileURLToPath(root), 'src');
   async function visit(url) {
     if (visited.has(url.href)) return;
     visited.add(url.href);
-    const text = await readFile(url,'utf8');
-    for (const [,dep] of text.matchAll(/(?:\bfrom\s+|\bimport\s*)['"](\.[^'"]+)['"]/g)) await visit(new URL(dep,url));
+    const path = relative(srcDir, fileURLToPath(url));
+    if (path.startsWith('..') || isAbsolute(path)) return; // вне src/: в обходе записан и ломает сравнение, читать его не нужно
+    // Те же рёбра, что у правил графа (test/helpers/source-gates.ts): каждый импорт разобран по собственному синтаксису; из них исключены только `import type` из contracts/kernel.d.mts
+    // (стирается до загрузки), любой иной импорт файла объявлений остаётся и ломает сравнение. Строка или комментарий с текстом такого импорта ничего не скрывает.
+    for (const { spec } of localImports(tree, path.replaceAll('\\','/'))) await visit(new URL(spec,url));
   }
   await visit(new URL(resolveSourceModule(root,'src/server'),root));
   assert.deepEqual([...visited].sort(),files.sort());
@@ -49,7 +56,7 @@ test('package.json: лицензия, закрытый пакет, без runtim
   for (const name of ['start','typecheck','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
   // Проверка типов — собственный сценарий проекта на локальном компиляторе из node_modules (не npx): он запускает его на tsconfig.json и не выводит ошибки только тех файлов, что поимённо перечислены в typing-backlog.txt (маски там нет).
   assert.equal(pkg.scripts.typecheck,'node scripts/typecheck.ts','проверка типов — сценарий проекта, компилятор локальный из node_modules, не npx');
-  assert.match(await read('scripts/typecheck.ts'),/^import ts from 'typescript';$/m,'сценарий берёт локальный пакет typescript');
+  assert.ok(moduleReferences(await read('scripts/typecheck.ts')).some(reference => reference.kind === 'import' && reference.spec === 'typescript' && reference.shape === 'default' && reference.defaultName === 'ts' && !reference.typeOnly),'сценарий берёт локальный пакет typescript');
   assert.match(await read('scripts/typecheck.ts'),/runTypecheck\(.*, ts\)/,'сценарий запускает общую проверку scripts/lib/typecheck.ts с локальным компилятором');
   assert.doesNotMatch(await read('tsconfig.json'),/"exclude"/,'очередь типизации — typing-backlog.txt, а не маска в tsconfig.json');
   // Одна проверенная маска на оба расширения в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).

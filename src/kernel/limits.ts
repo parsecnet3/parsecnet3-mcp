@@ -4,21 +4,25 @@
 // Одна таблица служит исполнению, справке и тестам. Время — только внедрённые монотонные часы; `0` отключает лишь
 // соответствующую частоту либо хранилище снимков, но не ограничение «один активный вызов». Допуск занимается синхронно (до `await`), освобождается в `finally`.
 
+import type { Admission, BudgetKey, BudgetRefusal, BudgetSpec, Budgets, KernelErrorCode, RawBudgets } from '../../contracts/kernel.d.mts';
 import { KernelError, LaunchRefusal } from './errors.ts';
 import { overTotalRefLimit, REF_LIMIT_NAMES } from './shared.ts';
 
 const MIB = 1024 * 1024;
 const MAX_REFS = 16_384;
 const WINDOW_MS = 60_000;
-const toolError = (code) => Object.freeze({ kind: 'tool_error', code });
-const refusal = (item) => Object.freeze(item);
-const spec = (flag, def, min, max, unit, refusals) => Object.freeze({ flag, default: def, min, max, unit, refusals: Object.freeze(refusals) });
+/** Строка таблицы: `BudgetSpec<K>` одного ключа (объединение по ключам — тип таблицы, как в контракте). */
+type BudgetSpecRow = { [K in BudgetKey]-?: BudgetSpec<K> }[BudgetKey];
+const toolError = (code: KernelErrorCode): BudgetRefusal => Object.freeze({ kind: 'tool_error', code });
+const refusal = (item: BudgetRefusal): BudgetRefusal => Object.freeze(item);
+const spec = <K extends BudgetKey>(flag: K, def: Budgets[K], min: number, max: number, unit: BudgetSpec['unit'], refusals: readonly BudgetRefusal[]): BudgetSpec<K> =>
+  Object.freeze({ flag, default: def, min, max, unit, refusals: Object.freeze(refusals) });
 
 /** Строки таблицы §5 (порядок — как в справке). Для `timeout-ms` `min`/`max` — диапазон КАЖДОГО элемента тройки «вход, метод, закрытие». */
-export const BUDGET_SPECS = Object.freeze([
+export const BUDGET_SPECS: readonly BudgetSpecRow[] = Object.freeze([
   spec('rate-limit-login', 12, 0, 3600, 'per_minute', [toolError('login_rate_limited')]),
   spec('rate-limit', 120, 0, 3600, 'per_minute', [toolError('rate_limited'), toolError('busy')]),
-  spec('timeout-ms', Object.freeze([15_000, 60_000, 10_000]), 1, 300_000, 'ms', [toolError('transport_timeout')]),
+  spec('timeout-ms', Object.freeze([15_000, 60_000, 10_000] as const), 1, 300_000, 'ms', [toolError('transport_timeout')]),
   spec('max-input-bytes', MIB, 1024, 16 * MIB, 'bytes', [refusal({ kind: 'protocol', rpcCode: -32600, message: 'Message too large' })]),
   spec('max-frame-bytes', 200_000, 4096, 4 * MIB, 'bytes', [toolError('frame_limit'), refusal({ kind: 'protocol', rpcCode: -32603, message: 'Response too large' })]),
   spec('max-soap-request', 4 * MIB, 1024, 32 * MIB, 'bytes', [toolError('soap_request_limit')]),
@@ -32,59 +36,70 @@ export const BUDGET_SPECS = Object.freeze([
   spec('ref-ttl', 1800, 1, 86_400, 's', [toolError('ref_expired')]),
   spec('max-service-message-bytes', 4096, 1, 65_536, 'bytes', [refusal({ kind: 'warning', code: 'service_message_omitted' })]),
 ]);
-const SPEC_BY_FLAG = new Map(BUDGET_SPECS.map((row) => [row.flag, row]));
+const SPEC_BY_FLAG = new Map<string, BudgetSpecRow>(BUDGET_SPECS.map((row): [string, BudgetSpecRow] => [row.flag, row]));
 
-const invalid = (flag) => new LaunchRefusal({ code: 'invalid_value', flag });
+const invalid = (flag: string): LaunchRefusal => new LaunchRefusal({ code: 'invalid_value', flag });
 /** Целое число: JSON-число либо десятичная строка CLI (без знака, пробелов и степеней). */
-function toInteger(value) {
+function toInteger(value: unknown): number {
   if (typeof value === 'number') return Number.isSafeInteger(value) ? value : NaN;
   if (typeof value === 'string' && /^\d{1,15}$/.test(value)) return Number(value);
   return NaN;
 }
-const inRange = (value, row) => Number.isInteger(value) && value >= row.min && value <= row.max;
+const inRange = (value: number, row: Pick<BudgetSpecRow, 'min' | 'max'>): boolean => Number.isInteger(value) && value >= row.min && value <= row.max;
 
-function resolveTimeouts(raw, row) {
-  const parts = typeof raw === 'string' ? raw.split(',') : raw;
+function resolveTimeouts(raw: unknown, row: BudgetSpecRow): Budgets['timeout-ms'] {
+  const parts: unknown = typeof raw === 'string' ? raw.split(',') : raw;
+  // Длина тройки проверяется ДО чтения элементов и до вызова `map` (как в исходном коде): элемент-геттер или собственный `map` чужой массив не обходят.
   if (!Array.isArray(parts) || parts.length !== 3) throw invalid(row.flag);
-  const values = parts.map(toInteger);
+  const values: number[] = parts.map(toInteger);
   if (!values.every((value) => inRange(value, row))) throw invalid(row.flag);
-  return Object.freeze(values);
+  return Object.freeze(values) as Budgets['timeout-ms'];   // три целых в пределах таблицы: длина проверена выше
 }
+
+type MutableBudgets = { -readonly [K in BudgetKey]?: Budgets[K] };
+/** Запись значения по ключу строки таблицы (тип значения — по ключу; неопределённого значения не бывает). */
+const put = <K extends BudgetKey>(out: MutableBudgets, key: K, value: NonNullable<Budgets[K]>): void => { out[key] = value; };
 
 /** Сырые значения CLI/файла → полный набор бюджетов. Неизвестный ключ — `unknown_flag` (без имени); недопустимое значение — `invalid_value` с именем флага. */
-export function resolveBudgets(raw = {}) {
+export function resolveBudgets(raw: RawBudgets = {}): Budgets {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new TypeError('resolveBudgets: нужен объект');
   for (const key of Object.keys(raw)) if (!SPEC_BY_FLAG.has(key)) throw new LaunchRefusal({ code: 'unknown_flag' });
-  const out = {};
+  const out: MutableBudgets = {};
   for (const row of BUDGET_SPECS) {
     if (!Object.hasOwn(raw, row.flag) || raw[row.flag] === undefined) {
-      if (row.default !== undefined) out[row.flag] = row.default;
+      if (row.default !== undefined) put(out, row.flag, row.default);
       continue;
     }
-    if (row.flag === 'timeout-ms') { out[row.flag] = resolveTimeouts(raw[row.flag], row); continue; }
+    if (row.flag === 'timeout-ms') { put(out, row.flag, resolveTimeouts(raw[row.flag], row)); continue; }
     const value = toInteger(raw[row.flag]);
     if (!inRange(value, row)) throw invalid(row.flag);
-    out[row.flag] = value;
+    put(out, row.flag, value);
   }
-  const over = overTotalRefLimit(out);
+  // Полнота: каждая строка таблицы либо имеет значение по умолчанию (записано выше), либо необязательна (пределы по видам); тип `Budgets` назначается здесь один раз.
+  const budgets = out as Budgets;
+  const over = overTotalRefLimit(budgets);
   if (over !== undefined) throw invalid(over);
-  return Object.freeze(out);
+  return Object.freeze(budgets);
 }
 
-const refuse = (code, name, max, actual) => new KernelError({ code, phase: 'validate', outcome: null, closeState: 'not_attempted', ...(name === undefined ? {} : { limit: { name, max, actual } }) });
+function refuse(code: KernelErrorCode): KernelError;
+function refuse(code: KernelErrorCode, name: string, max: number, actual: number): KernelError;
+function refuse(code: KernelErrorCode, name?: string, max?: number, actual?: number): KernelError {
+  return new KernelError({ code, phase: 'validate', outcome: null, closeState: 'not_attempted', ...(name === undefined || max === undefined || actual === undefined ? {} : { limit: { name, max, actual } }) });
+}
 
 /** Скользящее окно стартов: хранит метки времени не дольше окна. `limit === 0` — частота отключена. */
 function createWindow() {
-  const stamps = [];
+  const stamps: number[] = [];
   return {
-    prune(now) { while (stamps.length > 0 && now - stamps[0] >= WINDOW_MS) stamps.shift(); },
-    size: () => stamps.length,
-    add(now) { stamps.push(now); },
+    prune(now: number): void { for (let first = stamps[0]; first !== undefined && now - first >= WINDOW_MS; first = stamps[0]) stamps.shift(); },
+    size: (): number => stamps.length,
+    add(now: number): void { stamps.push(now); },
   };
 }
 
 /** Допуск: один активный вызов, скользящие окна стартов и внутренних входов; проверки идут до записи любого счётчика (отказ ничего не расходует). */
-export function createAdmission({ budgets, now }) {
+export function createAdmission({ budgets, now }: { readonly budgets: Budgets; readonly now: () => number }): Admission {
   if (budgets === null || typeof budgets !== 'object' || typeof now !== 'function') throw new TypeError('createAdmission: нужны budgets и now');
   const starts = createWindow();
   const logins = createWindow();
@@ -93,7 +108,7 @@ export function createAdmission({ budgets, now }) {
   // Часы обязаны быть монотонными; на случай сбоя время не идёт назад, окно не «омолаживается».
   const tick = () => { const value = now(); last = Number.isFinite(value) && value > last ? value : last; return last; };
   return Object.freeze({
-    enter({ internalLogin } = {}) {
+    enter({ internalLogin }: { readonly internalLogin?: boolean } = {}): () => void {
       if (active) throw refuse('busy');
       const at = tick();
       starts.prune(at);

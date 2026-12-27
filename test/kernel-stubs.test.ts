@@ -9,6 +9,8 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runObserved } from '../acceptance/helpers/observed-child.ts';
 import * as kernel from '../src/kernel/index.ts';
+import { blankComments, glueComments } from './helpers/module-syntax.ts';
+import { referenceProblems } from './helpers/source-gates.ts';
 import { ABSENT, createFrameContext, isAbsent, isManagedSlot, managedSlot } from '../src/kernel/shared.ts';
 
 const dir = (p) => new URL(p, import.meta.url);
@@ -139,10 +141,19 @@ test('модули ядра и индекс не имеют побочных э�
 });
 
 test('реестр и shared импортируют только допустимое', async () => {
-  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts (shared — по-прежнему ничего)
-  for (const [f, allowed] of [['kernel/shared.ts', []], ['registry.ts', ['./operations/index.ts', './operations/bind.ts']]]) {
-    const code = (await readFile(dir(`../src/${f}`), 'utf8')).replace(/^\s*\/\/.*$/gm, '');
-    assert.deepEqual([...code.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]), allowed, f);
+  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts; shared — ничего, кроме одного `import type` из контракта (стирается до загрузки).
+  // Ссылки на модули читаются по узлам синтаксического дерева (test/helpers/module-syntax.ts), тем же анализатором, что у правил графа: записи `from'x'`, переносы строк, комментарии между частями,
+  // `import()`, `require`, `createRequire` и реэкспорты ничего не скрывают. Остаток после вычета разрешённого контрактного импорта должен совпасть с перечнем ровно.
+  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 0]]) {
+    const text = await readFile(dir(`../src/${f}`), 'utf8');
+    assert.deepEqual(referenceProblems(f, text, allowed, contractImports), [], f);
+    // И прежнее текстовое правило (список спецификаторов после `from` и `import` в тексте без комментариев): ровно разрешённые, включая единственный `import type` контракта у shared.
+    const expected: string[] = (allowed as string[]).map((item: string) => item.slice('import:'.length));
+    // Список читается в обоих текстах без комментариев (пробел на месте комментария и вырезанный комментарий): оба должны совпасть с разрешённым.
+    for (const reading of [blankComments(text), glueComments(text)]) {
+      const legacy = [...reading.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
+      assert.deepEqual(legacy, [...(contractImports === 1 ? ['../../contracts/kernel.d.mts'] : []), ...expected], `${f}: прежнее текстовое правило`);
+    }
   }
 });
 
