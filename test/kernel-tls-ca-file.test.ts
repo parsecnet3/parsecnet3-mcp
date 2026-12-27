@@ -148,7 +148,7 @@ test('http_ca_rejected_before_io: tls-ca-file при HTTP-адресе и без
 const BUDGETS = { 'max-soap-request': 1 << 20, 'max-soap-response': 1 << 20, 'timeout-ms': [3000, 5000, 3000] };
 const transportOf = (endpoint, tlsCa, deps) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': false, 'allow-remote-http': false, ...(tlsCa === undefined ? {} : { tlsCa }), budgets: BUDGETS }, deps);
 const ping = (post) => post({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: '"http://parsec.ru/Parsec3IntergationService/GetVersion"', body: new Uint8Array(Buffer.from(soapRequest({ version: '1.1', method: 'GetVersion' }), 'utf8')) },
-  { phase: 'method', deadlineMs: performance.now() + 5000 });
+  { phase: 'method', deadlineMs: performance.now() + 60_000 });   // верхний предел (рукопожатие TLS на загруженном раннере), а не предмет проверки
 const failed = (promise) => promise.then(() => assert.fail('ожидался отказ транспорта'), (error) => { assert.ok(error instanceof TransportFailure, 'TransportFailure'); assert.deepEqual([error.code, error.delivery, error.outcome], ['transport_failed', 'not_sent', 'not_sent']); return error; });
 
 test('transport_ca_option: ca = корни процесса (getCACertificates(default)) + сертификаты файла; без поля ca не передаётся; rejectUnauthorized и minVersion на месте', async (t) => {

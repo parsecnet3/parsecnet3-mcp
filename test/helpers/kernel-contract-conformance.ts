@@ -1,11 +1,15 @@
 // Compile-time conformance of the typed kernel modules to contracts/kernel.d.mts. Nothing here runs: `npm run typecheck` is the check, and a module that drifts from the
 // contract (an export of another type, a changed signature, a missing member) fails there with the exact difference. A module joins this file when its typing slice removes
-// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types).
+// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination).
 import type * as Contract from '../../contracts/kernel.d.mts';
 import type * as Annotations from '../../src/kernel/annotations.ts';
 import type * as Errors from '../../src/kernel/errors.ts';
 import type * as Limits from '../../src/kernel/limits.ts';
 import type * as Schema from '../../src/kernel/schema.ts';
+import type * as Operation from '../../src/kernel/operation.ts';
+import type * as Pagination from '../../src/kernel/pagination.ts';
+import type * as Refs from '../../src/kernel/refs.ts';
+import type * as Session from '../../src/kernel/session.ts';
 import type * as Shared from '../../src/kernel/shared.ts';
 import type * as Soap from '../../src/kernel/soap.ts';
 import type * as Types from '../../src/kernel/types.ts';
@@ -62,6 +66,12 @@ export type EncodeFieldsReturnsByMode = MustBeTrue<Equal<ReturnType<typeof encod
 export type BuiltInAnyEntryIsAllowed = MustBeTrue<Extends<{ readonly kind: 'any'; readonly name: Contract.QName; readonly decl: undefined }, Contract.TypeModelEntry>>;
 export type TypeModelOfTakesAnyValue = MustBeTrue<Equal<Parameters<typeof Contract.typeModelOf>, [value: unknown]>>;
 export type ValidateJsonTakesOmittableNullIssues = MustBeTrue<Equal<Parameters<typeof Contract.validateJson>[3], WeakSet<Contract.Issue> | undefined>>;
+
+// Slice E.
+export type OperationConforms = Conforms<typeof Operation, Pick<typeof Contract, 'defineOperation' | 'createExecutor'>>;
+export type RefsConforms = Conforms<typeof Refs, Pick<typeof Contract, 'createRefStore'>>;
+export type SessionConforms = Conforms<typeof Session, Pick<typeof Contract, 'createSessionEngine'>>;
+export type PaginationConforms = Conforms<typeof Pagination, Pick<typeof Contract, 'createPager'>>;
 
 export type KernelErrorConforms = Conforms<typeof Errors.KernelError, typeof Contract.KernelError>;
 export type TransportFailureConforms = Conforms<typeof Errors.TransportFailure, typeof Contract.TransportFailure>;

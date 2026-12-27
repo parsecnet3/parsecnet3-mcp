@@ -3,7 +3,7 @@
 // Потребляет: Buffer среды Node.
 
 /** UTF-16LE/BE; при сравнении всего поля допускается только представление без пропущенных байтов. */
-export function* utf16TextViews(binary, { completeOnly = false } = {}) {
+export function* utf16TextViews(binary: Uint8Array, { completeOnly = false }: { readonly completeOnly?: boolean } = {}): Generator<string, void, undefined> {
   const bytes = Buffer.from(binary.buffer, binary.byteOffset, binary.byteLength);
   for (const offset of completeOnly ? [0] : [0, 1]) {
     if (bytes.length - offset < 2) continue;
