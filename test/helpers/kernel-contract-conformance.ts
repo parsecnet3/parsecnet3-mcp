@@ -117,7 +117,7 @@ export type WireReturnsTheWrappers = MustBeTrue<Equal<ReturnType<typeof Declare.
 export type WireConforms = Conforms<Declare.Wire, Pick<Contract.OperationDeclaration, 'request' | 'response' | 'projection'>>;
 export type ConsumeEditIsTheConsumeLifecycle = MustBeTrue<Equal<ReturnType<typeof Declare.consumeEdit>, Extract<Contract.Lifecycle, { readonly action: 'consume' }>>>;
 export type SessionOpenReturnsItsProfile = MustBeTrue<Equal<ReturnType<typeof Declare.sessionOpen>, Declare.SessionOpen>>;
-export type SessionOpenConforms = Conforms<Declare.SessionOpen, Omit<Contract.OperationDeclaration, 'name' | 'titleStem' | 'description' | 'domain' | 'data' | 'check' | 'warnings'>>;
+export type SessionOpenConforms = Conforms<Declare.SessionOpen, Omit<Contract.OperationDeclaration, 'name' | 'titleStem' | 'description' | 'domain' | 'data'>>;
 export type SessionOpenWithLabelsIsStrict = Conforms<Declare.SessionOpen & Pick<Declare.Declaration, 'name' | 'titleStem' | 'description' | 'domain' | 'data'>, Declare.Declaration>;
 
 /** The labels that a profile constant carries: risk, class, effect and whether it changes data (a profile that lacks one of them leaves it to the operation). */

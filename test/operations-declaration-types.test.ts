@@ -36,7 +36,17 @@ const VALID: Record<string, string> = {
   'opener of an operator session': declaration(`${LABELS} ...sessionOpen('Probe', [field('domain', STRING, { min: 0 })]),`),
   'check and warnings with the types of the contract': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     check: Object.freeze({ result(data, args) { if (data === null || args === null) throw new Error('x'); } }), warnings: (data) => (data === null ? [{ code: 'c', message: 'm' }] : []),`),
+  'S2 references of a report and a session in the other order': declaration(`${LABELS} ...S2_READ, refs: Object.freeze([REPORT_REF, ...S2_READ.refs]),
+    ...wire('Probe', [SESSION_ID, REPORT_ID], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',`),
+  'S3 with both edit keys (person first)': declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...PERSON_EDIT_REF, ...ORG_UNIT_EDIT_REF]), ${READ_TAIL}`),
+  'S3 with both edit keys (org unit first)': declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...ORG_UNIT_EDIT_REF, ...PERSON_EDIT_REF]), ${READ_TAIL}`),
+  'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: (data: unknown, args: object) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
+    check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: readonly object[]) => (data: unknown) => fields.length > 0 && data !== null }),`),
 };
+
+/** A declaration whose callbacks take a type narrower than the one the contract passes: the check of a callback is by the parameters (a property, not a method), so each is refused. */
+const NARROW = (callbacks: string): string => declaration(`${LABELS} ...S1_READ, ${READ_TAIL} ${callbacks}`);
 
 /** Declarations that the type refuses, with a fragment of the message that names the mistake. */
 const INVALID: Record<string, [source: string, expected: RegExp]> = {
@@ -64,6 +74,18 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'a consumption of a key that is not an edit key': [declaration(`${LABELS} ...S3_WRITE, refs: PERSON_EDIT_REF, ${READ_TAIL} lifecycle: consumeEdit('session', 'sessionRef'),`), /session|kind|lifecycle/],
   'a field whose type is not a QName': [declaration(`${LABELS} ...S1_READ, ...wire('Probe', [SESSION_ID, field('id', 'guid')], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',`), /string|QName/],
   'a field option that is not a number': [declaration(`${LABELS} ...S1_READ, ...wire('Probe', [SESSION_ID, field('id', GUID, { min: '0' })], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',`), /min|string/],
+  'S2 with the report reference twice': [declaration(`${LABELS} ...S2_READ, refs: Object.freeze([...S2_READ.refs, REPORT_REF, REPORT_REF]), ${READ_TAIL}`), /reportRef/],
+  'S2 with the session reference twice': [declaration(`${LABELS} ...S2_READ, refs: Object.freeze([...S2_READ.refs, ...S2_READ.refs]), ${READ_TAIL}`), /sessionRef/],
+  'S2 with two report references and the session between them': [declaration(`${LABELS} ...S2_READ, refs: Object.freeze([REPORT_REF, ...S2_READ.refs, REPORT_REF]), ${READ_TAIL}`), /reportRef/],
+  'S3 with the person key twice': [declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...PERSON_EDIT_REF, ...PERSON_EDIT_REF]), ${READ_TAIL}`), /personEditRef/],
+  'S3 with the org unit key twice and the person key': [declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...PERSON_EDIT_REF, ...ORG_UNIT_EDIT_REF, ...ORG_UNIT_EDIT_REF]), ${READ_TAIL}`), /orgUnitEditRef/],
+  'warnings with a parameter narrower than Json (a property)': [NARROW('warnings: (data: { ID: string }) => [],'), /ID|Types of parameters/],
+  'warnings with a parameter narrower than Json (a method)': [NARROW('warnings({ ID }: { ID: string }) { return ID === \'\' ? [] : []; },'), /ID|Types of parameters/],
+  'warnings with arguments narrower than JsonObject': [NARROW('warnings: (data: unknown, args: { personID: string }) => (data === args.personID ? [] : []),'), /personID|Types of parameters/],
+  'check.result with a parameter narrower than Json': [NARROW('check: Object.freeze({ result(data: { ID: string }) { void data; } }),'), /ID|Types of parameters/],
+  'check.result with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ result: (data: unknown, args: { personID: string }) => { void data; void args; } }),'), /personID|Types of parameters/],
+  'check.input with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ input(args: { personID: string }) { void args; } }),'), /personID|Types of parameters/],
+  'captureValueReceipt that takes something else than the fields of the request': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: readonly string[]) => (data: unknown) => fields.length > 0 && data !== null }),'), /string|Types of parameters/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -122,9 +144,56 @@ test('a declaration module that left the typing backlog marks its data with `sat
   }
 });
 
-test('the transition of the conformance check ends with the typing of the operations: no module of the layer in the backlog, then no `OmitEach` in the conformance file', () => {
+/**
+ * The transition of the conformance check: while a module of the layer is untyped, `IndexConforms` compares the declarations without `check` and `warnings` (the callbacks of the untyped modules
+ * have narrower parameters than the contract), and it does so in exactly one form; when the queue of the layer is empty it is the plain comparison of `DECLARATIONS` with the contract, and nothing
+ * in the file leaves `check` or `warnings` out in another way (`Omit`, `Exclude`, `Extract`, `Pick` and any helper over those keys). Returns the problems.
+ */
+const TRANSITIONAL = "export type IndexConforms = Conforms<{ readonly DECLARATIONS: readonly OmitEach<(typeof OperationsIndex.DECLARATIONS)[number], 'check' | 'warnings'>[] }, { readonly DECLARATIONS: readonly OmitEach<Contract.OperationDeclaration, 'check' | 'warnings'>[] }>;";
+const FINAL = "export type IndexConforms = Conforms<typeof OperationsIndex, Pick<typeof Contract, 'DECLARATIONS'>>;";
+function transitionProblems(conformance: string, untyped: number): string[] {
+  const problems: string[] = [];
+  const statements = conformance.match(/^export type IndexConforms = .*;$/gm) ?? [];
+  if (statements.length !== 1) return [`${statements.length} statements of IndexConforms instead of one`];
+  const leavesOut = /\b(?:Omit\w*|Exclude|Extract|Pick)\s*<[^;\n]*['"](?:check|warnings)['"]/;
+  if (untyped === 0) {
+    if (statements[0] !== FINAL) problems.push('IndexConforms is not the plain comparison of DECLARATIONS with the contract');
+    if (/\bOmitEach\b/.test(conformance)) problems.push('OmitEach is still in the file');
+    if (leavesOut.test(conformance)) problems.push('a type leaves `check` or `warnings` out');
+  } else {
+    if (statements[0] !== TRANSITIONAL) problems.push('IndexConforms is not the transitional comparison');
+    const uses = conformance.match(/\bOmitEach<[^;\n]*?, ('[^']*'(?: \| '[^']*')*)>/g) ?? [];
+    if (uses.some((use) => !use.endsWith(", 'check' | 'warnings'>"))) problems.push('OmitEach leaves out other keys than `check` and `warnings`');
+    const others = conformance.split('\n').filter((line) => leavesOut.test(line) && !line.includes('OmitEach<') && !line.startsWith('//') && !line.startsWith('/**'));
+    if (others.length > 0) problems.push(`another type leaves \`check\` or \`warnings\` out: ${others.join(' | ')}`);
+  }
+  return problems;
+}
+
+test('the transition of the conformance check ends with the typing of the layer: the real file is in the form its queue requires', () => {
   const conformance = readFileSync(join(root, 'test', 'helpers', 'kernel-contract-conformance.ts'), 'utf8');
-  const untyped = [...backlog].filter((entry) => entry.startsWith('src/operations/'));
-  if (untyped.length === 0) assert.doesNotMatch(conformance, /OmitEach/, 'the declarations are all typed: compare `check` and `warnings` with the rest');
-  else assert.match(conformance, /OmitEach/, `${untyped.length} modules of the layer are still untyped`);
+  assert.deepEqual(transitionProblems(conformance, [...backlog].filter((entry) => entry.startsWith('src/operations/')).length), []);
+});
+
+test('the transition check refuses every other way of leaving `check` and `warnings` out, and a plain comparison while modules are untyped', () => {
+  const file = (statement: string, extra = ''): string => `type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;\n${statement}\n${extra}`;
+  assert.deepEqual(transitionProblems(file(TRANSITIONAL), 3), []);
+  assert.deepEqual(transitionProblems(`${FINAL}\n`, 0), []);
+  const refused: Record<string, [string, number, RegExp]> = {
+    'the queue is empty and the transition is left': [file(TRANSITIONAL), 0, /not the plain comparison|OmitEach is still/],
+    'the queue is empty and another type drops the keys (Omit)': [`${FINAL}\ntype Same = Omit<X, 'check' | 'warnings'>;\n`, 0, /leaves `check`/],
+    'the queue is empty and another type drops a key (Exclude)': [`${FINAL}\ntype Keys = Exclude<keyof X, 'warnings'>;\n`, 0, /leaves `check`/],
+    'the queue is empty and the keys are picked apart (Pick)': [`${FINAL}\ntype Rest = Pick<X, 'name' | "check">;\n`, 0, /leaves `check`/],
+    'the queue is empty and the statement drops the keys another way': [`export type IndexConforms = Conforms<Omit<typeof OperationsIndex, 'check'>, Pick<typeof Contract, 'DECLARATIONS'>>;\n`, 0, /not the plain comparison/],
+    'the queue is empty and the helper is renamed': [`${FINAL}\ntype Skip<T> = T extends unknown ? Omit<T, 'check' | 'warnings'> : never;\n`, 0, /leaves `check`/],
+    'modules are untyped and the statement is the plain comparison': [file(FINAL), 3, /not the transitional/],
+    'modules are untyped and the helper leaves out another key': [file(TRANSITIONAL.replace("'check' | 'warnings'>[] }>", "'check' | 'warnings' | 'refs'>[] }>")), 3, /not the transitional|other keys/],
+    'modules are untyped and another type drops the keys': [file(TRANSITIONAL, "type Same = Omit<X, 'check'>;\n"), 3, /another type leaves/],
+    'two statements': [file(TRANSITIONAL, `${FINAL}\n`), 3, /instead of one/],
+    'no statement': [file(''), 3, /instead of one/],
+  };
+  for (const [name, [text, untyped, expected]] of Object.entries(refused)) {
+    const problems = transitionProblems(text, untyped);
+    assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'no problem'}`);
+  }
 });

@@ -1,7 +1,7 @@
 // Помощники ДЕКЛАРАЦИЙ операций v2.
 // Экспорты: NS, GUID, STRING, BOOLEAN, INT, SHORT, LONG, q, field, record, wire, SESSION_ID, S1_READ, S1_WRITE, S1_DESTRUCTIVE, S1_SECURITY, S1_CREDENTIAL, S1_HARDWARE, S2_SESSION, sessionOpen, BASE64, ANY_TYPE, S3_WRITE, PERSON_EDIT_REF, ORG_UNIT_EDIT_REF, consumeEdit (BASE64…consumeEdit — записи по ключу редактирования; S1_WRITE, S1_DESTRUCTIVE, S1_SECURITY, S1_CREDENTIAL, S1_HARDWARE — профили S1-записей разных классов риска; S2_SESSION и sessionOpen — операторские сеансы).
 // Потребляет: ничего во время выполнения (чистые литералы, ввода-вывода нет); типы — только `import type` из contracts/kernel.d.mts, он стирается до загрузки.
-// Дополнительные экспорты: S3_SECURITY, COMPONENT_KEY_HISTORY_WARNING и профили S2/S3: S3_CLOSE, S2_SECURITY, S2_DESTRUCTIVE, S2_OPEN_EDIT, S2_OPEN_REPORT; типы Declaration (форма декларации), ClassProfile, EffectProfile, ResultProfile, Projection, Wire, SessionOpen, ConsumeEdit, FieldOptions и виды ссылок.
+// Дополнительные экспорты: S3_SECURITY, COMPONENT_KEY_HISTORY_WARNING и профили S2/S3: S3_CLOSE, S2_SECURITY, S2_DESTRUCTIVE, S2_OPEN_EDIT, S2_OPEN_REPORT; типы Declaration (форма декларации), ClassProfile, S2Refs, S3Refs, EffectProfile, ResultProfile, Projection, Checks, Warnings, Wire, SessionOpen, ConsumeEdit, FieldOptions и виды ссылок.
 // Декларация операции — замороженные ДАННЫЕ по контракту исполнителя операций (`OperationSpec` без `wsdl` и `codecs`): диапазоны WSDL подставляет реестр из собственной записи, общую таблицу кодеков — operations/bind.ts.
 // Поэтому модуль операции не импортирует реестр и ядро (нет цикла) и не содержит XML, адреса, поиска ссылок и ключей. Порядок полей запроса — порядок `xs:sequence` WSDL; минимум/максимум
 // и nillable — из WSDL, а не из удобства: сверяет test/operations-contract.test.ts независимым разбором строк WSDL.
@@ -18,7 +18,7 @@
 // Типы. Каждый модуль операции пишет `Object.freeze({ … } satisfies Declaration)`: тип проверяет форму (обязательные ключи, класс сеанса ⇒ ссылки и `internalDeps`, `emptyReceipt` ⇔ `projection.result: null`,
 // `effect: 'read'` ⇒ `changesData: false`) и не меняет JS, а литеральные типы значений сохраняются. `Declaration` присваиваем `OperationDeclaration` контракта (test/helpers/kernel-contract-conformance.ts).
 
-import type { ContextKeyRule, Effect, FieldDecl, Lifecycle, OperationSpec, QName, RecordType, RefReplacement, ResultPolicy, Risk } from '../../contracts/kernel.d.mts';
+import type { ContextKeyRule, Effect, FieldDecl, Lifecycle, Operation, OperationSpec, QName, RecordType, RefReplacement, ResultPolicy, Risk } from '../../contracts/kernel.d.mts';
 
 /** Ссылка операторского сеанса: единственная у S1 и первая у S2. */
 export type SessionRef = { readonly arg: 'sessionRef'; readonly wire: 'sessionID'; readonly kind: 'session' };
@@ -33,8 +33,12 @@ export type OrgUnitEditRefSpec = { readonly arg: 'orgUnitEditRef'; readonly wire
 export type ClassProfile =
   | { readonly sessionClass: 'S0'; readonly refs: readonly []; readonly internalDeps: readonly [] }
   | { readonly sessionClass: 'S1'; readonly refs: readonly [SessionRef]; readonly internalDeps: readonly ['OpenSession', 'CloseSession'] }
-  | { readonly sessionClass: 'S2'; readonly refs: readonly [SessionRef, ...ReportRefSpec[]]; readonly internalDeps: readonly [] }
-  | { readonly sessionClass: 'S3'; readonly refs: readonly [PersonEditRefSpec | OrgUnitEditRefSpec, ...(PersonEditRefSpec | OrgUnitEditRefSpec)[]]; readonly internalDeps: readonly [] };
+  | { readonly sessionClass: 'S2'; readonly refs: S2Refs; readonly internalDeps: readonly [] }
+  | { readonly sessionClass: 'S3'; readonly refs: S3Refs; readonly internalDeps: readonly [] };
+/** Ссылки S2 — конечное объединение кортежей: одна ссылка сеанса либо сеанс и отчёт в любом порядке (`defineOperation` порядка не требует); повтор `arg` сборка отвергает, тип его не пропускает. */
+export type S2Refs = readonly [SessionRef] | readonly [SessionRef, ReportRefSpec] | readonly [ReportRefSpec, SessionRef];
+/** Ссылки S3 — только ключи редактирования, без повторов: один из двух либо оба в любом порядке. */
+export type S3Refs = readonly [PersonEditRefSpec] | readonly [OrgUnitEditRefSpec] | readonly [PersonEditRefSpec, OrgUnitEditRefSpec] | readonly [OrgUnitEditRefSpec, PersonEditRefSpec];
 
 /** Эффект и признак изменения данных: `changesData !== false` несовместим с `effect: 'read'` (инвариант `defineOperation`). */
 export type EffectProfile =
@@ -48,12 +52,25 @@ export type ResultProfile =
   | { readonly resultPolicy: 'emptyReceipt'; readonly projection: Projection<null> }
   | { readonly resultPolicy: Exclude<ResultPolicy, 'emptyReceipt'>; readonly projection: Projection<string> };
 
+/** Метод контракта как свойство-функция с теми же параметрами и результатом: у методов параметры сравниваются двусторонне, у свойств — по `strictFunctionTypes` (колбэк с параметром уже, чем у контракта, отвергается). */
+type AsProperty<Method> = Method extends (...args: infer Args) => infer Result ? (...args: Args) => Result : never;
+type ContractCheck = NonNullable<Operation['check']>;
+/** `check` декларации: колбэки — свойства-функции с параметрами контракта (`JsonObject` у `input`, `Json | Absent` у `result` до проверки выходной схемы, поля запроса у `captureValueReceipt`). */
+export type Checks = {
+  readonly captureValueReceipt?: AsProperty<NonNullable<ContractCheck['captureValueReceipt']>>;
+  readonly input?: AsProperty<NonNullable<ContractCheck['input']>>;
+  readonly result?: AsProperty<NonNullable<ContractCheck['result']>>;
+};
+/** `warnings` декларации — свойство-функция с параметрами контракта (данные до проверки выходной схемы, возможно сокращённая квитанция). */
+export type Warnings = AsProperty<NonNullable<Operation['warnings']>>;
+
 /**
  * Декларация операции (данные модуля `src/operations/<ИмяWSDL>.ts`): `OperationSpec` контракта без `wsdl` и `codecs`, уточнённая по классу сеанса, эффекту и политике результата.
  * Пишется как `Object.freeze({ … } satisfies Declaration)`; лишний, пропущенный или несовместимый ключ — ошибка проверки типов. Порядок ключей тип не проверяет (его закрепляет test/operations-declaration-shape.test.ts).
  */
 export type Declaration =
-  & Pick<OperationSpec, 'name' | 'titleStem' | 'description' | 'domain' | 'data' | 'request' | 'response' | 'paging' | 'lifecycle' | 'check' | 'warnings'>
+  & Pick<OperationSpec, 'name' | 'titleStem' | 'description' | 'domain' | 'data' | 'request' | 'response' | 'paging' | 'lifecycle'>
+  & { readonly check?: Checks; readonly warnings?: Warnings }
   & { readonly risk: Risk }
   & ClassProfile & EffectProfile & ResultProfile;
 
