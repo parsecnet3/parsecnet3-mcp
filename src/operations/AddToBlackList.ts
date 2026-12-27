@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements AddToBlackList and AddToBlackListResponse, types BaseResult, guid; reference docs/en/reference/AddToBlackList.md and docs/ru/reference/AddToBlackList.md.
 // Метки равны базовой строке (domain blacklist, risk security, data personal): дельты риска нет. Результат объявлен BaseResult; Result≠0 — отказ службы; без квитанции исход неизвестен. MCP не откатывает вызов.
 
-import { GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'AddToBlackList',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('AddToBlackList', [SESSION_ID, field('personID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

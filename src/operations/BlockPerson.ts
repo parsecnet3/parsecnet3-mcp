@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements BlockPerson and BlockPersonResponse, types BaseResult, guid; reference docs/en/reference/BlockPerson.md and docs/ru/reference/BlockPerson.md.
 // Подтверждённый Result=0 расходует ссылку (PDF). typeBlock — xs:int по WSDL, без локального перечисления.
 
-import { GUID, INT, PERSON_EDIT_REF, S3_SECURITY, consumeEdit, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, INT, PERSON_EDIT_REF, S3_SECURITY, consumeEdit, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'BlockPerson',
@@ -17,4 +17,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: consumeEdit('personEdit', 'personEditRef'),
-});
+} satisfies Declaration);

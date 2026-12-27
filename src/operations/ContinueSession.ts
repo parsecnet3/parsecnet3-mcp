@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements ContinueSession and ContinueSessionResponse, types guid; reference docs/en/reference/ContinueSession.md and docs/ru/reference/ContinueSession.md.
 // Результат — обязательный код: 0 — успех, -1 — отказ (PDF), иной xs:int возвращается как есть с исходом unknown (не ошибка кода). Подтверждённый 0 продлевает локальный срок ссылки (ядро).
 
-import { INT, SESSION_ID, S2_SESSION, field, record } from './declare.ts';
+import { type Declaration, INT, SESSION_ID, S2_SESSION, field, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'ContinueSession',
@@ -19,4 +19,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'continueCode',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'touch', kind: 'session' }),
-});
+} satisfies Declaration);

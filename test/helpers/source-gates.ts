@@ -360,18 +360,23 @@ export function kernelLayerEdgeProblems(tree: SourceTree): string[] {
   return problems;
 }
 
-/** Problems of the services of the operations layer: `declare` imports nothing, `bind` exactly three modules of the kernel, `index` exactly the operation modules once each, in alphabetical order. */
+/**
+ * Problems of the services of the operations layer: `declare` imports nothing at run time, `bind` exactly three modules of the kernel, `index` exactly the operation modules once each, in alphabetical order.
+ * The one thing besides that is an allowed type-only import of the contract (`isContractTypeImport`): it holds no code and is erased before Node loads the module, so it is neither an edge nor an import
+ * that `declare` or `bind` may not have. Any other import, a value import of the contract included, still counts.
+ */
 export function operationsServiceEdgeProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   const declare = fileOf(tree, 'operations/declare');
   const bind = fileOf(tree, 'operations/bind');
   const index = fileOf(tree, 'operations/index');
   if (declare === undefined || bind === undefined || index === undefined) return ['operations: declare, bind and index must all exist'];
-  if (moduleReferences(tree.text(declare)).length !== 0) problems.push(`${declare}: imports something, it must import nothing`);
+  if (moduleReferences(tree.text(declare)).some((reference) => !isContractTypeImport(declare, reference))) problems.push(`${declare}: imports something, it must import nothing`);
   const bound = edgesOf(tree, bind);
   const boundTargets = bound.map((edge) => edge.target).sort();
-  if (staticSpecifiers(tree.text(bind)).length !== 3 || JSON.stringify(boundTargets) !== JSON.stringify(['kernel/operation', 'kernel/types', 'kernel/wsdl-types'])) {
-    problems.push(`${bind}: imports ${JSON.stringify(staticSpecifiers(tree.text(bind)))} (resolved to ${JSON.stringify(boundTargets)}) instead of exactly kernel/operation, kernel/types and kernel/wsdl-types that exist`);
+  const boundSpecifiers = staticReferences(tree.text(bind)).filter((reference) => !isContractTypeImport(bind, reference)).flatMap((reference) => (reference.spec === null ? [] : [reference.spec]));
+  if (boundSpecifiers.length !== 3 || JSON.stringify(boundTargets) !== JSON.stringify(['kernel/operation', 'kernel/types', 'kernel/wsdl-types'])) {
+    problems.push(`${bind}: imports ${JSON.stringify(boundSpecifiers)} (resolved to ${JSON.stringify(boundTargets)}) instead of exactly kernel/operation, kernel/types and kernel/wsdl-types that exist`);
   }
   const imported = staticSpecifiers(tree.text(index));
   const expected = operationModules(tree).map((name) => `./${name}`);

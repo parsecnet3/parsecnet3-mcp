@@ -264,6 +264,36 @@ test('подмена расширения без создания файла —
   withTree(graphTree({ 'registry.ts': "import './operations/index.ts';\nimport './operations/bind.ts';\nimport './operations/Alpha.ts';\nexport const registry = 1;\n" }), (root) => assert.ok(operationsUserProblems(loadSourceTree(root)).some((line) => /registry imports an operation module directly/.test(line))));
 });
 
+test('слой операций: `declare` и `bind` могут иметь `import type` из contracts/kernel.d.mts (стирается до загрузки); любой иной импорт, обычный импорт контракта и лишний модуль ядра в bind — по-прежнему отказ', () => {
+  const contract = '../../contracts/kernel.d.mts';
+  const bindWith = (...extra: string[]): string => `${extra.join('\n')}\nimport '../kernel/operation.ts';\nimport '../kernel/types.ts';\nimport '../kernel/wsdl-types.ts';\nexport const bind = 1;\n`;
+  const problemsOf = (changes: Record<string, string | null>): string[] => {
+    let problems: string[] = [];
+    withTree(graphTree(changes), (root) => { const loaded = loadSourceTree(root); problems = [...operationsServiceEdgeProblems(loaded), ...unresolvedEdgeProblems(loaded)]; });
+    return problems;
+  };
+  const accepted: Record<string, Record<string, string>> = {
+    'declare: именованные типы': { 'operations/declare.ts': `import type { A, B } from '${contract}';\nexport const declare = 1;\n` },
+    'declare: пространство имён': { 'operations/declare.ts': `import type * as Contract from "${contract}";\nexport const declare = 1;\n` },
+    'bind: именованные типы': { 'operations/bind.ts': bindWith(`import type { A } from '${contract}';`) },
+  };
+  for (const [name, changes] of Object.entries(accepted)) assert.deepEqual(problemsOf(changes), [], name);
+  const refused: Record<string, [Record<string, string>, RegExp]> = {
+    'declare: обычный импорт контракта': [{ 'operations/declare.ts': `import { A } from '${contract}';\nexport const declare = 1;\n` }, /operations\/declare\.ts: imports something/],
+    'declare: встроенный type остаётся в коде': [{ 'operations/declare.ts': `import { type A } from '${contract}';\nexport const declare = 1;\n` }, /operations\/declare\.ts: imports something/],
+    'declare: import type из ядра': [{ 'operations/declare.ts': "import type { A } from '../kernel/types.ts';\nexport const declare = 1;\n" }, /operations\/declare\.ts: imports something/],
+    'declare: тип в позиции типа через import()': [{ 'operations/declare.ts': `export type A = import('${contract}').B;\nexport const declare = 1;\n` }, /operations\/declare\.ts: imports something/],
+    'declare: реэкспорт типа': [{ 'operations/declare.ts': `export type { A } from '${contract}';\nexport const declare = 1;\n` }, /operations\/declare\.ts: imports something/],
+    'bind: обычный импорт контракта': [{ 'operations/bind.ts': bindWith(`import { A } from '${contract}';`) }, /operations\/bind\.ts: imports/],
+    'bind: четвёртый модуль ядра рядом с типами контракта': [{ 'operations/bind.ts': bindWith(`import type { A } from '${contract}';`, "import '../kernel/schema.ts';") }, /operations\/bind\.ts: imports/],
+    'bind: контракт не по тому пути': [{ 'operations/bind.ts': bindWith("import type { A } from '../../contracts/other.d.mts';") }, /names no file of the tree/],
+  };
+  for (const [name, [changes, expected]] of Object.entries(refused)) {
+    const problems = problemsOf(changes);
+    assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+  }
+});
+
 test('дерево проекта читается от корня: `src` — ссылка или junction за пределы корня — отказ; настоящая папка читается; чтение от самой папки, как прежде, ссылку не замечало', (t) => {
   withTree({ 'outside/kernel/x.ts': 'export const x = 1;\n', 'real/kernel/y.ts': 'export const y = 1;\n' }, (root) => {
     assert.deepEqual(loadSourceTree(root, 'real').files, ['kernel/y.ts']);

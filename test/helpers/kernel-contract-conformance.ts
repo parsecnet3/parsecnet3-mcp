@@ -3,6 +3,9 @@
 // it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination).
 import type * as Contract from '../../contracts/kernel.d.mts';
 import type * as Annotations from '../../src/kernel/annotations.ts';
+import type * as Bind from '../../src/operations/bind.ts';
+import type * as Declare from '../../src/operations/declare.ts';
+import type * as OperationsIndex from '../../src/operations/index.ts';
 import type * as Errors from '../../src/kernel/errors.ts';
 import type * as Limits from '../../src/kernel/limits.ts';
 import type * as Schema from '../../src/kernel/schema.ts';
@@ -91,3 +94,59 @@ export type LaunchRefusalConforms = Conforms<Omit<Errors.LaunchRefusal, 'hint'>,
 export type LaunchRefusalConstructorConforms = Conforms<typeof Errors.LaunchRefusal, new (init: ConstructorParameters<typeof Contract.LaunchRefusal>[0]) => Errors.LaunchRefusal>;
 export type RemoveLaunchRefusalHintUsedWhenContractHasPathShape = MustBeTrue<Equal<Exclude<Errors.LaunchRefusalHintUsed, Contract.LaunchRefusalHint>, 'path_shape'>>;
 export type LaunchRefusalHintFieldUsesIt = MustBeTrue<Equal<Errors.LaunchRefusal['hint'], Errors.LaunchRefusalHintUsed | undefined>>;
+
+// Slice O0: the operation declarations (declare, bind, index). The contract gained `OperationDeclaration` (an `OperationSpec` without `wsdl` and `codecs`) and the exports of bind.ts and index.ts
+// (`WSDL_CODECS`, `bindOperation`, `DECLARATIONS`). The strict form that a declaration module is written against (`Declaration` of declare.ts) is narrower than the contract by class of session, effect and
+// result policy; it must stay assignable to the contract, and the helpers must return what the contract holds. What the compiler refuses is proved by test/operations-declaration-types.test.ts.
+export type BindConforms = Conforms<typeof Bind, Pick<typeof Contract, 'WSDL_CODECS' | 'bindOperation'>>;
+export type StrictDeclarationIsContractDeclaration = Conforms<Declare.Declaration, Contract.OperationDeclaration>;
+export type BindOperationTakesTheContractDeclaration = MustBeTrue<Equal<Parameters<typeof Bind.bindOperation>, [declaration: Contract.OperationDeclaration, wsdl: Contract.WsdlSpec]>>;
+export type BindOperationReturnsTheOperation = MustBeTrue<Equal<ReturnType<typeof Bind.bindOperation>, Readonly<Contract.Operation>>>;
+
+// `index.ts` is not annotated (it may import nothing but the modules of the operations): its type is inferred from them. Until the declarations with `check` or `warnings` are typed (the callbacks of the
+// untyped ones have narrower parameter types than the contract), these two keys are compared apart; this transition is removed with the last typed declaration (test/operations-declaration-types.test.ts).
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type IndexConforms = Conforms<{ readonly DECLARATIONS: readonly OmitEach<(typeof OperationsIndex.DECLARATIONS)[number], 'check' | 'warnings'>[] }, { readonly DECLARATIONS: readonly OmitEach<Contract.OperationDeclaration, 'check' | 'warnings'>[] }>;
+
+// The helpers return the declarations of the contract, not wider or other types: a field and a record are what the codecs take, a name is a `QName`.
+export type QReturnsQName = MustBeTrue<Equal<ReturnType<typeof Declare.q>, Contract.QName>>;
+export type FieldReturnsFieldDecl = MustBeTrue<Equal<ReturnType<typeof Declare.field>, Contract.FieldDecl>>;
+export type FieldTakesAQNameAndOptions = MustBeTrue<Equal<Parameters<typeof Declare.field>, [name: string, type: Contract.QName, options?: Declare.FieldOptions | undefined]>>;
+export type RecordReturnsRecordType = MustBeTrue<Equal<ReturnType<typeof Declare.record>, Contract.RecordType>>;
+export type WireReturnsTheWrappers = MustBeTrue<Equal<ReturnType<typeof Declare.wire>, Declare.Wire>>;
+export type WireConforms = Conforms<Declare.Wire, Pick<Contract.OperationDeclaration, 'request' | 'response' | 'projection'>>;
+export type ConsumeEditIsTheConsumeLifecycle = MustBeTrue<Equal<ReturnType<typeof Declare.consumeEdit>, Extract<Contract.Lifecycle, { readonly action: 'consume' }>>>;
+export type SessionOpenReturnsItsProfile = MustBeTrue<Equal<ReturnType<typeof Declare.sessionOpen>, Declare.SessionOpen>>;
+export type SessionOpenConforms = Conforms<Declare.SessionOpen, Omit<Contract.OperationDeclaration, 'name' | 'titleStem' | 'description' | 'domain' | 'data' | 'check' | 'warnings'>>;
+export type SessionOpenWithLabelsIsStrict = Conforms<Declare.SessionOpen & Pick<Declare.Declaration, 'name' | 'titleStem' | 'description' | 'domain' | 'data'>, Declare.Declaration>;
+
+/** The labels that a profile constant carries: risk, class, effect and whether it changes data (a profile that lacks one of them leaves it to the operation). */
+type Labels<Profile> = Pick<Profile, Extract<keyof Profile, 'risk' | 'sessionClass' | 'effect' | 'changesData'>>;
+export type S1ReadLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_READ>, { readonly risk: 'read'; readonly sessionClass: 'S1'; readonly effect: 'read'; readonly changesData: false }>>;
+export type S1WriteLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_WRITE>, { readonly risk: 'write'; readonly sessionClass: 'S1'; readonly effect: 'write'; readonly changesData: true }>>;
+export type S1DestructiveLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_DESTRUCTIVE>, { readonly risk: 'destructive'; readonly sessionClass: 'S1'; readonly effect: 'destructive'; readonly changesData: true }>>;
+export type S1SecurityLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_SECURITY>, { readonly risk: 'security'; readonly sessionClass: 'S1'; readonly effect: 'security_write'; readonly changesData: true }>>;
+export type S1CredentialLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_CREDENTIAL>, { readonly risk: 'security'; readonly sessionClass: 'S1'; readonly effect: 'credential_issue'; readonly changesData: null }>>;
+export type S1HardwareLabels = MustBeTrue<Equal<Labels<typeof Declare.S1_HARDWARE>, { readonly risk: 'hardware'; readonly sessionClass: 'S1'; readonly effect: 'hardware'; readonly changesData: true }>>;
+export type S0ReadLabels = MustBeTrue<Equal<Labels<typeof Declare.S0_READ>, { readonly risk: 'read'; readonly sessionClass: 'S0'; readonly effect: 'read'; readonly changesData: false }>>;
+export type S2SessionLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_SESSION>, { readonly risk: 'session'; readonly sessionClass: 'S2'; readonly changesData: false }>>;
+export type S2ReadLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_READ>, { readonly risk: 'read'; readonly sessionClass: 'S2'; readonly effect: 'read'; readonly changesData: false }>>;
+export type S2SecurityLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_SECURITY>, { readonly risk: 'security'; readonly sessionClass: 'S2'; readonly effect: 'security_write'; readonly changesData: true }>>;
+export type S2DestructiveLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_DESTRUCTIVE>, { readonly risk: 'destructive'; readonly sessionClass: 'S2'; readonly effect: 'destructive'; readonly changesData: true }>>;
+export type S2OpenEditLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_OPEN_EDIT>, { readonly risk: 'write'; readonly sessionClass: 'S2'; readonly effect: 'resource_open'; readonly changesData: false }>>;
+export type S2OpenReportLabels = MustBeTrue<Equal<Labels<typeof Declare.S2_OPEN_REPORT>, { readonly risk: 'read'; readonly sessionClass: 'S2'; readonly effect: 'resource_open'; readonly changesData: false }>>;
+export type S3WriteLabels = MustBeTrue<Equal<Labels<typeof Declare.S3_WRITE>, { readonly risk: 'write'; readonly sessionClass: 'S3'; readonly effect: 'write'; readonly changesData: true }>>;
+export type S3SecurityLabels = MustBeTrue<Equal<Labels<typeof Declare.S3_SECURITY>, { readonly risk: 'security'; readonly sessionClass: 'S3'; readonly effect: 'security_write'; readonly changesData: true }>>;
+export type S3CloseLabels = MustBeTrue<Equal<Labels<typeof Declare.S3_CLOSE>, { readonly risk: 'write'; readonly sessionClass: 'S3'; readonly effect: 'resource_close'; readonly changesData: false }>>;
+
+// The class of a profile fixes its references and internal steps; the profiles of S3 take the key of the operation (`PERSON_EDIT_REF`, `ORG_UNIT_EDIT_REF`) and bring no references of their own.
+type ClassOf<Class extends Declare.ClassProfile['sessionClass']> = Extract<Declare.ClassProfile, { readonly sessionClass: Class }>;
+export type S0ProfilesFitTheirClass = Conforms<typeof Declare.S0_READ, ClassOf<'S0'>>;
+export type S1ProfilesFitTheirClass = Conforms<typeof Declare.S1_READ | typeof Declare.S1_WRITE | typeof Declare.S1_DESTRUCTIVE | typeof Declare.S1_SECURITY | typeof Declare.S1_CREDENTIAL | typeof Declare.S1_HARDWARE, ClassOf<'S1'>>;
+export type S2ProfilesFitTheirClass = Conforms<typeof Declare.S2_SESSION | typeof Declare.S2_READ | typeof Declare.S2_SECURITY | typeof Declare.S2_DESTRUCTIVE | typeof Declare.S2_OPEN_EDIT | typeof Declare.S2_OPEN_REPORT, ClassOf<'S2'>>;
+export type S3ProfilesFitTheirClass = Conforms<(typeof Declare.S3_WRITE | typeof Declare.S3_SECURITY | typeof Declare.S3_CLOSE) & { readonly refs: typeof Declare.PERSON_EDIT_REF }, ClassOf<'S3'>>;
+export type EditKeysAreEditRefs = Conforms<typeof Declare.PERSON_EDIT_REF | typeof Declare.ORG_UNIT_EDIT_REF, ClassOf<'S3'>['refs']>;
+export type ReportRefIsAChildOfTheSession = Conforms<readonly [...typeof Declare.S2_READ.refs, typeof Declare.REPORT_REF], ClassOf<'S2'>['refs']>;
+
+/** A declaration is a union by the class of session, the effect and the result policy: 4 × 2 × 2 arms, of which the arms of the profile are not empty. */
+export type DeclarationArms = MustBeTrue<Equal<Declare.Declaration['sessionClass'], 'S0' | 'S1' | 'S2' | 'S3'>>;

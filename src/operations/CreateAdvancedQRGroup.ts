@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateAdvancedQRGroup and CreateAdvancedQRGroupResponse, types BaseResult, ArrayOfGuid, guid; reference docs/en/reference/CreateAdvancedQRGroup.md and docs/ru/reference/CreateAdvancedQRGroup.md.
 // groupID — xs:short (границы проверяет только тип); groupName и territories необязательны (пропуск ≠ "" и []). Результат объявлен BaseResult; подтверждения загрузки группы в контроллеры нет.
 
-import { S1_WRITE, SESSION_ID, SHORT, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, SHORT, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateAdvancedQRGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreateAdvancedQRGroup', [SESSION_ID, field('groupID', SHORT), field('groupName', STRING, { min: 0 }), field('territories', q('ArrayOfGuid'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

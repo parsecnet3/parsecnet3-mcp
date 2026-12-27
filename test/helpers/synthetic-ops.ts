@@ -3,23 +3,23 @@
 // с GuidResult, S2 со скаляром, S2 открыватель и закрыватель отчёта, S2 touch и S0 открыватель сеанса, S3 с ключом редактирования и BaseResult, массив скаляров, операция, которой нет в PDF.
 // Метки domain/risk/data берутся из строки редакции (как обязан делать автор операции), поэтому общие проверки на синтетике не падают ложно. В штатный реестр ничего не входит;
 // `withOps(registry, ops)` строит ТЕСТОВЫЙ реестр. Службы нет.
-import type { Operation, WsdlSpec } from '../../contracts/kernel.d.mts';
+import type { Operation, OperationDeclaration, Risk, WsdlSpec } from '../../contracts/kernel.d.mts';
 import { bindOperation } from '../../src/operations/bind.ts';
 import { GUID, INT, STRING, S1_READ, SESSION_ID, field, q, record, wire } from '../../src/operations/declare.ts';
 import { REGISTRY } from '../../src/registry.ts';
 import { REVISION } from '../../src/kernel/revision.ts';
 import { buildInternalOps } from '../../src/kernel/bootstrap-internal.ts';
 
-/** Декларация операции: имя и прочие поля (форма задаётся слоем объявлений, пока он не типизирован). */
-type Declaration = { name: string } & Record<string, unknown>;
+/** Декларация операции без меток редакции: `domain`, `risk` и `data` берутся из строки редакции (`labelsOf`), поэтому `risk` здесь необязателен. */
+type Declaration = Omit<OperationDeclaration, 'domain' | 'risk' | 'data'> & { readonly risk?: Risk };
 const wsdlOf = (name: string): WsdlSpec => REGISTRY.find((entry) => entry.name === name)!.wsdl;   // `!`: имя взято из штатного реестра
-// `!` в labelsOf: строка редакции есть у каждого имени штатного реестра.
-const labelsOf = (name: string) => { const row = REVISION.rowFor(name)!; return { domain: row.domain, risk: row.risk, data: [...row.data] }; };
+// `!` в labelsOf: строка редакции есть у каждого имени штатного реестра; `!` у domain: kernel/revision.ts ещё не типизирован (выведено `string | undefined`).
+const labelsOf = (name: string) => { const row = REVISION.rowFor(name)!; return { domain: row.domain!, risk: row.risk, data: [...row.data] }; };
 const bind = (declaration: Declaration) => bindOperation({ ...declaration, ...labelsOf(declaration.name) }, wsdlOf(declaration.name));
-const S1_WRITE = { sessionClass: 'S1', effect: 'write', changesData: true, refs: S1_READ.refs, internalDeps: S1_READ.internalDeps };
+const S1_WRITE = { sessionClass: 'S1', effect: 'write', changesData: true, refs: S1_READ.refs, internalDeps: S1_READ.internalDeps } as const;
 const SESSION_REF = S1_READ.refs[0];
-const REPORT_REF = { arg: 'reportRef', wire: 'eventHistorySessionID', kind: 'report', parentArg: 'sessionRef' };
-const base = (name: string, extra: Record<string, unknown>): Declaration => ({ name, titleStem: `Синтетика ${name}`, description: `Синтетическая операция ${name} для проверки общих проверок.`, ...extra });
+const REPORT_REF = { arg: 'reportRef', wire: 'eventHistorySessionID', kind: 'report', parentArg: 'sessionRef' } as const;
+const base = (name: string, extra: Omit<Declaration, 'name' | 'titleStem' | 'description'>): Declaration => ({ name, titleStem: `Синтетика ${name}`, description: `Синтетическая операция ${name} для проверки общих проверок.`, ...extra });
 
 /** S1-запись с GuidResult (форма AddBioIdentifier); в PDF выпуска операции нет — основание для пометки «В PDF выпуска не описано». */
 export const SYN_GUID_WRITE = bind(base('AddBioIdentifier', { ...S1_WRITE,

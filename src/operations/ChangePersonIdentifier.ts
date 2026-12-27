@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements ChangePersonIdentifier and ChangePersonIdentifierResponse, types BaseObject, BaseIdentifier, BaseResult, guid; reference docs/en/reference/ChangePersonIdentifier.md and docs/ru/reference/ChangePersonIdentifier.md.
 // PDF не обещает автозакрытия. PRIVILEGE_MASK передаётся по WSDL, хотя служба его игнорирует (PDF).
 
-import { GUID, PERSON_EDIT_REF, S3_SECURITY, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_SECURITY, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'ChangePersonIdentifier',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('ChangePersonIdentifier', [field('personEditSessionID', GUID), field('identifier', q('BaseIdentifier'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

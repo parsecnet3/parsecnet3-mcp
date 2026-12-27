@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CloseSession and CloseSessionResponse, types guid; reference docs/en/reference/CloseSession.md and docs/ru/reference/CloseSession.md.
 // Подтверждённое закрытие (корректный пустой ответ) инвалидирует ссылку сеанса и дочерние ссылки (ядро) и добавляет предупреждение child_resources_may_remain; без подтверждения ссылка сохраняется, исход unknown.
 
-import { SESSION_ID, S2_SESSION, record } from './declare.ts';
+import { type Declaration, SESSION_ID, S2_SESSION, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CloseSession',
@@ -19,4 +19,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'emptyReceipt',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'close', kind: 'session' }),
-});
+} satisfies Declaration);

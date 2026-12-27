@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements CheckRole and CheckRoleResponse, types BaseResult, guid; reference docs/en/reference/CheckRole.md and docs/ru/reference/CheckRole.md.
 
-import { S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CheckRole',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('CheckRole', [SESSION_ID, field('roleName', STRING, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

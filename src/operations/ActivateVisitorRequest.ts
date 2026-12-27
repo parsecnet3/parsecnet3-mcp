@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements ActivateVisitorRequest and ActivateVisitorRequestResponse, types BaseResult, guid; reference docs/en/reference/ActivateVisitorRequest.md and docs/ru/reference/ActivateVisitorRequest.md.
 // cardCode необязателен (minOccurs=0): пропуск ≠ "" — разные запросы; формат кода MCP не проверяет. Результат объявлен BaseResult; MCP не откатывает и не читает заявку до и после вызова.
 
-import { GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'ActivateVisitorRequest',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('ActivateVisitorRequest', [SESSION_ID, field('requestID', GUID), field('cardCode', STRING, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);
