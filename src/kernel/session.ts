@@ -15,6 +15,8 @@ import { createKeyReflection } from './session-keys.ts';
 
 const PLACEHOLDER_GUID = '00000000-0000-0000-0000-000000000000';   // та же длина, что у настоящего ключа (36)
 const REQUIRED_DEPS: readonly (keyof SessionDeps)[] = ['post', 'codecs', 'refs', 'budgets', 'now', 'bindingFor', 'internalOps'];
+/** Брошенное значение несёт строковый `code` с префиксом `ref_`; `null`, `undefined` и прочие не-объекты — нет (чтение `code` у них небезопасно). */
+const hasRefCode = (error: unknown): boolean => (typeof error === 'object' || typeof error === 'function') && error !== null && 'code' in error && typeof error.code === 'string' && error.code.startsWith('ref_');
 const phaseOf = (error: unknown): KernelPhase => (error instanceof KernelError && error.code.startsWith('ref_') ? 'resolve' : 'validate');
 
 /** Итог целевого обмена: ошибка (сеанс всё равно закрывается) либо результат сеанса. */
@@ -45,7 +47,9 @@ export function createSessionEngine(deps: SessionDeps): SessionEngine {
       }
       const parent = ref.parentArg === undefined ? undefined : leases.get(ref.parentArg);
       if (ref.parentArg !== undefined && parent === undefined) throw failure('invalid_arguments', 'validate', notSent(op));
-      try { leases.set(ref.arg, config.refs.resolve(args[ref.arg] as string, ref.kind, parent)); } catch (error) { throw classify(error, 'resolve', notSent(op)); }
+      const value = args[ref.arg];
+      if (typeof value !== 'string') throw failure('ref_invalid', 'resolve', notSent(op));   // внедрённое хранилище принимает только строку; штатное само отвечает `ref_invalid`
+      try { leases.set(ref.arg, config.refs.resolve(value, ref.kind, parent)); } catch (error) { throw classify(error, 'resolve', notSent(op)); }
     }
     return leases;
   }
@@ -136,12 +140,12 @@ export function createSessionEngine(deps: SessionDeps): SessionEngine {
       valueCheck = op.check?.captureValueReceipt?.(fields); // исходные поля до кодирования; без подставленных ключей
       for (const lease of leases.values()) keys.add(config.refs.keyForWire(lease));
       if (internalKey !== undefined) keys.add(internalKey);
-    } catch (error) { settle(reservation, 'not_sent'); return { error: classify(error, (error as { readonly code?: string }).code?.startsWith('ref_') ? 'resolve' : 'method', notSent(op)) }; }
+    } catch (error) { settle(reservation, 'not_sent'); return { error: classify(error, hasRefCode(error) ? 'resolve' : 'method', notSent(op)) }; }
     const early = knownKeys();                       // набор защиты ДО изменения состояния ссылок этим вызовом (место в нём гарантировано резервом открытия, переполнения при чтении нет)
     const sent = await exchange(config, op, wire, 'method', 1);
-    if (sent.error !== undefined) { settle(reservation, sent.sent ? 'unknown' : 'not_sent'); return { error: classify(sent.error, 'method', sent.sent ? unknown(op) : notSent(op)) }; }
-    if (sent.fault) { settle(reservation, 'unknown'); return { error: failure('soap_fault', 'method', unknown(op)) }; }
-    return interpret(op, sent.node!, reservation, keys, leases, early, valueCheck);   // `!`: без error и fault обмен вернул узел
+    if (sent.kind === 'error') { settle(reservation, sent.sent ? 'unknown' : 'not_sent'); return { error: classify(sent.error, 'method', sent.sent ? unknown(op) : notSent(op)) }; }
+    if (sent.kind === 'fault') { settle(reservation, 'unknown'); return { error: failure('soap_fault', 'method', unknown(op)) }; }
+    return interpret(op, sent.node, reservation, keys, leases, early, valueCheck);
   }
 
   /**

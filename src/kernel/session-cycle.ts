@@ -41,23 +41,29 @@ export function classify(error: unknown, phase: KernelPhase, outcome: KernelOutc
 export const soapBudget = (budgets: SessionDeps['budgets']): SoapBudget => ({ maxRequestBytes: budgets['max-soap-request'], maxResponseBytes: budgets['max-soap-response'], xml: { maxDepth: budgets['xml-max-depth'], maxNodes: budgets['xml-max-nodes'] } });
 const xmlBudget = (budgets: SessionDeps['budgets']): XmlBudget => ({ maxDepth: budgets['xml-max-depth'], maxNodes: budgets['xml-max-nodes'] });
 
-/** Итог одного обмена: ровно одна из форм `{node, sent: true}`, `{fault: true, sent: true}`, `{error, sent}`. */
-export interface Exchange { readonly node?: XmlNode; readonly fault?: true; readonly error?: unknown; readonly sent: boolean }
+/**
+ * Итог одного обмена; ветвь задаёт `kind`, а не наличие полей: отклонение любым значением (в том числе `undefined`) остаётся ветвью `error`.
+ * `node` — разобранный ответ, `fault` — SOAP Fault, `error` — отказ (`sent`: мог ли запрос уйти; `false` — доказанно не ушёл).
+ */
+export type Exchange =
+  | { readonly kind: 'node'; readonly node: XmlNode; readonly sent: true }
+  | { readonly kind: 'fault'; readonly sent: true }
+  | { readonly kind: 'error'; readonly error: unknown; readonly sent: boolean };
 
 /**
- * Один обмен: кодирование → POST (абсолютный дедлайн фазы) → разбор конверта. Возвращает `{node}` либо `{fault:true}`; ошибки — `{error, sent}` где `sent`
- * говорит, мог ли запрос уйти (`false` — доказанно не ушёл). Исключений не бросает.
+ * Один обмен: кодирование → POST (абсолютный дедлайн фазы) → разбор конверта. Возвращает `{kind:'node'}` либо `{kind:'fault'}`; ошибки — `{kind:'error', error, sent}`,
+ * где `sent` говорит, мог ли запрос уйти (`false` — доказанно не ушёл). Исключений не бросает.
  */
 export async function exchange(deps: Pick<SessionDeps, 'bindingFor' | 'budgets' | 'post' | 'now'>, op: Operation, fields: readonly ResolvedField[], phase: 'open' | 'method' | 'close', timeoutIndex: 0 | 1 | 2): Promise<Exchange> {
   let request: SoapRequest;
   // `as`: пока soap.ts не типизирован, выведенный тип Request расширяет `version` до string; по контракту (encodeSoap → Request) значение — одна из двух ветвей.
-  try { request = encodeSoap(deps.bindingFor(op), fields, soapBudget(deps.budgets)) as SoapRequest; } catch (error) { return { error, sent: false }; }
+  try { request = encodeSoap(deps.bindingFor(op), fields, soapBudget(deps.budgets)) as SoapRequest; } catch (error) { return { kind: 'error', error, sent: false }; }
   let reply: HttpReply;
-  try { reply = await deps.post(request, { phase, deadlineMs: deps.now() + deps.budgets['timeout-ms'][timeoutIndex] }); } catch (error) { return { error, sent: !(error instanceof TransportFailure && error.delivery === 'not_sent') }; }
+  try { reply = await deps.post(request, { phase, deadlineMs: deps.now() + deps.budgets['timeout-ms'][timeoutIndex] }); } catch (error) { return { kind: 'error', error, sent: !(error instanceof TransportFailure && error.delivery === 'not_sent') }; }
   try {
     const decoded = decodeSoap(deps.bindingFor(op), reply, xmlBudget(deps.budgets));
-    return 'fault' in decoded ? { fault: true, sent: true } : { node: decoded, sent: true };
-  } catch (error) { return { error, sent: true }; }
+    return 'fault' in decoded ? { kind: 'fault', sent: true } : { kind: 'node', node: decoded, sent: true };
+  } catch (error) { return { kind: 'error', error, sent: true }; }
 }
 
 /** Поля запроса внутреннего Close с подставленным ключом. */
@@ -73,7 +79,7 @@ export async function closeInternal(deps: SessionDeps, key: string): Promise<Clo
   try {
     const result = await exchange(deps, close, resolveWire(deps, closeFields(deps, key)), 'close', 2);
     // Закрытие подтверждено только корректным пустым ответом: квитанция void и полный разбор (никакого постороннего содержимого и атрибутов).
-    return result.node !== undefined && close.inspectReceipt(result.node) === 'confirmed' && close.parseResponse(result.node).evidence === 'empty_receipt' ? 'closed' : 'unconfirmed';
+    return result.kind === 'node' && close.inspectReceipt(result.node) === 'confirmed' && close.parseResponse(result.node).evidence === 'empty_receipt' ? 'closed' : 'unconfirmed';
   } catch { return 'unconfirmed'; }
 }
 
@@ -98,11 +104,11 @@ export async function openInternal(deps: SessionDeps, targetOp: Operation): Prom
   let fields: ResolvedField[];
   try { fields = openFields(deps); } catch (error) { return { error: classify(error, 'open', notSent(targetOp)), possible: false }; }
   const result = await exchange(deps, open, fields, 'open', 0);
-  if (result.error !== undefined) return { error: classify(result.error, 'open', notSent(targetOp)), possible: result.sent };
-  if (result.fault) return stop('soap_fault');
+  if (result.kind === 'error') return { error: classify(result.error, 'open', notSent(targetOp)), possible: result.sent };
+  if (result.kind === 'fault') return stop('soap_fault');
   let inspection: ReturnType<NonNullable<Operation['inspectOpen']>>;
-  // `!`: без inspectOpen или узла вызов бросает TypeError внутри try — bad_receipt, как и без `!`.
-  try { inspection = open.inspectOpen!(result.node!); } catch { return stop('bad_receipt'); }
+  // `!`: без inspectOpen вызов бросает TypeError внутри try — bad_receipt, как и без `!`.
+  try { inspection = open.inspectOpen!(result.node); } catch { return stop('bad_receipt'); }
   const proof = inspection.keyProof ?? null;
   const key = proof === null ? null : openKeyProof(proof);
   // Целевой метод отправляется только при положительной квитанции, однозначном ключе и пригодном Value; частичный ответ — только очистка по доказательству ключа.
