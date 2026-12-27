@@ -106,5 +106,6 @@ export function parseConfigObject(object: JsonObject): ConfigSettings {
     else if (SECRET_NAMES.has(key.toLowerCase())) refuse('config_secret_key');
     else refuse('config_unknown_key');
   }
-  return out as ConfigSettings;   // `as`: каждая ветвь выше кладёт под ключ значение ровно того вида, что описан в ConfigSettings (проверено вызовами выше)
+  // `as`: каждая ветвь выше кладёт под ключ значение ровно того вида, что описан в ConfigSettings (проверено вызовами выше); `event-url-allow` непуст (пустой массив отвергнут проверкой до `canonicalEventUrls`).
+  return out as ConfigSettings;
 }

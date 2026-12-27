@@ -70,9 +70,9 @@ function eventPrefix(text: unknown): string {
 }
 
 /** Точное равенство строк и порядок кодовых единиц UTF-16: сортировка и удаление точных повторов. */
-export function canonicalEventUrls(items: ArrayLike<unknown>): readonly [string, ...string[]] {
-  // `as`: непустоту списка проверяет вызывающий (config-schema: пустой массив — отказ ДО вызова), а повторы сводятся к одному элементу.
-  return Object.freeze([...new Set(Array.from(items, eventPrefix))].sort()) as readonly [string, ...string[]];
+export function canonicalEventUrls(items: ArrayLike<unknown>): readonly string[] {
+  // Пустой вход даёт пустой список: непустоту проверяет вызывающий (config-schema: пустой массив — отказ ДО вызова), поэтому первого элемента тип не обещает.
+  return Object.freeze([...new Set(Array.from(items, eventPrefix))].sort());
 }
 
 /**

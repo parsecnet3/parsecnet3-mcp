@@ -181,8 +181,9 @@ export function assertValidSchema(schema: unknown, path = '$', depth = 0): true 
   if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) fail('not an object');
   for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) fail(`unknown keyword ${key}`);
   if (own(schema, 'type')) {
-    // `as`: непроверенное значение ключа `type`; не-строка отвергается проверкой `own(TYPES, t)` ниже.
-    for (const t of ([] as string[]).concat(schema.type as string | string[])) if (!own(TYPES, t)) fail('bad type');
+    // Значение ключа `type` остаётся `unknown` до проверки. `as PropertyKey` — только для вызова `own`: поиск собственного свойства приводит значение к ключу сам (`hasOwnProperty`), и значение, чьё
+    // строковое представление совпало бы с именем типа, проходит так же, как и прежде. Известное прежнее поведение: `{type: null}` принимается (ключ «null» есть в таблице типов); валидатор здесь не менялся.
+    for (const t of ([] as unknown[]).concat(schema.type)) if (!own(TYPES, t as PropertyKey)) fail('bad type');
   }
   for (const k of ['minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties'] as const) {
     if (own(schema, k) && !(Number.isInteger(schema[k]) && (schema[k] as number) >= 0)) fail(`bad ${k}`);   // `as`: целое число проверено слева

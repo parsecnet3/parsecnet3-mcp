@@ -11,6 +11,8 @@ import type * as RevisionModule from '../../src/kernel/revision.ts';
 import type * as RegistryModule from '../../src/registry.ts';
 import type * as RpcTools from '../../src/kernel/rpc-tools.ts';
 import type * as TransportModule from '../../src/kernel/transport.ts';
+import type * as ConfigFlags from '../../src/kernel/config-flags.ts';
+import type { LIMIT_PROBE } from '../../src/kernel/rpc-tools-frame.ts';
 import type { LocalTool, ServerDeps, createServer } from '../../src/rpc.ts';
 import type { serveStdio } from '../../src/transport.ts';
 import type * as Limits from '../../src/kernel/limits.ts';
@@ -151,3 +153,18 @@ export type ServerServesLocalTool = MustBeTrue<Extends<LocalTool, ServedTool>>;
 export type ServerRejectsToolWithoutEntryPoint = MustBeTrue<Equal<Extends<{ readonly name: string; readonly description: string; readonly inputSchema: object }, ServedTool>, false>>;
 export type ServerLoggerAndProfileAreOptional = MustBeTrue<Equal<Extends<Omit<ServerDeps, 'logger' | 'profile'>, Parameters<typeof createServer>[0]>, true>>;
 export type ServerHandlesBytes = MustBeTrue<Equal<ReturnType<typeof createServer>['handleLine'], (buf: Buffer) => Promise<string | null>>>;
+
+/** The frame-limit marker is a type of its own: not a `ToolResult` (its `content` is empty, a result holds exactly one item), accepted by `measure` only; `fits` and `fitsWorstCase` take results alone. */
+export type LimitProbeIsTheMarkerType = MustBeTrue<Equal<typeof LIMIT_PROBE, Contract.FrameLimitProbe>>;
+export type MarkerIsNotAToolResult = MustBeTrue<Equal<Extends<Contract.FrameLimitProbe, Contract.ToolResult>, false>>;
+export type EmptyContentIsNotAToolResult = MustBeTrue<Equal<Extends<{ readonly content: readonly never[]; readonly structuredContent: object }, Contract.ToolResult>, false>>;
+export type MeasureTakesResultOrMarker = MustBeTrue<Equal<Parameters<Contract.FrameContext['measure']>[0], Contract.ToolResult | Contract.FrameLimitProbe>>;
+export type FitsTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fits']>[0], Contract.ToolResult>>;
+export type FitsWorstCaseTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fitsWorstCase']>[0], Contract.ToolResult>>;
+/** A measurer written for results only (it reads `content[0]`) is no longer a `FrameContext` measurer: the marker must be handled. */
+export type ResultOnlyMeasurerIsRefused = MustBeTrue<Equal<Extends<(result: Contract.ToolResult) => { readonly actual: number; readonly max: number }, Contract.FrameContext['measure']>, false>>;
+
+/** `canonicalEventUrls` promises no first element: an empty input gives an empty list, so the result is a plain readonly list, not a non-empty tuple. */
+export type EventUrlsAreAPlainList = MustBeTrue<Equal<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly string[]>>;
+export type EventUrlsMayBeEmpty = MustBeTrue<Extends<readonly [], ReturnType<typeof ConfigFlags.canonicalEventUrls>>>;
+export type EventUrlsAreNotANonEmptyTuple = MustBeTrue<Equal<Extends<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly [string, ...string[]]>, false>>;

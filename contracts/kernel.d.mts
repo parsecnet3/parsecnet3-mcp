@@ -558,13 +558,17 @@ export type PublicResult = ToolResult;
 /** @module src/kernel/errors.ts. Сообщения берутся из фиксированного словаря исполнителя. */
 export declare function toToolFailure(error: unknown): Extract<ToolResult, { readonly structuredContent: Failure }>;
 
+/** Сторожевое значение предела кадра: пустой результат (`content: []`), НЕ `ToolResult` (у того ровно один элемент `content`) и не идёт ни в `fits`, ни в `fitsWorstCase`, ни в ответ MCP.
+ *  Единственный экземпляр — `LIMIT_PROBE` (`src/kernel/rpc-tools-frame.ts`); `rpc-tools` вызывает `frame.measure(LIMIT_PROBE)` ПОСЛЕ исполнителя, чтобы узнать `max` без сериализации результата. */
+export interface FrameLimitProbe { readonly content: readonly never[]; readonly structuredContent: object }
 /** Кадр JSON-RPC: все методы используют ТОТ ЖЕ сериализатор RPC. `measure` — размер кадра с ТЕКУЩИМ `id` и завершающим LF и предел кадра
  *  (`{actual,max}`); `fits` ВЫВОДИТСЯ из `measure` (`actual <= max`); `fitsWorstCase` — с действительно максимальным экранированием допустимого `id`
  *  (128 экранируемых символов). Бинарный поиск страниц проверяет И `fits`, И `fitsWorstCase`. Создаёт RPC-слой. Допущение: `measure`,
  *  `fits` и `fitsWorstCase` — монотонный измеритель размера на ОДНОМ и том же сериализаторе RPC (`serializeFrameLine`): больший результат не даёт меньший размер,
  *  экранирование не зависит от позиции в кадре, `fitsWorstCase` не мягче `fits`. Исполнитель и пагинатор опираются на это допущение при бинарном поиске страниц. @module src/kernel/shared.ts */
 export interface FrameContext {
-  readonly measure: (result: ToolResult) => { readonly actual: number; readonly max: number };
+  /** Принимает и `FrameLimitProbe` (только `rpc-tools`, чтобы узнать предел кадра): измеритель, читающий `content[0]`, обязан различать маркер (по идентичности константы `LIMIT_PROBE`). */
+  readonly measure: (result: ToolResult | FrameLimitProbe) => { readonly actual: number; readonly max: number };
   readonly fits: (result: ToolResult) => boolean;
   readonly fitsWorstCase: (result: ToolResult) => boolean;
 }

@@ -7,13 +7,12 @@
 // LIMIT_PROBE — константный пустой результат, которым rpc-tools узнаёт предел кадра БЕЗ сериализации результата исполнителя: measure(LIMIT_PROBE) возвращает размер, вычисленный при создании кадра из литерала
 // и примитивного id (JSON.stringify примитива не обращается к прототипам), поэтому не зависит от глобального Object.prototype.toJSON/Array.prototype.toJSON и от пользовательских значений.
 
-import type { FrameContext, ToolResult } from '../../contracts/kernel.d.mts';
+import type { FrameContext, FrameLimitProbe } from '../../contracts/kernel.d.mts';
 import { createFrameContext } from './shared.ts';
 
 export const WORST_CASE_ID_LENGTH = 128;
-// `as`: сторожевое значение не соответствует ни одной ветви ToolResult (пустой content) и намеренно не проходит проверку формы; оно служит только ключом по идентичности для `measure`, исполнитель его не видит.
-// Приведение — сужение от более широкой формы (каждая ветвь ToolResult ей соответствует), а не подмена типа.
-export const LIMIT_PROBE = Object.freeze<{ readonly content: readonly unknown[]; readonly structuredContent: object }>({ content: Object.freeze([]), structuredContent: Object.freeze({}) }) as ToolResult;
+// Сторожевое значение — отдельный тип `FrameLimitProbe` (пустой content), НЕ `ToolResult`: оно служит только ключом по идентичности для `measure`, исполнитель его не видит.
+export const LIMIT_PROBE: FrameLimitProbe = Object.freeze({ content: Object.freeze([]), structuredContent: Object.freeze({}) });
 
 /** Одна строка кадра без LF: U+2028/U+2029 экранируются (как в canonical.ts). */
 export function serializeFrameLine(message: unknown): string {
