@@ -56,7 +56,7 @@ export function createSessionEngine(deps: SessionDeps): SessionEngine {
         const resolve = config.refs.resolve;   // порядок обращений прежний: метод извлекается до чтения аргумента (геттеры хранилища и аргумента могут зависеть друг от друга)
         const value = args[ref.arg];   // чтение (геттер может бросить) и проверка типа — внутри `try`: любой отказ — ошибка ссылки до хранилища
         if (typeof value !== 'string') throw failure('ref_invalid', 'resolve', notSent(op));   // внедрённое хранилище принимает только строку; штатное само отвечает `ref_invalid`
-        leases.set(ref.arg, resolve.call(config.refs, value, ref.kind, parent));
+        leases.set(ref.arg, Reflect.apply(resolve, config.refs, [value, ref.kind, parent]));
       } catch (error) { throw classify(error, 'resolve', notSent(op)); }
     }
     return leases;

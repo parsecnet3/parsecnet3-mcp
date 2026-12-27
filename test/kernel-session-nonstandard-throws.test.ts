@@ -210,3 +210,31 @@ test('порядок обращений к хранилищу ссылок: ме
   assert.deepEqual(shape(error), ['internal_error', 'resolve', 'not_sent', 'not_attempted']);
   assert.deepEqual(arg, [], 'аргумент не читался: метод не удалось извлечь');
 });
+
+test('вызов `resolve` не читает его свойство `call`: бросающий геттер, отсутствующее и подменённое значение не мешают отправке; `this` — хранилище, аргументы прежние', async () => {
+  const hidings: [string, PropertyDescriptor][] = [
+    ['геттер бросает', { get() { throw new RangeError('синтетика'); } }],
+    ['`call` отсутствует', { value: undefined }],
+    ['`call` подменён', { value: () => { throw new RangeError('подменённый call не должен вызываться'); } }],
+  ];
+  for (const [label, descriptor] of hidings) {
+    const seen: unknown[][] = [];
+    let owner: unknown;
+    let wrapped: unknown;
+    const r = rig({ replies: [R.base(DESTRUCTIVE.name, 0, undefined)], wrapRefs: (store) => {
+      const copy: RefsApi = { ...store };
+      wrapped = copy;
+      const resolve = function (this: unknown, ref: unknown, kind: unknown, parent?: unknown): unknown { owner = this; seen.push([ref, kind, parent]); return store.resolve(ref, kind, parent); };
+      Object.defineProperty(resolve, 'call', descriptor);
+      copy.resolve = resolve;
+      return copy;
+    } });
+    const ref = sessionRefFor(r);
+    await r.prepare(DESTRUCTIVE, destructive({ sessionRef: ref })).run();
+    assert.deepEqual(r.phases, ['method'], label);
+    assert.equal(seen.length, 1, label);
+    assert.deepEqual(seen[0]?.slice(0, 2), [ref, 'session'], label);
+    assert.equal(seen[0]?.[2], undefined, `${label}: родителя у сеанса нет`);
+    assert.equal(owner, wrapped, `${label}: this — переданное сеансу хранилище`);
+  }
+});
