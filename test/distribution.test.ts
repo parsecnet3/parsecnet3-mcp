@@ -524,7 +524,8 @@ test('релизные заметки, поддержка и ссылки обр
   for (const part of ['example.com', '203.0.113.10', 'SECURITY.md', 'security/advisories/new', '/discussions', 'not affiliated', 'не связан']) assert.ok(support.includes(part), part);
   for (const file of ['SECURITY.md', 'CONTRIBUTING.md', '.github/SUPPORT.md']) {
     const text = await read(file);
-    assert.ok(text.includes('https://github.com/parsecnet3/parsecnet3-mcp/security/advisories/new'), file);
+    // the address as a whole URL of the text (not a prefix of a longer address, not a part of another one)
+    assert.ok((text.match(/https:\/\/[^\s)<>"'\]]+/g) ?? []).some((url) => url === 'https://github.com/parsecnet3/parsecnet3-mcp/security/advisories/new'), file);
   }
   const security = await read('SECURITY.md');
   assert.doesNotMatch(security, /enables for this repository|его включает мейнтейнер/, 'прямой канал вместо условного');

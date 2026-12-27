@@ -6,6 +6,7 @@ import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { buildGolden, digestOf, FORMAT, typedToLexical } from './helpers/wsdl-golden.ts';
 import { ENVELOPE_NS, expectedHeaders } from './helpers/expected-xml.ts';
+import { declaresNamespace } from './helpers/xml-namespaces.ts';
 import { FACTS, schema } from './helpers/wsdl-facts.ts';
 
 const fixture = JSON.parse(await readFile(new URL('./fixtures/wsdl-golden-requests.json', import.meta.url), 'utf8'));
@@ -78,7 +79,11 @@ test('чувствительность: любое изменение одног
     copy[i] ^= 0x01;
     assert.equal(copy.equals(body), false);
   }
-  assert.equal(fixture.operations.GetHolidays.bodies['1.1'].includes(NS), true);
+  assert.equal(declaresNamespace(fixture.operations.GetHolidays.bodies['1.1'], NS), true);
+  // the lookup is by declaration, not by substring: a longer URI, a mere mention and a different attribute do not count
+  assert.equal(declaresNamespace(`<a xmlns="${NS}/other"/>`, NS), false);
+  assert.equal(declaresNamespace(`<a note="${NS}">${NS}</a>`, NS), false);
+  assert.equal(declaresNamespace(`<a xmlns:p='${NS}'/>`, NS), true);
 });
 
 test('два представления запроса разделены и согласованы: lexicalPairs — лексика для XML (строки), typedInput — типизированный JSON-вход кодеков; тела строятся из lexicalPairs', () => {

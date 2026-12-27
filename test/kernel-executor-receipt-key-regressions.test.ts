@@ -50,7 +50,7 @@ test('квитанция: void — корректная пустая обёрт�
   assert.equal(receipt(close, body('')), 'confirmed');
   assert.equal(receipt(close, body('', ' \n ')), 'confirmed');
   assert.equal(receipt(close, body('foo="1"')), 'unknown', 'атрибут на обёртке');
-  assert.equal(receipt(close, body(I.replace('xmlns:i', 'xmlns:i') + ' i:nil="true"')), 'unknown');
+  assert.equal(receipt(close, body(`${I} i:nil="true"`)), 'unknown');
   assert.equal(receipt(close, body('', '<x/>')), 'unknown');
   assert.equal(receipt(close, body('', '\u00a0')), 'unknown', 'NBSP — не пробел XSD');
   const write = define({ ...SPECS.GetText, effect: 'write', changesData: true, risk: 'write', paging: 'none' });

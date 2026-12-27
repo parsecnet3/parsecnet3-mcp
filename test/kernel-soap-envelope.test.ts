@@ -163,7 +163,7 @@ test('чужая версия: конверт или MIME другой верс�
 });
 
 test('заголовки: неизвестный обязательный — soap_header_unsupported; необязательный не становится данными; порядок и число Header/Body — строго', () => {
-  const header = (flag, version) => `<h:X xmlns:h="urn:h" ${flag === null ? '' : `s:mustUnderstand="${flag}"`}>SYNTHETIC-HEADER</h:X>`.replace('s:mustUnderstand', `s:mustUnderstand`).replace('<h:X', `<h:X xmlns:s="${ENVELOPE_NS[version]}"`);
+  const header = (flag, version) => `<h:X xmlns:h="urn:h" ${flag === null ? '' : `s:mustUnderstand="${flag}"`}>SYNTHETIC-HEADER</h:X>`.replace('<h:X', `<h:X xmlns:s="${ENVELOPE_NS[version]}"`);
   const withHeader = (version, flag) => reply(envelope({ version, header: header(flag, version), body: `<GetHolidaysResponse xmlns="${NS}"/>` }), version);
   for (const [version, flag] of [['1.1', '1'], ['1.2', 'true'], ['1.2', '1'], ['1.1', ' 1 ']]) assert.throws(() => decodeSoap(binding(version), withHeader(version, flag), XML_BUDGET), code('soap_header_unsupported'), `${version} ${flag}`);
   for (const [version, flag] of [['1.1', '0'], ['1.2', 'false'], ['1.1', null], ['1.2', '0']]) {

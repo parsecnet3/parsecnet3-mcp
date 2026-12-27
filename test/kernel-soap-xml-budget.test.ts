@@ -8,6 +8,7 @@ import { compileTypes, decodeRecord } from '../src/kernel/types.ts';
 import { parseXml } from '../src/kernel/xml.ts';
 import { WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 import { bytes, MS, NS, q, wrapperDecl, XS, XSI } from './fixtures/kernel-xsd/wsdl-declarations.ts';
+import { declaresNamespace } from './helpers/xml-namespaces.ts';
 
 const GUID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const table = compileTypes([...WSDL_TYPES,
@@ -112,7 +113,7 @@ test('цикл, служебные пространства — xml: пишет�
   for (const version of ['1.1', '1.2']) {
     const { text, decoded } = cycle(tree, version);
     assert.ok(text.includes('<xml:e>xml-ns</xml:e>'), 'элемент в пространстве xml — префикс xml:');
-    assert.ok(text.includes('xml:lang="ru"') && !text.includes('xmlns:xml') && !text.includes(XML_NS), 'пространство xml не объявляется');
+    assert.ok(text.includes('xml:lang="ru"') && !text.includes('xmlns:xml') && !declaresNamespace(text, XML_NS), 'пространство xml не объявляется');
     assert.deepEqual(decoded, normalized(tree));
   }
   const reserved = { uri: 'http://www.w3.org/2000/xmlns/', local: 'x' };

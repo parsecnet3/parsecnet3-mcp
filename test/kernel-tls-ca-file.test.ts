@@ -79,7 +79,7 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
     const der = Buffer.from(body, 'base64');
     const bad = new Map([
       ['только приватный ключ', key], ['сертификат и приватный ключ', `${a}${key}`], ['приватный ключ перед сертификатом', `${key}${a}`],
-      ['мусор после блока', `${a}trailer`], ['текст перед блоком', `text\n${a}`], ['пробелы в строке тела', a.replace('\n', '\n  ')],
+      ['мусор после блока', `${a}trailer`], ['текст перед блоком', `text\n${a}`], ['пробелы в строке тела', a.split('\n').map((line, index) => (index === 1 ? `  ${line}` : line)).join('\n')],
       ['оборван без END', `${BEGIN}\n${body}\n`], ['нет BEGIN', `${body}\n${END}\n`], ['повреждено основание base64', wrap(`${body.slice(0, 40)}!${body.slice(41)}`)],
       ['неканонический base64', wrap(body.replace(/=+$/, '') + (body.endsWith('=') ? '' : 'A'))], ['base64 не DER', wrap(Buffer.from('это не сертификат X.509').toString('base64'))],
       ['пустой блок', `${BEGIN}\n${END}\n`], ['пустой файл', ''], ['только пробелы', ' \n\n'], ['иной тип PEM', a.replaceAll('CERTIFICATE', 'TRUSTED CERTIFICATE')],

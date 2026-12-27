@@ -3,6 +3,7 @@
 import { fault, response, request as expectedRequest } from './expected-xml.ts';
 import { fakeFrame, fakePost, monotonicClock } from './contract-doubles.ts';
 import { loadKernel } from './kernel-doubles-env.ts';
+import { declaresNamespace } from './xml-namespaces.ts';
 
 export const kernel = await loadKernel();
 const { operation, session, refs, pagination, limits, typeLayer } = kernel;
@@ -91,7 +92,7 @@ const ENV12 = 'http://www.w3.org/2003/05/soap-envelope';
 /** Ответ макета в нужной версии SOAP (обычные ответы отличаются только пространством конверта; Fault строится явно: faultReply(version)). */
 function asVersion(reply, version) {
   const text = new TextDecoder().decode(reply.body);
-  if (version === '1.1' || !text.includes(ENV11) || text.includes(':Fault')) return reply;
+  if (version === '1.1' || !declaresNamespace(text, ENV11) || text.includes(':Fault')) return reply;
   return { ...reply, contentType: 'application/soap+xml; charset=utf-8', body: bytes(text.replace(ENV11, ENV12)) };
 }
 /** Post-двойник с пределами SOAP: ошибка транспорта несёт limit {name,max,actual} (базовый двойник контракта limit не заполняет — запрос интегратору). */

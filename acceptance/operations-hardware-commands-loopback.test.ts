@@ -30,7 +30,7 @@ const receiptOps = [
   { name: 'DeleteOrgUnit', args: { orgUnitID: G(0xc3) }, fields: [['orgUnitID', G(0xc3)]], destructive: true },
 ];
 const ANY_ITEMS = ['значение', null, '', '<&>'];
-const anyContents = wrap('GetAnyDataResult', ANY_ITEMS.map((item) => (item === null ? nilElement('string') : tag('string', item.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')))).join(''));
+const anyContents = wrap('GetAnyDataResult', ANY_ITEMS.map((item) => (item === null ? nilElement('string') : tag('string', item.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')))).join(''));
 const OPS = [
   ...receiptOps.map((op) => ({ ...op, contents: stringResult(op.name, { result: 0, message: 'ок' }), check: (data) => assert.deepEqual(data, { Result: 0, ErrorMessage: 'ок' }), refuse: stringResult(op.name, { result: -1, message: 'нет доступа' }) })),
   { name: 'GetAnyData', args: { data: 'запрос' }, fields: [['data', 'запрос']], destructive: false, contents: anyContents, check: (data) => assert.deepEqual(data, ANY_ITEMS), refuse: null },

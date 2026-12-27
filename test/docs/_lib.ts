@@ -13,8 +13,19 @@ export async function markdownFiles() {
   return (await listFiles(ROOT)).filter((path) => path.endsWith('.md') && (path.startsWith('docs/') || !path.includes('/')));
 }
 
+/** Removes the tags `<...>` and repeats until nothing changes, so a tag that a removal joins together (`<<b>x>`) does not survive either. */
+function stripTags(text) {
+  let previous;
+  let current = text;
+  do {
+    previous = current;
+    current = previous.replace(/<[^>]+>/g, '');
+  } while (current !== previous);
+  return current;
+}
+
 /** GitHub-style heading anchor: lower case, punctuation removed, spaces to hyphens. */
-export const slug = (heading) => heading.trim().toLowerCase().replace(/[`*_~[\]()]/g, '').replace(/<[^>]+>/g, '').replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s/g, '-');
+export const slug = (heading) => stripTags(heading.trim().toLowerCase().replace(/[`*_~[\]()]/g, '')).replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s/g, '-');
 
 /** Heading anchors of one document (fenced code blocks are skipped; repeated headings get -1, -2 …). */
 export function anchorsOf(text) {
