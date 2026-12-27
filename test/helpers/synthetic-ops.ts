@@ -3,19 +3,23 @@
 // с GuidResult, S2 со скаляром, S2 открыватель и закрыватель отчёта, S2 touch и S0 открыватель сеанса, S3 с ключом редактирования и BaseResult, массив скаляров, операция, которой нет в PDF.
 // Метки domain/risk/data берутся из строки редакции (как обязан делать автор операции), поэтому общие проверки на синтетике не падают ложно. В штатный реестр ничего не входит;
 // `withOps(registry, ops)` строит ТЕСТОВЫЙ реестр. Службы нет.
+import type { Operation, WsdlSpec } from '../../contracts/kernel.d.mts';
 import { bindOperation } from '../../src/operations/bind.ts';
 import { GUID, INT, STRING, S1_READ, SESSION_ID, field, q, record, wire } from '../../src/operations/declare.ts';
 import { REGISTRY } from '../../src/registry.ts';
 import { REVISION } from '../../src/kernel/revision.ts';
 import { buildInternalOps } from '../../src/kernel/bootstrap-internal.ts';
 
-const wsdlOf = (name) => REGISTRY.find((entry) => entry.name === name).wsdl;
-const labelsOf = (name) => { const row = REVISION.rowFor(name); return { domain: row.domain, risk: row.risk, data: [...row.data] }; };
-const bind = (declaration) => bindOperation({ ...declaration, ...labelsOf(declaration.name) }, wsdlOf(declaration.name));
+/** Декларация операции: имя и прочие поля (форма задаётся слоем объявлений, пока он не типизирован). */
+type Declaration = { name: string } & Record<string, unknown>;
+const wsdlOf = (name: string): WsdlSpec => REGISTRY.find((entry) => entry.name === name)!.wsdl;   // `!`: имя взято из штатного реестра
+// `!` в labelsOf: строка редакции есть у каждого имени штатного реестра.
+const labelsOf = (name: string) => { const row = REVISION.rowFor(name)!; return { domain: row.domain, risk: row.risk, data: [...row.data] }; };
+const bind = (declaration: Declaration) => bindOperation({ ...declaration, ...labelsOf(declaration.name) }, wsdlOf(declaration.name));
 const S1_WRITE = { sessionClass: 'S1', effect: 'write', changesData: true, refs: S1_READ.refs, internalDeps: S1_READ.internalDeps };
 const SESSION_REF = S1_READ.refs[0];
 const REPORT_REF = { arg: 'reportRef', wire: 'eventHistorySessionID', kind: 'report', parentArg: 'sessionRef' };
-const base = (name, extra) => ({ name, titleStem: `Синтетика ${name}`, description: `Синтетическая операция ${name} для проверки общих проверок.`, ...extra });
+const base = (name: string, extra: Record<string, unknown>): Declaration => ({ name, titleStem: `Синтетика ${name}`, description: `Синтетическая операция ${name} для проверки общих проверок.`, ...extra });
 
 /** S1-запись с GuidResult (форма AddBioIdentifier); в PDF выпуска операции нет — основание для пометки «В PDF выпуска не описано». */
 export const SYN_GUID_WRITE = bind(base('AddBioIdentifier', { ...S1_WRITE,
@@ -55,7 +59,7 @@ export const SYN_S0_OPEN_LOCALE = bind(base('OpenSessionWithInLocale', { session
   projection: { result: 'OpenSessionWithInLocaleResult', replace: [{ from: '/Value/SessionID', to: '/Value/sessionRef' }] }, resultPolicy: 'baseResult', paging: 'none', lifecycle: { action: 'open', kind: 'session', receiptPath: '/Value/SessionID' } }));
 
 /** Тестовый реестр: записи `registry`, у которых имя совпало с именем операции из `ops`, получают `operation`. Штатный реестр не меняется. */
-export const withOps = (registry, ops) => Object.freeze(registry.map((entry) => { const op = ops.find((item) => item.name === entry.name); return op === undefined ? entry : Object.freeze({ ...entry, operation: op }); }));
+export const withOps = <E extends { readonly name: string }>(registry: readonly E[], ops: readonly Operation[]) => Object.freeze(registry.map((entry) => { const op = ops.find((item) => item.name === entry.name); return op === undefined ? entry : Object.freeze({ ...entry, operation: op }); }));
 /** Синтетика для общих проверок «контракт»: все классы, кроме S0 (цикл S0 общим сценарием не покрывается). */
 export const SYN_CONTRACT_OPS = Object.freeze([SYN_GUID_WRITE, SYN_STRINGS, SYN_S1_BASE, SYN_S2_SCALAR, SYN_S2_OPEN, SYN_S2_CLOSE, SYN_S3_BASE]);
 /**

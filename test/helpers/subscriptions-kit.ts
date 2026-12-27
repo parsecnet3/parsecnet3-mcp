@@ -1,7 +1,9 @@
 // Подписки: независимые синтетические значения и ответы службы для тестов S2.
+import type { SoapVersion } from '../../contracts/kernel.d.mts';
 import { escapeText, XSI } from './expected-xml.ts';
 import { xmlReply } from './op-kit.ts';
 import { SKEYS, sessionRig } from './session-kit.ts';
+import type { RigOptions } from './session-kit.ts';
 import { NIL_GUID } from './editing-sessions-kit.ts';
 
 export const SESSION_KEY = SKEYS.alpha;
@@ -17,7 +19,7 @@ export const ARGS = {
   EventsUnsubscribeUrl: { urlDestination: DESTINATION },
 };
 
-export function reading(name, items, version) {
+export function reading(name: string, items?: readonly (string | null)[] | undefined, version?: SoapVersion) {
   if (items === undefined) return xmlReply(name, '', version);
   const contents = items.map((item) => item === null
     ? `<string xmlns:i="${XSI}" i:nil="true"/>`
@@ -25,13 +27,13 @@ export function reading(name, items, version) {
   return xmlReply(name, `<${name}Result>${contents}</${name}Result>`, version);
 }
 
-export function receipt(name, { version, result = 0, message, value, type, raw, whole } = {}) {
+export function receipt(name: string, { version, result = 0, message, value, type, raw, whole }: { version?: SoapVersion; result?: number | string; message?: string | undefined; value?: string | undefined; type?: string | undefined; raw?: string | undefined; whole?: string | undefined } = {}) {
   const attrs = type === undefined ? '' : ` xmlns:i="${XSI}" i:type="${type}"`;
   const fields = raw ?? `<Result>${result}</Result>${message === undefined ? '' : `<ErrorMessage>${escapeText(message)}</ErrorMessage>`}${value ?? ''}`;
   return xmlReply(name, whole ?? `<${name}Result${attrs}>${fields}</${name}Result>`, version);
 }
 
-export function eventRig(options) {
+export function eventRig(options: RigOptions) {
   const kit = sessionRig(options);
   return { ...kit, sessionRef: kit.openRef(SESSION_KEY) };
 }

@@ -12,7 +12,7 @@ import { writeSync } from 'node:fs';
 const CHANNEL_FD = 3;
 const original = net.Socket.prototype.connect;
 if (typeof original !== 'function') throw new Error('наблюдатель TCP: net.Socket.prototype.connect недоступен');
-const send = (text) => writeSync(CHANNEL_FD, text);
+const send = (text: string) => writeSync(CHANNEL_FD, text);
 
 let attempts = 0;
 let broken = false;
@@ -23,7 +23,7 @@ try { send('L\n'); } catch {
   process.exit(71);
 }
 
-function observedConnect(...args) {
+function observedConnect(this: net.Socket, ...args: unknown[]) {
   attempts += 1;
   try { send('C\n'); } catch { broken = true; }
   return Reflect.apply(original, this, args);

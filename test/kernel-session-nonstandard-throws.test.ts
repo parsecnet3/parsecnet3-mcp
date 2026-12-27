@@ -1,6 +1,7 @@
 // Сеанс: нестандартные значения в отказах (не объекты ошибок, `undefined`) и нестроковые ссылки не ломают разбор исхода. Синтетика: службы нет, POST — двойник.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { HttpReply, JsonObject, Operation, Post, PrivateLease, PublicRef, RefKind, RefParent, RefStore } from '../contracts/kernel.d.mts';
 import type { KernelError } from '../src/kernel/errors.ts';
 import { fakePost, monotonicClock } from './helpers/contract-doubles.ts';
 import { bindingFor, codecs, CREDENTIALS, KEYS, kernel, OPS, R } from './helpers/kernel-executor-kit.ts';
@@ -8,9 +9,8 @@ import { bindingFor, codecs, CREDENTIALS, KEYS, kernel, OPS, R } from './helpers
 const GUID = KEYS.other;
 
 /** Образцы операций выбираются по свойствам, а не по имени: тест не завязан на конкретные операции реестра. */
-interface Operation { readonly name: string; readonly effect: string; readonly sessionClass: string; readonly lifecycle?: { readonly action: string; readonly kind: string }; readonly refs: readonly { readonly parentArg?: string }[]; readonly buildRequest: (args: Readonly<Record<string, unknown>>) => unknown }
 const pick = (what: string, wanted: (op: Operation) => boolean): Operation => {
-  const [first] = Object.values<Operation>(OPS).filter(wanted);
+  const [first] = (Object.values(OPS) as Operation[]).filter(wanted);   // `as`: пропущенные образцы реестра (необязательные ключи) своих свойств не имеют, значений `undefined` среди них нет
   assert.ok(first !== undefined, `образец: ${what}`);
   return first;
 };
@@ -20,12 +20,8 @@ const CHILD_READ = pick('чтение по дочерней ссылке', (op) 
 const OPENER = pick('открытие сеанса', (op) => op.sessionClass === 'S0' && op.lifecycle?.action === 'open' && op.lifecycle.kind === 'session');
 const CLOSER = pick('закрытие сеанса', (op) => op.sessionClass === 'S2' && op.lifecycle?.action === 'close' && op.lifecycle.kind === 'session');
 
-interface Reply { readonly status: number; readonly contentType: string; readonly body: Uint8Array }
-interface PostOptions { readonly phase: string; readonly deadlineMs: number }
-type Post = (request: unknown, options: PostOptions) => Promise<unknown>;
-interface RefsApi { resolve: (ref: unknown, kind: unknown, parent?: unknown) => unknown; reserve: (kind: string, parent: unknown) => unknown; prepare: (reservation: unknown, key: string) => unknown; publish: (pending: unknown) => string }
 interface Plan { run: () => Promise<unknown> }
-interface Rig { readonly phases: string[]; readonly store: RefsApi; prepare: (op: Operation, args: Readonly<Record<string, unknown>>, requested?: Readonly<Record<string, unknown>>) => Plan }
+interface Rig { readonly phases: string[]; readonly store: RefStore; prepare: (op: Operation, args: Readonly<Record<string, unknown>>, requested?: Readonly<Record<string, unknown>>) => Plan }
 
 const isKernelError = (value: unknown): value is KernelError => value instanceof kernel.errors.KernelError;
 const shape = (error: unknown): unknown[] => {
@@ -36,7 +32,7 @@ const rejects = async (promise: Promise<unknown>): Promise<unknown> => { try { a
 const sync = (fn: () => unknown): unknown => { try { fn(); } catch (error) { return error; } throw new Error('ожидалось исключение'); };
 
 /** Исполнитель сеанса на реальном хранилище ссылок: `phases` — фазы реально вызванного POST; `post` заменяет ответы очереди; `wrapRefs` оборачивает хранилище, переданное сеансу. */
-function rig({ replies = [], post, wrapRefs }: { readonly replies?: readonly Reply[]; readonly post?: Post; readonly wrapRefs?: (store: RefsApi) => RefsApi } = {}): Rig {
+function rig({ replies = [], post, wrapRefs }: { readonly replies?: readonly HttpReply[]; readonly post?: Post; readonly wrapRefs?: (store: RefStore) => RefStore } = {}): Rig {
   const clock = monotonicClock(10_000);
   const budgets = kernel.limits.resolveBudgets({});
   const double = fakePost({ replies, clock, onRequest: undefined });
@@ -46,7 +42,8 @@ function rig({ replies = [], post, wrapRefs }: { readonly replies?: readonly Rep
   const random = (size: number): Uint8Array => { counter += 1; const out = new Uint8Array(size).fill(0x5a); out[0] = counter & 255; out[1] = (counter >> 8) & 255; return out; };
   const store = kernel.refs.createRefStore({ maxRefs: 16, ttlMs: budgets['ref-ttl'] * 1000, now: clock.now, random });
   const engine = kernel.session.createSessionEngine({ post: send, codecs, refs: wrapRefs?.(store) ?? store, budgets, credentials: CREDENTIALS, domain: undefined, now: clock.now, bindingFor: bindingFor('1.1'), internalSession: 'allow', internalOps: { open: OPENER, close: CLOSER } });
-  return { phases, store, prepare: (op, args, requested = args) => engine.prepare(op, op.buildRequest(requested), args) };
+  // `as`: тест нарочно подаёт значения вне JSON (`undefined`, нестроковые ссылки), чтобы проверить защиту исполнителя сеанса; по типу это обычные аргументы.
+  return { phases, store, prepare: (op, args, requested = args) => engine.prepare(op, op.buildRequest(requested as JsonObject), args as JsonObject) };
 }
 const sessionRefFor = (r: Rig): string => r.store.publish(r.store.prepare(r.store.reserve('session', undefined), KEYS.session));
 const destructive = (args: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> => ({ orgUnitID: GUID, ...args });
@@ -109,7 +106,7 @@ test('POST по-прежнему отклонён обычной ошибкой:
   const plain = rig({ post: refusingWith(new TypeError('синтетика')) });
   const error = await rejects(plain.prepare(DESTRUCTIVE, destructive({ sessionRef: sessionRefFor(plain) })).run());
   assert.deepEqual(shape(error), ['internal_error', 'method', 'unknown', 'not_attempted']);
-  const unsent = rig({ post: async (_request, options) => { throw new kernel.errors.TransportFailure({ code: 'connect_failed', phase: options.phase, outcome: 'not_sent', closeState: 'not_attempted', delivery: 'not_sent' }); } });
+  const unsent = rig({ post: async (_request, options) => { throw new kernel.errors.TransportFailure({ code: 'transport_failed', phase: options.phase, outcome: 'not_sent', closeState: 'not_attempted', delivery: 'not_sent' }); } });
   const refused = await rejects(unsent.prepare(DESTRUCTIVE, destructive({ sessionRef: sessionRefFor(unsent) })).run());
   assert.ok(isKernelError(refused));
   assert.equal(refused.outcome, 'not_sent');
@@ -180,14 +177,14 @@ test('геттер ссылки: бросающий — ошибка ссылк�
 test('порядок обращений к хранилищу ссылок: метод `resolve` извлекается ДО чтения аргумента и вызывается с исходным `this`; бросающее извлечение — ошибка ссылки без чтения аргумента', async () => {
   const events: string[] = [];
   let resolveRead = false;
-  const instrumented = (store: RefsApi): RefsApi => {
-    const copy: RefsApi = { ...store };
+  const instrumented = (store: RefStore): RefStore => {
+    const copy: RefStore = { ...store };
     Object.defineProperty(copy, 'resolve', {
       enumerable: true,
       get: () => {
         events.push('get resolve');
         resolveRead = true;
-        return function (this: unknown, ref: unknown, kind: unknown, parent?: unknown): unknown { events.push(this === copy ? 'call with store' : 'call with foreign this'); return store.resolve(ref, kind, parent); };
+        return function (this: unknown, ref: PublicRef, kind: RefKind, parent?: RefParent): PrivateLease { events.push(this === copy ? 'call with store' : 'call with foreign this'); return store.resolve(ref, kind, parent); };
       },
     });
     return copy;
@@ -202,7 +199,7 @@ test('порядок обращений к хранилищу ссылок: ме
 
   const refused = new RangeError('синтетика');
   const arg: string[] = [];
-  const failing = rig({ wrapRefs: (store) => { const copy: RefsApi = { ...store }; Object.defineProperty(copy, 'resolve', { enumerable: true, get() { throw refused; } }); return copy; } });
+  const failing = rig({ wrapRefs: (store) => { const copy: RefStore = { ...store }; Object.defineProperty(copy, 'resolve', { enumerable: true, get() { throw refused; } }); return copy; } });
   const failingArgs = destructive();
   Object.defineProperty(failingArgs, 'sessionRef', { enumerable: true, get() { arg.push('get arg'); return 'ses_x'; } });
   const error = sync(() => failing.prepare(DESTRUCTIVE, failingArgs, destructive({ sessionRef: 'x' })));
@@ -222,9 +219,9 @@ test('вызов `resolve` не читает его свойство `call`: б�
     let owner: unknown;
     let wrapped: unknown;
     const r = rig({ replies: [R.base(DESTRUCTIVE.name, 0, undefined)], wrapRefs: (store) => {
-      const copy: RefsApi = { ...store };
+      const copy: RefStore = { ...store };
       wrapped = copy;
-      const resolve = function (this: unknown, ref: unknown, kind: unknown, parent?: unknown): unknown { owner = this; seen.push([ref, kind, parent]); return store.resolve(ref, kind, parent); };
+      const resolve = function (this: unknown, ref: PublicRef, kind: RefKind, parent?: RefParent): PrivateLease { owner = this; seen.push([ref, kind, parent]); return store.resolve(ref, kind, parent); };
       Object.defineProperty(resolve, 'call', descriptor);
       copy.resolve = resolve;
       return copy;
