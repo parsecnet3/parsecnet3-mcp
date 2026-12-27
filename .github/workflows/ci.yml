@@ -58,6 +58,13 @@ jobs:
         with:
           node-version: '26.14.0'
           package-manager-cache: false
+      # Before the install: npm reads npm-shrinkwrap.json in preference to package-lock.json, so the policy must see the tree first and needs no installed package.
+      - name: Check the dependency policy before installing
+        run: node scripts/check-dependency-policy.ts
+      - name: Install the development tools from the lock file
+        run: npm ci --ignore-scripts
+      - name: Check the types
+        run: npm run typecheck
       - name: Run tests
         run: npm run test
       - name: Run acceptance tests against local mocks

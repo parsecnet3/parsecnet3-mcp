@@ -6,15 +6,17 @@
 // The service files declare.mjs, bind.mjs and index.mjs do not follow the template. The checking function is verified separately on corrupted copies.
 // Existence of the reference cards is checked by the documentation contour (test/docs/), not here.
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { listSourceFiles, logicalName, resolveSourcePath } from '../scripts/lib/source-files.ts';
 
 const OPERATIONS = fileURLToPath(new URL('../src/operations/', import.meta.url));
-const SERVICE = new Set(['declare.mjs', 'bind.mjs', 'index.mjs']);
+const SERVICE = new Set(['declare', 'bind', 'index']);
 const EXPORTS_LINE = '// Exports: declaration (frozen declaration data; the registry binds it through operations/bind.mjs).';
 
-const modules = (await readdir(OPERATIONS)).filter((file) => file.endsWith('.mjs') && !SERVICE.has(file)).sort();
+// A module of an operation is a `.mjs` or a `.ts` file (one logical name, one file); the service modules do not follow the template.
+const modules = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
 
 /** Violations of the header template for one module (an empty array means the header is correct). `name` is the file name without `.mjs`; `declaration` supplies the labels. */
 function headerProblems(name, text, declaration) {
@@ -42,26 +44,27 @@ const declarationOf = async (file) => (await import(pathToFileURL(`${OPERATIONS}
 
 test('в слое есть модули операций для проверки шапки', () => {
   assert.equal(modules.length, 156, `найдено модулей: ${modules.length}`);
-  for (const file of modules) assert.match(file, /^[A-Z][A-Za-z0-9]*\.mjs$/, file);
+  for (const file of modules) assert.match(file, /^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/, file);
 });
 
 test('шапка каждого модуля операции — единый шаблон: три строки, пустая строка, import; метки в шапке равны декларации', async () => {
   const failures = [];
   for (const file of modules) {
-    const problems = headerProblems(file.slice(0, -4), await readFile(`${OPERATIONS}${file}`, 'utf8'), await declarationOf(file));
+    const problems = headerProblems(logicalName(file), await readFile(`${OPERATIONS}${file}`, 'utf8'), await declarationOf(file));
     if (problems.length > 0) failures.push(`${file}: ${problems.join('; ')}`);
   }
   assert.deepEqual(failures, [], `нарушений шаблона шапки: ${failures.length}`);
 });
 
 test('имя файла = declaration.name', async () => {
-  for (const file of modules) assert.equal((await declarationOf(file)).name, file.slice(0, -4), `${file}: declaration.name`);
+  for (const file of modules) assert.equal((await declarationOf(file)).name, logicalName(file), `${file}: declaration.name`);
 });
 
 test('проверка шапки чувствительна: испорченные копии эталонной шапки отвергаются', async () => {
   const name = 'GetCardCodeFromUID';
-  const good = await readFile(`${OPERATIONS}${name}.mjs`, 'utf8');
-  const declaration = await declarationOf(`${name}.mjs`);
+  const goodFile = resolveSourcePath(new URL('../', import.meta.url), `src/operations/${name}`);
+  const good = await readFile(goodFile, 'utf8');
+  const declaration = await declarationOf(goodFile.slice(OPERATIONS.length));
   assert.deepEqual(headerProblems(name, good, declaration), [], 'эталон должен проходить');
   const lines = good.split('\n');
   const withoutLine = (index) => lines.filter((_, i) => i !== index).join('\n');

@@ -12,7 +12,7 @@ Catalog `2026.09`, selector revision hash `38e58e70c211393303e42b6433d7c68689495
 
 "Dependencies" concern the method call, not the choice of a name or reading a local page. For S2/S3 the required input references are listed; the server does not obtain them automatically. For S1 the reference is optional: without it an internal sign-in is possible only when the settings allow it. Internal steps and blocking are marked separately.
 
-"Files mentioning" is the number of `*.test.mjs` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.
+"Files mentioning" is the number of `*.test.mjs` and `*.test.ts` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.
 
 ## Summary
 

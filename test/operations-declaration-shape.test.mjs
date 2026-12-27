@@ -2,16 +2,17 @@
 // Порядок групп (таблица в шапке src/operations/declare.mjs и в docs/adding-operations.md, шаг 3): имя → метки → профиль → провод → политика → прочее.
 // Профиль (risk, sessionClass, effect, changesData, refs, internalDeps) берётся из общих констант declare.mjs спредом; литералы risk/sessionClass/internalDeps в модуле запрещены.
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { listSourceFiles, logicalName } from '../scripts/lib/source-files.ts';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as declare from '../src/operations/declare.mjs';
 
 const OPERATIONS = fileURLToPath(new URL('../src/operations/', import.meta.url));
-const SERVICE = new Set(['declare.mjs', 'bind.mjs', 'index.mjs']);
-const modules = (await readdir(OPERATIONS)).filter((file) => file.endsWith('.mjs') && !SERVICE.has(file)).sort();
+const SERVICE = new Set(['declare', 'bind', 'index']);
+const modules = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
 const declarations = new Map();
-for (const file of modules) declarations.set(file.slice(0, -4), (await import(pathToFileURL(`${OPERATIONS}${file}`).href)).declaration);
+for (const file of modules) declarations.set(logicalName(file), (await import(pathToFileURL(`${OPERATIONS}${file}`).href)).declaration);
 
 /** Группы ключей по порядку; внутри группы порядок не значим (его задают сами профили). */
 const GROUPS = [['name'], ['titleStem'], ['description'], ['domain'], ['data'], ['risk', 'sessionClass', 'effect', 'changesData', 'refs', 'internalDeps'], ['request', 'response', 'projection'], ['resultPolicy'], ['paging'], ['lifecycle'], ['check'], ['warnings']];

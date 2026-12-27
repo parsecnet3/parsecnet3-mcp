@@ -12,16 +12,18 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveSourcePath } from '../../scripts/lib/source-files.ts';
 import { serializeLine } from '../../src/canonical.mjs';
 import { launchArgv } from '../../test/helpers/launch-file.mjs';
 import { OBSERVER_FILE, parseObserverReport, runObserved } from './observed-child.mjs';
 
-export const SERVER_FILE = fileURLToPath(new URL('../../src/server.mjs', import.meta.url));
+// Штатный вход и тестовый вход — `.mjs` или `.ts` (ровно один файл с логическим именем, иначе ошибка); право чтения ребёнку — на каталог src/ и на найденные файлы, как и раньше.
+export const SERVER_FILE = resolveSourcePath(new URL('../../', import.meta.url), 'src/server');
 export const SOURCE_DIR = fileURLToPath(new URL('../../src/', import.meta.url));
 export const PROTOCOL_VERSION = '2025-11-25';
 export const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 /** Тестовый вход (вне src/): склеивает parseLaunch, compilePolicy, транспорт и RPC-инструменты слоя запуска с двойником исполнителя; для ворот границы процесса. */
-export const KERNEL_ENTRY = fileURLToPath(new URL('./kernel-bench-entry.mjs', import.meta.url));
+export const KERNEL_ENTRY = resolveSourcePath(new URL('../../', import.meta.url), 'acceptance/helpers/kernel-bench-entry');
 export const KERNEL_FLAGS = Object.freeze([`--allow-fs-read=${KERNEL_ENTRY}`, `--allow-fs-read=${fileURLToPath(new URL('../../test/helpers/', import.meta.url))}`]);
 
 export const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
@@ -88,6 +90,10 @@ export class NdjsonReader {
 /**
  * Интерактивный запуск: `exchange({send, read, attempts, flush, rawFrames})`; `read(id)` возвращает разобранный ответ с проверкой jsonrpc/id и утечек.
  * После exchange stdin закрывается; лишний вывод — провал. Отсутствие отчёта наблюдателя нулём не подменяется (parseObserverReport строгий).
+ * @typedef {{ send: (...messages: unknown[]) => unknown, read: (id: number) => Promise<{ result?: unknown }> }} StdioExchange
+ * @param {{ args: string[], cert?: string, script?: string, flags?: string[], env?: Record<string, string>, barrier?: object, rawArgs?: boolean, exchange?: (io: StdioExchange) => Promise<unknown>,
+ *   forbidden?: string[], timeoutMs?: number, maxBytes?: number, cleanupMs?: number }} options
+ * @returns {Promise<{ code: number | null, stderr: string, observer: { loaded: true, attempts: number, completed: true } }>}
  */
 export async function runKernelStdio({ args, cert, script = SERVER_FILE, flags = [], env: extraEnv = {}, barrier, rawArgs, ...rest }) {
   // Параметры запуска снимаются ОДИН раз, частным замороженным снимком ДО проверки барьера и spawn: проверяется и запускается именно он (последующие изменения массивов вызывающим не действуют).

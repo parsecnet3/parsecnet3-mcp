@@ -1,7 +1,7 @@
 // Код отказа запуска в тексте stderr. Сообщение: `Ошибка запуска [код]: …`; код — из закрытого списка LAUNCH_REFUSAL_CODES (значения и имена из ввода не попадают).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { listSourceFiles, logicalName } from '../scripts/lib/source-files.ts';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -60,8 +60,7 @@ const CURRENT_PIN_GET_VERSION = '59c3d77440bab18ecb1cd9103d04167d103481ea8f90e92
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const legacyPin = (names) => digest({ catalog: '2026.09', revision: LEGACY_REVISION_SHA256, selected: [...names].sort().map((name) => ({ name, contract: LEGACY_CONTRACT })) });
 const currentPin = (names) => digest({ catalog: '2026.09', revision: REVISION.sha256, selected: [...names].sort() });
-const OPERATIONS_DIR = fileURLToPath(new URL('../src/operations/', import.meta.url));
-const IMPLEMENTED = readdirSync(OPERATIONS_DIR).filter((file) => /^[A-Z][A-Za-z0-9]*\.mjs$/.test(file)).map((file) => file.slice(0, -4)).sort();
+const IMPLEMENTED = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => /^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
 const SERVE = ['--catalog=2026.09', '--allow-insecure-http'];
 
 test('миграция пина: формат прежнего пина воспроизведён независимо и совпадает с закреплённым литералом; хеш редакции меток прежний', () => {

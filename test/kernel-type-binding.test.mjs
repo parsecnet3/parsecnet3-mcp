@@ -13,7 +13,7 @@ const KERNEL = fileURLToPath(new URL('../src/kernel/', import.meta.url));
 const decl = { kind: 'record', name: q('Req'), base: null, fields: [{ name: q('A'), type: q('string', XS), min: 0, max: 1, nillable: false }] };
 
 test('в модулях кодеков типов (привязка и потребители проекции) нет Symbol.for и невидимых свойств привязки; у привязанных деклараций и полей нет символьных ключей', async () => {
-  const typeLayer = (await readdir(KERNEL)).filter((name) => /^(?:types|soap|schema|xml|wsdl-types)(?:[-.][\w.-]*)?\.mjs$/.test(name));
+  const typeLayer = (await readdir(KERNEL)).filter((name) => /^(?:types|soap|schema|xml|wsdl-types)(?:[-.][\w.-]*)?\.(?:mjs|ts)$/.test(name));
   assert.ok(typeLayer.includes('types-table.mjs') && typeLayer.includes('soap.mjs') && typeLayer.includes('schema-build.mjs'), 'модуль привязки и оба потребителя проверены');
   for (const name of typeLayer) {
     const text = (await readFile(`${KERNEL}${name}`, 'utf8')).replace(/^\s*\/\/.*$/gm, '');

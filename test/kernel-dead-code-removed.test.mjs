@@ -12,9 +12,10 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const walk = async (dir) => (await readdir(dir, { withFileTypes: true })).flatMap((entry) => (entry.isDirectory() ? [] : [join(dir, entry.name)]));
 
 test('дубль листинга удалён: файла нет, createToolListing нигде не используется', async () => {
-  assert.equal(existsSync(join(ROOT, 'src', 'kernel', 'rpc-tools-listing.mjs')), false);
+  // Файл не должен появиться ни в одном из двух расширений исходников (`.mjs`, `.ts`); сканируются файлы обоих расширений.
+  for (const extension of ['.mjs', '.ts']) assert.equal(existsSync(join(ROOT, 'src', 'kernel', `rpc-tools-listing${extension}`)), false);
   for (const dir of ['src/kernel', 'test', 'acceptance/helpers']) {
-    for (const file of (await walk(join(ROOT, dir))).filter((name) => name.endsWith('.mjs') && !name.endsWith('kernel-dead-code-removed.test.mjs'))) {
+    for (const file of (await walk(join(ROOT, dir))).filter((name) => /\.(?:mjs|ts)$/.test(name) && !/kernel-dead-code-removed\.test\.(?:mjs|ts)$/.test(name))) {
       assert.doesNotMatch(await readFile(file, 'utf8'), /createToolListing|rpc-tools-listing/u, file);
     }
   }
