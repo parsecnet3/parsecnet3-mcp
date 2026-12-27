@@ -8,15 +8,26 @@
 // Известное ограничение (проектное решение): перечисление ключей объекта (Reflect.ownKeys) линейно и выполняется однократно для объекта, который уже находится в памяти и ограничен бюджетом исполнителя операций;
 // бюджет байтов отсекает объект после первых же ключей сверх текста, но сам список ключей строится целиком (дескрипторы значений до превышения бюджета не запрашиваются).
 
+/** Число промежуточного дерева: знак, значащие цифры и десятичный порядок (см. `normalizeNumber`). */
+export interface NumberNode { readonly k: 'n'; readonly neg: boolean; readonly digits: string; readonly exp: number }
+/** Объект и массив промежуточного дерева: пополняются при разборе (ключи объекта — в порядке появления). */
+export interface ObjectNode { readonly k: 'o'; readonly m: Map<string, JsonNode> }
+export interface ArrayNode { readonly k: 'a'; readonly v: JsonNode[] }
+/** Промежуточное дерево разбора: контейнеры и числа — узлы, прочее — как есть. */
+export type JsonNode = ObjectNode | ArrayNode | NumberNode | string | boolean | null;
+/** Открытый контейнер на стеке разбора: `phase` — что ожидается дальше, `key` — ключ значения, разбираемого сейчас (только у объекта). */
+interface Frame { readonly node: ObjectNode | ArrayNode; phase: 'first' | 'next' | 'value'; key: string | null }
+
 const OPENED = Symbol('opened');
 const NUMBER = /(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?/y;
-const ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+const ESCAPES: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 const MAX_NUMBER_TOKEN = 128;
 const MAX_EXPONENT_DIGITS = 7;
-const bad = () => { throw new SyntaxError('rpc-tools: недопустимый JSON'); };
+// Явная подпись `never`: по ней вызовы отказа сужают типы после проверки.
+const bad: () => never = () => { throw new SyntaxError('rpc-tools: недопустимый JSON'); };
 
 /** Нормализованная пара числа: `{digits, exp}` — значение = целое `digits` × 10^exp без ведущих и хвостовых нулей в `digits`; ноль — `digits === ''`. */
-function normalizeNumber(int, frac, exponent) {
+function normalizeNumber(int: string, frac: string | undefined, exponent: string): { digits: string; exp: number } {
   if (exponent.replace(/^[+-]/, '').length > MAX_EXPONENT_DIGITS) bad();             // чрезмерный порядок — отказ (экспонента в длинную строку нулей не разворачивается)
   let digits = (int + (frac ?? '')).replace(/^0+/, '');
   let exp = Number(exponent === '' ? 0 : exponent) - (frac ?? '').length;
@@ -25,15 +36,15 @@ function normalizeNumber(int, frac, exponent) {
   digits = trimmed;
   return digits === '' ? { digits: '', exp: 0 } : { digits, exp };
 }
-const numberToken = (neg, int, frac, exponent) => ({ k: 'n', neg: neg === '-', ...normalizeNumber(int, frac, exponent) });
+const numberToken = (neg: string, int: string, frac: string | undefined, exponent: string): NumberNode => ({ k: 'n', neg: neg === '-', ...normalizeNumber(int, frac, exponent) });
 
 /** Разбор строго по RFC 8259 в промежуточное дерево: `{k:'o', m:Map}`, `{k:'a', v:[]}`, `{k:'n', neg, digits, exp}`, строки, boolean, null. Повтор ключа и любой дефект — SyntaxError. */
-export function parseJsonStrict(text) {
-  let at = 0, root, done = false;
-  const stack = [];
-  const skip = () => { while (at < text.length && ' \t\n\r'.includes(text[at])) at++; };
-  const expect = (char) => { if (text[at] !== char) bad(); at++; };
-  const string = () => {
+export function parseJsonStrict(text: string): JsonNode {
+  let at = 0, root!: JsonNode, done = false;   // `!`: `root` задаёт `attach`, когда закрыт корневой элемент (цикл идёт до `done`)
+  const stack: Frame[] = [];
+  const skip = () => { while (at < text.length && ' \t\n\r'.includes(text[at]!)) at++; };   // `!`: `at < text.length` проверено
+  const expect = (char: string) => { if (text[at] !== char) bad(); at++; };
+  const string = (): string => {
     expect('"');
     let out = '';
     for (;;) {
@@ -41,7 +52,8 @@ export function parseJsonStrict(text) {
       if (char === undefined || char < ' ') bad();
       if (char === '"') return out.isWellFormed() ? out : bad();
       if (char !== '\\') { out += char; continue; }
-      const next = text[at++];
+      // `!`: после обратной косой черты в конце текста значение — `undefined`; он не равен 'u' и не является ключом `ESCAPES` (`hasOwn` приводит его к строке) → `bad()`, как и без `!`.
+      const next = text[at++]!;
       if (next === 'u') {
         const hex = text.slice(at, at + 4);
         if (!/^[0-9a-fA-F]{4}$/.test(hex)) bad();
@@ -50,28 +62,29 @@ export function parseJsonStrict(text) {
       } else if (Object.hasOwn(ESCAPES, next)) out += ESCAPES[next]; else bad();
     }
   };
-  const attach = (value) => {
+  const attach = (value: JsonNode): void => {
     if (stack.length === 0) { root = value; done = true; return; }
-    const parent = stack[stack.length - 1];
-    if (parent.node.k === 'a') parent.node.v.push(value); else parent.node.m.set(parent.key, value);
+    const parent = stack[stack.length - 1]!;   // `!`: стек непуст
+    // `!`: у открытого объекта ключ задан перед разбором значения (ветвь `phase: 'value'`).
+    if (parent.node.k === 'a') parent.node.v.push(value); else parent.node.m.set(parent.key!, value);
     parent.phase = 'next';
   };
-  const scalarOrOpen = () => {
+  const scalarOrOpen = (): JsonNode | typeof OPENED => {
     const char = text[at];
     if (char === '{') { at++; stack.push({ node: { k: 'o', m: new Map() }, phase: 'first', key: null }); return OPENED; }
     if (char === '[') { at++; stack.push({ node: { k: 'a', v: [] }, phase: 'first', key: null }); return OPENED; }
     if (char === '"') return string();
-    for (const [word, result] of [['true', true], ['false', false], ['null', null]]) if (text.startsWith(word, at)) { at += word.length; return result; }
+    for (const [word, result] of [['true', true], ['false', false], ['null', null]] as const) if (text.startsWith(word, at)) { at += word.length; return result; }
     NUMBER.lastIndex = at;
     const match = NUMBER.exec(text);
     if (match === null || match[0].length > MAX_NUMBER_TOKEN) bad();
     at += match[0].length;
-    return numberToken(match[1], match[2], match[3], match[4] ?? '');
+    return numberToken(match[1]!, match[2]!, match[3], match[4] ?? '');   // `!`: группы 1 (знак, возможно пустой) и 2 (целая часть) участвуют в любом совпадении
   };
   while (!done) {
     skip();
     const top = stack[stack.length - 1];
-    let value;
+    let value: JsonNode | typeof OPENED;
     if (top === undefined) value = scalarOrOpen();
     else {
       const isArray = top.node.k === 'a';
@@ -79,10 +92,10 @@ export function parseJsonStrict(text) {
       if (top.phase === 'next') {
         if (text[at] === ',') { at++; top.phase = 'value'; continue; }
         if (text[at] !== close) bad();
-        at++; attach(stack.pop().node);
+        at++; attach(stack.pop()!.node);   // `!`: `top` — вершина стека, он непуст
         continue;
       }
-      if (top.phase === 'first' && text[at] === close) { at++; attach(stack.pop().node); continue; }
+      if (top.phase === 'first' && text[at] === close) { at++; attach(stack.pop()!.node); continue; }   // `!`: `top` — вершина стека, он непуст
       if (!isArray) {
         const key = string();
         if (top.node.m.has(key)) bad();
@@ -99,17 +112,17 @@ export function parseJsonStrict(text) {
 }
 
 /** Каноническая запись числа JS (`String`) как нормализованная пара — то, что видит клиент в structuredContent. */
-function canonicalNumber(value) {
+function canonicalNumber(value: number): NumberNode {
   const match = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:e([+-]?[0-9]+))?$/.exec(String(value));
-  return match === null ? bad() : numberToken(match[1], match[2], match[3], match[4] ?? '');
+  return match === null ? bad() : numberToken(match[1]!, match[2]!, match[3], match[4] ?? '');   // `!`: группы 1 (знак, возможно пустой) и 2 (целая часть) участвуют в любом совпадении
 }
-const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isPlainObject = (value: unknown): value is { readonly [key: string]: unknown } => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Дерево из разбора равно JSON-значению `value` (точные числа, ключи объектов без учёта порядка). Итеративно. */
-export function jsonEquals(parsed, value) {
-  const stack = [[parsed, value]];
+export function jsonEquals(parsed: JsonNode, value: unknown): boolean {
+  const stack: [JsonNode, unknown][] = [[parsed, value]];
   while (stack.length > 0) {
-    const [p, v] = stack.pop();
+    const [p, v] = stack.pop()!;   // `!`: `stack.length > 0` проверено
     if (p === null || typeof p !== 'object') { if (p !== v) return false; continue; }
     if (p.k === 'n') {
       if (typeof v !== 'number' || !Number.isFinite(v)) return false;
@@ -127,7 +140,7 @@ export function jsonEquals(parsed, value) {
 }
 
 /** Есть ли `toJSON` в цепочке прототипов (по дескрипторам, БЕЗ вызова геттеров): любое такое свойство — хук сериализации, отказ. */
-function inheritedHook(proto) {
+function inheritedHook(proto: object | null): boolean {
   for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) if (Object.getOwnPropertyDescriptor(p, 'toJSON') !== undefined) return true;
   return false;
 }
@@ -141,11 +154,11 @@ function inheritedHook(proto) {
  * контейнер — 2 скобки и ФАКТИЧЕСКИЕ запятые (n−1); значение оплачивается один раз — при посещении. До помещения детей в стек проверяется только минимум для n значений (n байт), поэтому огромный
  * массив или объект отвергается, не будучи обойдённым. Итеративно. Нарушение — SyntaxError.
  */
-export function assertJsonTree(value, budget) {
+export function assertJsonTree(value: unknown, budget: number): void {
   let used = 0;
-  const spend = (amount) => { used += amount; if (used > budget) bad(); };
-  const need = (minimum) => { if (used + minimum > budget) bad(); };
-  const stack = [value];
+  const spend = (amount: number): void => { used += amount; if (used > budget) bad(); };
+  const need = (minimum: number): void => { if (used + minimum > budget) bad(); };
+  const stack: unknown[] = [value];
   while (stack.length > 0) {
     const v = stack.pop();
     if (typeof v === 'string') { need(v.length + 2); const bytes = Buffer.byteLength(v, 'utf8'); if (!v.isWellFormed()) bad(); spend(bytes + 2); continue; }
@@ -156,10 +169,10 @@ export function assertJsonTree(value, budget) {
     if (Array.isArray(v)) {
       if (Object.getPrototypeOf(v) !== Array.prototype || inheritedHook(Array.prototype)) bad();
       const lengthDescriptor = Object.getOwnPropertyDescriptor(v, 'length');
-      const n = lengthDescriptor !== undefined && 'value' in lengthDescriptor ? lengthDescriptor.value : bad();
+      const n: number = lengthDescriptor !== undefined && 'value' in lengthDescriptor ? lengthDescriptor.value : bad();
       spend(2 + Math.max(0, n - 1));                                    // скобки и фактические запятые
       need(n);                                                          // минимум для n значений — ДО чтения и помещения элементов
-      const items = [];
+      const items: unknown[] = [];
       for (let i = 0; i < n; i++) {
         const descriptor = Object.getOwnPropertyDescriptor(v, String(i));
         if (descriptor === undefined || !('value' in descriptor) || descriptor.enumerable !== true) bad();   // дырка/унаследованный индекс, аксессор, скрытый элемент

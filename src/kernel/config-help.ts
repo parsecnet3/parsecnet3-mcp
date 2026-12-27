@@ -4,12 +4,19 @@
 // Сообщение отказа = имя флага или ключа + причина + подсказка из ФИКСИРОВАННОГО словаря по коду (и, где причина зависит от ключа, по паре «код + ключ»); значение, адрес, пути и содержимое
 // файлов в текст не попадают. Настройки — ключи файла JSON: имя известного ключа показывается как «ключ имя», бюджет — «ключ budgets.имя», флаги командной строки — «флаг --имя».
 
+import type { BudgetSpec, FrozenSelection, KernelConfig, LaunchRefusalCode } from '../../contracts/kernel.d.mts';
 import { budgetSpecs, displayName, isKnownName } from './config-flags.ts';
 import { parseEndpoint } from './config-endpoint.ts';
 
+/** Фиксированная пара текстов: причина и подсказка. */
+type Message = readonly [reason: string, hint: string];
+/** Отказ как его видит описание: поля необязательны и не доверенные (по ним проверяется тип). */
+type RefusalLike = { readonly code?: unknown; readonly flag?: unknown; readonly hint?: unknown };
+
 export const EXIT_CODES = Object.freeze({ ok: 0, internal: 1, config: 2, stdio: 4 });
 
-const REASONS = Object.freeze({
+// Запись по каждому коду отказа обязательна: тип словаря — `Record` по закрытому списку кодов.
+const REASONS = Object.freeze<Record<LaunchRefusalCode, Message>>({
   unknown_flag: ['неизвестный флаг или позиционный аргумент', 'в командной строке допустимы только --config=<путь>, --preview и --help; все прочие настройки — ключи файла JSON (список — в справке); значение не показывается'],
   duplicate_flag: ['флаг указан несколько раз', 'каждый из флагов --config, --preview и --help указывается один раз'],
   missing_value: ['нет значения', 'используйте --config=<путь к файлу настроек>'],
@@ -39,7 +46,7 @@ const REASONS = Object.freeze({
 });
 
 /** Причины, зависящие от ключа: пара `код/ключ` (значения нет). */
-const KEYED = Object.freeze({
+const KEYED = Object.freeze<Record<string, Message>>({
   'config_invalid_value/catalog': ['каталог не соответствует редакции сборки', 'каталог — 2026.09; ключ catalog можно не указывать; это единственное допустимое значение'],
   'flag_conflict/event-url-allow': ['список несовместим с выбором', 'проверьте итоговый выбор: ключ event-url-allow допустим только при выбранном EventsSubscribe'],
   'flag_conflict/tls-ca-file': ['сертификат CA указан без HTTPS-адреса', 'ключ tls-ca-file допустим только вместе с endpoint вида https://…; уберите его или укажите HTTPS-адрес'],
@@ -49,35 +56,38 @@ const KEYED = Object.freeze({
 });
 
 /** Отказ по ФОРМЕ пути `tls-ca-file` (hint `path_shape`): отдельно от отказа по содержимому PEM. */
-const CA_PATH_SHAPE = Object.freeze(['недопустимая форма пути к файлу CA', 'допустим относительный путь от каталога файла настроек или полный локальный путь вида C:\\…; буква диска без разделителя, ведущий разделитель без диска, UNC, имена устройств, потоки NTFS, управляющие символы и концевые точка или пробел в именах не поддерживаются']);
+const CA_PATH_SHAPE = Object.freeze<Message>(['недопустимая форма пути к файлу CA', 'допустим относительный путь от каталога файла настроек или полный локальный путь вида C:\\…; буква диска без разделителя, ведущий разделитель без диска, UNC, имена устройств, потоки NTFS, управляющие символы и концевые точка или пробел в именах не поддерживаются']);
 
 /** Варианты фиксированного текста по токену `hint` отказа (значений нет). */
-const INTERNAL_SESSION_ALLOW = Object.freeze(['реквизиты не используются: внутренний сеанс не разрешён, а выбранным операциям он нужен', 'задайте в файле настроек "internal-session": "allow" (вместо deny, если он указан) вместе с парой username и password либо уберите эту пару']);
+const INTERNAL_SESSION_ALLOW = Object.freeze<Message>(['реквизиты не используются: внутренний сеанс не разрешён, а выбранным операциям он нужен', 'задайте в файле настроек "internal-session": "allow" (вместо deny, если он указан) вместе с парой username и password либо уберите эту пару']);
 
 /**
  * Начало сообщения отказа запуска: `Ошибка запуска [код]` — документы и операторы ссылаются на код. Код печатается только из закрытого словаря REASONS (те же имена, что
  * LAUNCH_REFUSAL_CODES); любой иной код (в том числе чужая строка) заменяется фиксированным `launch_refused`.
  */
-const launchPrefix = (code) => `Ошибка запуска [${code ?? 'launch_refused'}]`;
+const launchPrefix = (code: string | null | undefined): string => `Ошибка запуска [${code ?? 'launch_refused'}]`;
 
 /** Единая проверка СОБСТВЕННОГО ключа словаря REASONS: имена свойств прототипа (`constructor`, `__proto__`, `toString`…) кодом не считаются → `null`. */
-const ownCode = (code) => (typeof code === 'string' && Object.hasOwn(REASONS, code) ? code : null);
+// `as`: собственное свойство словаря REASONS — это один из закрытых кодов отказа (словарь — `Record<LaunchRefusalCode, …>`).
+const ownCode = (code: unknown): LaunchRefusalCode | null => (typeof code === 'string' && Object.hasOwn(REASONS, code) ? code as LaunchRefusalCode : null);
 
 /** Фиксированное сообщение по отказу запуска: `Ошибка запуска [код]: ключ имя: причина. Подсказка: …` (без значения). */
-export function describeRefusal(refusal) {
+export function describeRefusal(refusal: RefusalLike | null | undefined): string {
   const code = ownCode(refusal?.code);
   const known = typeof refusal?.flag === 'string' && isKnownName(refusal.flag);
-  const keyed = code === 'config_invalid_value' && refusal.flag === 'tls-ca-file' && refusal.hint === 'path_shape' ? CA_PATH_SHAPE
-    : code !== null && known && refusal.hint !== 'value_shape' ? KEYED[`${code}/${refusal.flag}`] : undefined;
-  const [reason, hint] = keyed ?? (code === 'unexpected_credentials' && refusal.hint === 'internal_session_allow'
+  // `!`: код (`code !== null`) и известное имя (`known`) бывают только у переданного отказа; без него `refusal?.…` даёт `undefined`, и условия ложны до чтения.
+  const keyed = code === 'config_invalid_value' && refusal!.flag === 'tls-ca-file' && refusal!.hint === 'path_shape' ? CA_PATH_SHAPE
+    : code !== null && known && refusal!.hint !== 'value_shape' ? KEYED[`${code}/${refusal!.flag}`] : undefined;
+  const [reason, hint] = keyed ?? (code === 'unexpected_credentials' && refusal!.hint === 'internal_session_allow'
     ? INTERNAL_SESSION_ALLOW
-    : code === null ? ['запуск отклонён', 'см. --help'] : REASONS[code]);
+    : code === null ? ['запуск отклонён', 'см. --help'] as const : REASONS[code]);
   // Имя — только из allowlist известных флагов и ключей (значение, пришедшее извне, в текст не попадает).
-  return `${launchPrefix(code)}: ${known ? `${displayName(refusal.flag)}: ` : ''}${reason}. Подсказка: ${hint}.`;
+  // `as`: `known` — это `typeof flag === 'string'` и известное имя.
+  return `${launchPrefix(code)}: ${known ? `${displayName(refusal!.flag as string)}: ` : ''}${reason}. Подсказка: ${hint}.`;
 }
 
-const UNITS = Object.freeze({ per_minute: 'в минуту', ms: 'мс', bytes: 'байт', count: 'шт.', s: 'с' });
-const budgetLine = (spec) => {
+const UNITS: Readonly<Record<BudgetSpec['unit'], string>> = Object.freeze({ per_minute: 'в минуту', ms: 'мс', bytes: 'байт', count: 'шт.', s: 'с' });
+const budgetLine = (spec: BudgetSpec): string => {
   if (spec.default === undefined) return `  budgets.${spec.flag}: N   не задан; диапазон 1..budgets.max-refs (${UNITS[spec.unit]})`;
   const defaults = Array.isArray(spec.default) ? `[${spec.default.join(',')}]` : spec.default;
   const range = spec.flag === 'timeout-ms' ? `каждое ${spec.min}..${spec.max}` : `${spec.min}..${spec.max}`;
@@ -110,8 +120,8 @@ export function helpText() {
 }
 
 /** Предупреждения об открытом и удалённом HTTP по разобранному адресу `{scheme, loopback}` (без текста адреса): общие для serve и предпросмотра. */
-export function httpWarnings(target) {
-  const warnings = [];
+export function httpWarnings(target: { readonly scheme: string; readonly loopback: boolean } | null | undefined): string[] {
+  const warnings: string[] = [];
   if (target?.scheme === 'http') {
     warnings.push('HTTP не шифрует запросы и не проверяет подлинность службы.');
     if (!target.loopback) warnings.push('Удалённый HTTP раскрывает реквизиты оператора и допускает подмену квитанций.');
@@ -123,7 +133,7 @@ export function httpWarnings(target) {
  * Предупреждения запуска (фиксированный текст, без значений и имён из ввода): открытый HTTP, удалённый HTTP и — при переданном `selection` — остаток широкого выбора:
  * числа строк `missing` (нет кода) и `blocked` (заблокированы зависимостью) считаются по `selection.rows` и называются раздельно.
  */
-export function launchWarnings(config, selection) {
+export function launchWarnings(config: Pick<KernelConfig, 'endpoint'>, selection?: Pick<FrozenSelection, 'rows'>): readonly string[] {
   const warnings = httpWarnings(parseEndpoint(config.endpoint));
   const rows = selection?.rows ?? [];
   const missing = rows.filter((row) => row.state === 'missing').length, blocked = rows.filter((row) => row.state === 'blocked').length;

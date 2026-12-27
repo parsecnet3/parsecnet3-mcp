@@ -12,22 +12,29 @@
 import http from 'node:http';
 import https from 'node:https';
 import { getCACertificates } from 'node:tls';
+import type { HttpReply, KernelErrorCode, LimitInfo, Post, Request, SoapVersion, TransportConfig, TransportDoubles } from '../../contracts/kernel.d.mts';
 import { TransportFailure } from './errors.ts';
 import { resolveTarget } from './transport-endpoint.ts';
+import type { ResolvedTarget } from './transport-endpoint.ts';
 import { createBodyAccumulator } from './transport-body.ts';
 import { requestProblem, responseHeaderProblem, singleContentType } from './transport-request.ts';
 
-const PHASES = new Set(['open', 'method', 'close']);
+/** Фаза обмена (поле `phase` публичного `Post`). */
+type Phase = Parameters<Post>[1]['phase'];
+/** Вызов `request` выбранной схемы (`node:http` или `node:https`, в том числе двойник): общая подпись обеих. */
+type SendRequest = (options: https.RequestOptions, callback: (response: http.IncomingMessage) => void) => http.ClientRequest;
+
+const PHASES = new Set<string>(['open', 'method', 'close']);
 const USER_AGENT = 'parsecnet3-local-mcp';
 const MAX_TIMER_MS = 2 ** 31 - 1;
-const ACCEPT = Object.freeze({ '1.1': 'text/xml', '1.2': 'application/soap+xml' });
+const ACCEPT: Readonly<Record<SoapVersion, string>> = Object.freeze({ '1.1': 'text/xml', '1.2': 'application/soap+xml' });
 
-const failure = (code, delivery, phase, limit) => new TransportFailure({
+const failure = (code: KernelErrorCode, delivery: 'not_sent' | 'possibly_sent', phase: Phase, limit?: LimitInfo): TransportFailure => new TransportFailure({
   code, phase, outcome: delivery === 'not_sent' ? 'not_sent' : 'unknown', closeState: 'not_attempted', delivery, ...(limit === undefined ? {} : { limit }),
 });
-const positive = (value) => Number.isSafeInteger(value) && value > 0;
+const positive = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 
-function requestOptions(target, request, agent) {
+function requestOptions(target: ResolvedTarget, request: Request, agent: http.Agent): https.RequestOptions {
   const headers = {
     'Content-Type': request.contentType, 'Content-Length': request.body.length, Accept: ACCEPT[request.version],
     'Accept-Encoding': 'identity', 'User-Agent': USER_AGENT, Connection: 'close',
@@ -42,31 +49,32 @@ const PEM_HEAD = '-----BEGIN CERTIFICATE-----';
  * Доверие экземпляра: корни процесса + сертификаты файла (массив копируется — экземпляры не делят доверие). Отсутствие `tlsCa` — `undefined` (аргумент `ca` не передаётся).
  * Форма поля — программный контракт (его уже проверил читатель PEM): иное — TypeError до создания Agent.
  */
-function trustOf(tlsCa, secure) {
+function trustOf(tlsCa: readonly string[] | undefined, secure: boolean): string[] | undefined {
   if (tlsCa === undefined) return undefined;
   if (!secure || !Array.isArray(tlsCa) || tlsCa.length < 1 || tlsCa.length > 64 || !tlsCa.every((pem) => typeof pem === 'string' && pem.startsWith(PEM_HEAD))) {
     throw new TypeError('transport: недопустимое поле tlsCa');
   }
-  return Object.freeze([...getCACertificates('default'), ...tlsCa]);
+  // `as`: параметр `ca` узла объявлен изменяемым массивом, но узел массив не изменяет; замороженную копию отдаём как есть.
+  return Object.freeze([...getCACertificates('default'), ...tlsCa]) as string[];
 }
 
-export function createTransport(config, deps = {}) {
+export function createTransport(config: TransportConfig, deps: TransportDoubles = {}): Post {
   const target = resolveTarget(config);
   const trust = trustOf(config.tlsCa, target.secure);
   const { 'max-soap-request': maxRequest, 'max-soap-response': maxResponse } = config.budgets ?? {};
   if (!positive(maxRequest) || !positive(maxResponse) || config.soap !== '1.1' && config.soap !== '1.2') throw new TypeError('transport: недопустимые бюджеты или версия SOAP');
   const now = deps.now ?? (() => performance.now());
-  const send = target.secure ? deps.httpsRequest ?? https.request : deps.httpRequest ?? http.request;
+  const send: SendRequest = target.secure ? deps.httpsRequest ?? https.request : deps.httpRequest ?? http.request;
   const AgentClass = target.secure ? https.Agent : http.Agent;
-  const agentOptions = target.secure
+  const agentOptions: https.AgentOptions = target.secure
     ? { keepAlive: false, maxSockets: 1, rejectUnauthorized: true, minVersion: 'TLSv1.2', ...(trust === undefined ? {} : { ca: trust }) }
     : { keepAlive: false, maxSockets: 1 };
 
-  function exchange(request, phase, deadlineMs, remaining) {
-    return new Promise((resolve, reject) => {
-      let settled = false, connected = false, req, timer;
+  function exchange(request: Request, phase: Phase, deadlineMs: number, remaining: number): Promise<HttpReply> {
+    return new Promise<HttpReply>((resolve, reject) => {
+      let settled = false, connected = false, req: http.ClientRequest | undefined, timer: NodeJS.Timeout | undefined;
       const agent = new AgentClass(agentOptions);
-      const finish = (settle, value) => {
+      const finish = <T>(settle: (value: T) => void, value: T): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -74,13 +82,14 @@ export function createTransport(config, deps = {}) {
         try { agent.destroy(); } catch { /* уборка ограничена */ }
         settle(value);
       };
-      const fail = (code, limit) => finish(reject, failure(code, connected ? 'possibly_sent' : 'not_sent', phase, limit));
+      const fail = (code: KernelErrorCode, limit?: LimitInfo): void => finish(reject, failure(code, connected ? 'possibly_sent' : 'not_sent', phase, limit));
       timer = setTimeout(() => fail('transport_timeout'), Math.min(remaining, MAX_TIMER_MS));
 
-      const onResponse = (res) => {
+      const onResponse = (res: http.IncomingMessage): void => {
         connected = true;
         if (settled) return;
-        if (target.secure && res.socket?.authorized === false) return fail('transport_failed');
+        // `as`: при HTTPS сокет — TLSSocket (тип `node:tls` здесь не подключается: из `node:tls` берётся только getCACertificates); у обычного сокета свойства `authorized` нет, и сравнение с `false` ложно (как и без приведения).
+        if (target.secure && (res.socket as { readonly authorized?: boolean } | undefined)?.authorized === false) return fail('transport_failed');
         const rawHeaders = res.rawHeaders;
         if (responseHeaderProblem(rawHeaders, res.headers)) return fail('transport_failed');
         const type = singleContentType(rawHeaders);
@@ -91,13 +100,13 @@ export function createTransport(config, deps = {}) {
           if (Number(declared) > maxResponse) return fail('soap_response_limit', { name: 'max-soap-response', max: maxResponse, actual: Number(declared) });
         }
         const body = createBodyAccumulator(maxResponse);                  // один растущий буфер: память не зависит от разбиения на порции
-        res.on('data', (chunk) => {
+        res.on('data', (chunk: Buffer) => {
           if (settled) return;
           if (!body.push(chunk)) fail('soap_response_limit', { name: 'max-soap-response', max: maxResponse, actual: body.total + chunk.length, atLeast: true });
         });
         res.once('end', () => {
           if (now() >= deadlineMs) return fail('transport_timeout');
-          finish(resolve, { status: res.statusCode, contentType: type.value, body: body.result() });
+          finish(resolve, { status: res.statusCode!, contentType: type.value, body: body.result() });   // `!`: у ответа клиента код состояния задан
         });
         res.once('error', () => fail('transport_failed'));
         res.once('close', () => { if (!settled) fail('transport_failed'); });
@@ -114,7 +123,7 @@ export function createTransport(config, deps = {}) {
     });
   }
 
-  return async function post(request, options) {
+  return async function post(request: Request, options: Parameters<Post>[1]): Promise<HttpReply> {
     const phase = PHASES.has(options?.phase) ? options.phase : 'method';
     if (!PHASES.has(options?.phase) || !Number.isFinite(options.deadlineMs)) throw failure('internal_error', 'not_sent', phase);
     const problem = requestProblem(request, config.soap);

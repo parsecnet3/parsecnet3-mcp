@@ -141,18 +141,18 @@ test('модули ядра и индекс не имеют побочных э�
 });
 
 test('реестр и shared импортируют только допустимое', async () => {
-  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts; shared — ничего, кроме одного `import type` из контракта (стирается до загрузки).
+  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts и один `import type` из контракта (типы реестра; стирается до загрузки); shared — ничего, кроме одного `import type` из контракта.
   // Ссылки на модули читаются по узлам синтаксического дерева (test/helpers/module-syntax.ts), тем же анализатором, что у правил графа: записи `from'x'`, переносы строк, комментарии между частями,
   // `import()`, `require`, `createRequire` и реэкспорты ничего не скрывают. Остаток после вычета разрешённого контрактного импорта должен совпасть с перечнем ровно.
-  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 0]]) {
+  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 1]]) {
     const text = await readFile(dir(`../src/${f}`), 'utf8');
     assert.deepEqual(referenceProblems(f, text, allowed, contractImports), [], f);
-    // И прежнее текстовое правило (список спецификаторов после `from` и `import` в тексте без комментариев): ровно разрешённые, включая единственный `import type` контракта у shared.
+    // И прежнее текстовое правило (список спецификаторов после `from` и `import` в тексте без комментариев): ровно разрешённые, включая единственный `import type` контракта (первым, как в тексте).
     const expected: string[] = (allowed as string[]).map((item: string) => item.slice('import:'.length));
     // Список читается в обоих текстах без комментариев (пробел на месте комментария и вырезанный комментарий): оба должны совпасть с разрешённым.
     for (const reading of [blankComments(text), glueComments(text)]) {
       const legacy = [...reading.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
-      assert.deepEqual(legacy, [...(contractImports === 1 ? ['../../contracts/kernel.d.mts'] : []), ...expected], `${f}: прежнее текстовое правило`);
+      assert.deepEqual(legacy, [...(contractImports === 1 ? [f === 'registry.ts' ? '../contracts/kernel.d.mts' : '../../contracts/kernel.d.mts'] : []), ...expected], `${f}: прежнее текстовое правило`);
     }
   }
 });

@@ -61,7 +61,7 @@ type MutableBudgets = { -readonly [K in BudgetKey]?: Budgets[K] };
 const put = <K extends BudgetKey>(out: MutableBudgets, key: K, value: NonNullable<Budgets[K]>): void => { out[key] = value; };
 
 /** Сырые значения CLI/файла → полный набор бюджетов. Неизвестный ключ — `unknown_flag` (без имени); недопустимое значение — `invalid_value` с именем флага. */
-export function resolveBudgets(raw: RawBudgets = {}): Budgets {
+export function resolveBudgets(raw: RawBudgets | Budgets = {}): Budgets {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new TypeError('resolveBudgets: нужен объект');
   for (const key of Object.keys(raw)) if (!SPEC_BY_FLAG.has(key)) throw new LaunchRefusal({ code: 'unknown_flag' });
   const out: MutableBudgets = {};

@@ -10,10 +10,10 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/; // C0, DEL и C1 (U+0080–U+009
 const DEVICE_BASE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00b9\u00b2\u00b3])$/i;
 
 /** Windows тихо отбрасывает концевые точку и пробел компонента (`ca.pem.` → `ca.pem`), а `CON .txt` остаётся устройством: такие компоненты отвергаются (`.` и `..` — допустимы). */
-function ambiguousComponent(part) {
+function ambiguousComponent(part: string): boolean {
   if (part === '.' || part === '..') return false;
   if (part.endsWith('.') || part.endsWith(' ')) return true;
-  const base = part.split('.')[0];
+  const base = part.split('.')[0]!;   // `!`: `split` всегда возвращает хотя бы один элемент
   return base.endsWith(' ') && DEVICE_BASE.test(base.replace(/ +$/, '')); // только U+0020: U+00A0 Windows не отбрасывает
 }
 
@@ -21,12 +21,11 @@ function ambiguousComponent(part) {
  * Общая проверка для `--config` и `tls-ca-file`: основа КАЖДОГО исходного компонента (до нормализации, поэтому `CON\..\ca.pem` виден) не имя устройства Windows.
  * Windows отбрасывает перед расширением только U+0020 (`CON .txt` — устройство); U+00A0 и прочие пробельные символы не отбрасываются, поэтому усечение — только U+0020. `.` и `..` допустимы.
  */
-export function hasDeviceComponent(path) {
-  return path.split(/[\\/]/).some((part) => part !== '.' && part !== '..' && DEVICE_BASE.test(part.split('.')[0].replace(/ +$/, '')));
+export function hasDeviceComponent(path: string): boolean {
+  return path.split(/[\\/]/).some((part) => part !== '.' && part !== '..' && DEVICE_BASE.test(part.split('.')[0]!.replace(/ +$/, '')));   // `!`: `split` всегда возвращает хотя бы один элемент
 }
 
-/** @returns {'relative' | 'absolute' | null} */
-export function classifyCaPath(path) {
+export function classifyCaPath(path: unknown): 'relative' | 'absolute' | null {
   if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH || CONTROL.test(path)) return null;
   if (path.split(/[\\/]/).some(ambiguousComponent)) return null;
   if (/^[\\/]/.test(path)) return null;                       // ведущий разделитель: UNC, `\\?\`, `\\.\`, корень «текущего диска»

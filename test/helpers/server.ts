@@ -1,23 +1,23 @@
 // Прямой вход в общий RPC-слой; правила CLI проверяются отдельными тестами stdio.
-import type { JsonObject } from '../../contracts/kernel.d.mts';
+import type { JsonObject, RpcTool } from '../../contracts/kernel.d.mts';
 import { SERVER_VERSION } from '../../src/meta.ts';
 import { createServer } from '../../src/rpc.ts';
+import type { LocalTool } from '../../src/rpc.ts';
 
 export const TEST_IDENTITY = Object.freeze({
   name: 'rpc-test', title: 'Проверка RPC', version: SERVER_VERSION,
   instructions: 'Синтетический экземпляр для проверки RPC.',
 });
 
-/** Параметры тестового сервера: реестр инструментов (достаточно имени), включённые имена, идентичность и логгер. */
+/** Параметры тестового сервера: реестр инструментов, включённые имена, идентичность и логгер. */
 export type ServerOptions = {
-  registry?: readonly { name: string }[]; enabled?: readonly string[]; identity?: typeof TEST_IDENTITY; logger?: (message: string) => void;
+  registry?: readonly (RpcTool | LocalTool)[]; enabled?: readonly string[]; identity?: typeof TEST_IDENTITY; logger?: (message: string) => void;
 };
 
 export function makeServer({
   registry = [], enabled = registry.map((tool) => tool.name), identity = TEST_IDENTITY, logger = () => {},
 }: ServerOptions = {}) {
-  // `as`: rpc.ts пока не типизирован; выведенный тип параметра требует `profile` (по описанию он необязателен) и даёт логгеру тип `(m) => boolean` (из значения по умолчанию `process.stderr.write`).
-  return { server: createServer({ registry, policy: { enabled }, identity, ctx: {}, logger } as Parameters<typeof createServer>[0]) };
+  return { server: createServer({ registry, policy: { enabled }, identity, ctx: {}, logger }) };
 }
 
 /** Отправляет объект как строку и возвращает разобранный ответ (или null). */

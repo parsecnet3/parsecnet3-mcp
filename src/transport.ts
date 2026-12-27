@@ -4,18 +4,26 @@
 // Любой сбой или закрытие выхода/входа — НЕуспех (ok:false), а не штатное завершение; завершение ждёт подтверждения всех
 // записей; собственные обработчики со входа и выхода снимаются.
 
+/** Вход stdio: читаемый поток; `unref` есть у потоков процесса (сокет, tty) и необязателен. */
+export type StdioInput = NodeJS.ReadableStream & { unref?: () => void };
+/** Итог `serveStdio`: штатное завершение либо причина аварии потока. */
+export type StdioOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: 'output_error' | 'output_closed' | 'input_error' | 'input_closed' };
+/** Параметры `serveStdio`. */
+export interface StdioParams {
+  readonly input: StdioInput;
+  readonly output: NodeJS.WritableStream;
+  readonly handleLine: (line: Buffer) => Promise<string | null>;
+  readonly oversize: () => string;
+  readonly internalError: () => string;
+  readonly maxLineBytes: number;
+}
+
 const EMPTY = Buffer.alloc(0);
 const noop = () => {};
 
-/**
- * @param {{input: import('node:stream').Readable, output: import('node:stream').Writable,
- *          handleLine: (line: Buffer) => Promise<string|null>, oversize: () => string, internalError: () => string,
- *          maxLineBytes: number}} p
- * @returns {Promise<{ok: true} | {ok: false, reason: 'output_error'|'output_closed'|'input_error'|'input_closed'}>}
- */
-export function serveStdio({ input, output, handleLine, oversize, internalError, maxLineBytes }) {
+export function serveStdio({ input, output, handleLine, oversize, internalError, maxLineBytes }: StdioParams): Promise<StdioOutcome> {
   return new Promise((resolve) => {
-    let buf = EMPTY;
+    let buf: Buffer = EMPTY;
     let skipping = false;
     let busy = false;
     let blocked = false;
@@ -23,7 +31,7 @@ export function serveStdio({ input, output, handleLine, oversize, internalError,
     let finished = false;
     let pending = 0; // записи, подтверждение которых ещё не получено
 
-    const onData = (chunk) => {
+    const onData = (chunk: Buffer) => {
       input.pause();
       buf = buf.length > 0 ? Buffer.concat([buf, chunk]) : chunk;
       void pump();
@@ -43,7 +51,7 @@ export function serveStdio({ input, output, handleLine, oversize, internalError,
       void pump();
     };
 
-    function conclude(result) {
+    function conclude(result: StdioOutcome) {
       if (finished) return;
       finished = true;
       input.removeListener('data', onData);
@@ -68,12 +76,12 @@ export function serveStdio({ input, output, handleLine, oversize, internalError,
       if (!finished && eof && !busy && !blocked && pending === 0) conclude({ ok: true });
     };
 
-    const emit = (line) => {
+    const emit = (line: string) => {
       if (finished) return;
       pending++;
       let ok;
       try {
-        ok = output.write(`${line}\n`, (err) => {
+        ok = output.write(`${line}\n`, (err?: Error | null) => {
           pending--;
           if (err) onOutputError();
           else tryComplete();
@@ -89,7 +97,7 @@ export function serveStdio({ input, output, handleLine, oversize, internalError,
       }
     };
 
-    async function processLine(line) {
+    async function processLine(line: Buffer) {
       let out;
       try {
         out = await handleLine(line);
