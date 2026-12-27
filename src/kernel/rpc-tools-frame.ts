@@ -12,7 +12,7 @@ import { createFrameContext } from './shared.ts';
 
 export const WORST_CASE_ID_LENGTH = 128;
 // Сторожевое значение — отдельный тип `FrameLimitProbe` (пустой content), НЕ `ToolResult`: оно служит только ключом по идентичности для `measure`, исполнитель его не видит.
-export const LIMIT_PROBE: FrameLimitProbe = Object.freeze({ content: Object.freeze([]), structuredContent: Object.freeze({}) });
+export const LIMIT_PROBE: FrameLimitProbe = Object.freeze({ content: Object.freeze<[]>([]), structuredContent: Object.freeze({}) });
 
 /** Одна строка кадра без LF: U+2028/U+2029 экранируются (как в canonical.ts). */
 export function serializeFrameLine(message: unknown): string {

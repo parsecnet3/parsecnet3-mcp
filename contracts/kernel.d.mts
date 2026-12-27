@@ -560,7 +560,7 @@ export declare function toToolFailure(error: unknown): Extract<ToolResult, { rea
 
 /** Сторожевое значение предела кадра: пустой результат (`content: []`), НЕ `ToolResult` (у того ровно один элемент `content`) и не идёт ни в `fits`, ни в `fitsWorstCase`, ни в ответ MCP.
  *  Единственный экземпляр — `LIMIT_PROBE` (`src/kernel/rpc-tools-frame.ts`); `rpc-tools` вызывает `frame.measure(LIMIT_PROBE)` ПОСЛЕ исполнителя, чтобы узнать `max` без сериализации результата. */
-export interface FrameLimitProbe { readonly content: readonly never[]; readonly structuredContent: object }
+export interface FrameLimitProbe { readonly content: readonly []; readonly structuredContent: object }
 /** Кадр JSON-RPC: все методы используют ТОТ ЖЕ сериализатор RPC. `measure` — размер кадра с ТЕКУЩИМ `id` и завершающим LF и предел кадра
  *  (`{actual,max}`); `fits` ВЫВОДИТСЯ из `measure` (`actual <= max`); `fitsWorstCase` — с действительно максимальным экранированием допустимого `id`
  *  (128 экранируемых символов). Бинарный поиск страниц проверяет И `fits`, И `fitsWorstCase`. Создаёт RPC-слой. Допущение: `measure`,

@@ -157,7 +157,10 @@ export type ServerHandlesBytes = MustBeTrue<Equal<ReturnType<typeof createServer
 /** The frame-limit marker is a type of its own: not a `ToolResult` (its `content` is empty, a result holds exactly one item), accepted by `measure` only; `fits` and `fitsWorstCase` take results alone. */
 export type LimitProbeIsTheMarkerType = MustBeTrue<Equal<typeof LIMIT_PROBE, Contract.FrameLimitProbe>>;
 export type MarkerIsNotAToolResult = MustBeTrue<Equal<Extends<Contract.FrameLimitProbe, Contract.ToolResult>, false>>;
-export type EmptyContentIsNotAToolResult = MustBeTrue<Equal<Extends<{ readonly content: readonly never[]; readonly structuredContent: object }, Contract.ToolResult>, false>>;
+/** The content of the marker is exactly the empty tuple: a list type (eadonly never[]) would let a measurer with an inferred parameter read content[0].text unnoticed. */
+export type MarkerContentIsTheEmptyTuple = MustBeTrue<Equal<Contract.FrameLimitProbe['content'], readonly []>>;
+export type MarkerContentHasLengthZero = MustBeTrue<Equal<Contract.FrameLimitProbe['content']['length'], 0>>;
+export type ListContentIsNotTheMarker = MustBeTrue<Equal<Extends<{ readonly content: readonly never[]; readonly structuredContent: object }, Contract.FrameLimitProbe>, false>>;
 export type MeasureTakesResultOrMarker = MustBeTrue<Equal<Parameters<Contract.FrameContext['measure']>[0], Contract.ToolResult | Contract.FrameLimitProbe>>;
 export type FitsTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fits']>[0], Contract.ToolResult>>;
 export type FitsWorstCaseTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fitsWorstCase']>[0], Contract.ToolResult>>;
@@ -168,3 +171,7 @@ export type ResultOnlyMeasurerIsRefused = MustBeTrue<Equal<Extends<(result: Cont
 export type EventUrlsAreAPlainList = MustBeTrue<Equal<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly string[]>>;
 export type EventUrlsMayBeEmpty = MustBeTrue<Extends<readonly [], ReturnType<typeof ConfigFlags.canonicalEventUrls>>>;
 export type EventUrlsAreNotANonEmptyTuple = MustBeTrue<Equal<Extends<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly [string, ...string[]]>, false>>;
+
+/** Measurers with an INFERRED parameter that tell the marker apart compile: by the length of `content` (narrows the union of tuples) and by the identity of the constant. The unguarded read
+ *  `r.content[0].text` is refused by the compiler; that is proved by a run of the compiler in test/kernel-frame-limit-probe.test.ts. */
+export const measureByLength: Contract.FrameContext['measure'] = (r) => ({ actual: r.content.length === 0 ? 0 : r.content[0].text.length, max: 1 });
