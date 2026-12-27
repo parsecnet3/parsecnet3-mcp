@@ -5,7 +5,7 @@
 // массивов и производных записей определяются по ФАКТИЧЕСКИ ДЕКОДИРОВАННОМУ типу (`$type`), а не перечисляются заранее. Признак «значение похоже на GUID» не используется.
 // Ключ удаляется из данных и из лексики (только удалённые узлы); значения удалённых ключей возвращаются отдельно для проверки отражения.
 
-import type { Absent, ContextKeyRule, FieldDecl, Json, JsonObject, KeyFieldRule, LexicalEntry, LexicalView, OmittedKey, Parsed, QName, RecordType, RefKind, RefReplacement, XmlNode, XsdTypeDecl } from '../../contracts/kernel.d.mts';
+import type { Absent, ContextKeyRule, FieldDecl, Json, KeyFieldRule, LexicalEntry, OmittedKey, Parsed, QName, RecordType, RefKind, RefReplacement, XmlNode, XsdTypeDecl } from '../../contracts/kernel.d.mts';
 import { decodeRecord } from './types.ts';
 import { KEY_FIELD_RULES, WSDL_TYPES } from './wsdl-types.ts';
 import { ABSENT, sealOmission } from './shared.ts';
@@ -172,7 +172,7 @@ function removeAt(data: unknown, segments: readonly string[]): Json | Absent {
  * Лексика приводится к путям относительно `data`, из неё исключаются ТОЛЬКО удалённые узлы.
  */
 export function projectResponse(ctx: ProjectionContext, node: XmlNode): Readonly<Parsed> {
-  const { value, lexical }: { value: JsonObject; lexical: LexicalView } = decodeRecord(ctx.response, node);   // форма результата — по контракту decodeRecord (types.ts пока не типизирован)
+  const { value, lexical } = decodeRecord(ctx.response, node);
   const name = ctx.resultName;
   if (name === null) return Object.freeze(sealOmission<Parsed>({ data: ABSENT, evidence: 'empty_receipt', lexical: Object.freeze([]) }, { paths: [], keys: [] }));
   if (!Object.hasOwn(value, name)) return Object.freeze(sealOmission<Parsed>({ data: ABSENT, evidence: 'value', lexical: Object.freeze([]) }, { paths: [], keys: [] }));
