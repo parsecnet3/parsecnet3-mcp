@@ -22,7 +22,11 @@ export type Certificates<C> = { dir: string; certs: C; cleanup: () => Promise<vo
 /** `true`, если `E` — объединение нескольких имён (какое из них выбрано, по типу не видно). */
 type IsUnion<E, All = E> = [E] extends [never] ? false : E extends unknown ? ([All] extends [E] ? false : true) : never;
 /** Имена, гарантированные кортежем `T`: элементы, являющиеся одиночным литералом. Обычный массив и элемент-объединение ничего не гарантируют. */
-type Guaranteed<T extends readonly CertName[]> = T extends readonly [infer H extends CertName, ...infer R extends readonly CertName[]] ? (IsUnion<H> extends true ? never : H) | Guaranteed<R> : never;
+type GuaranteedBy<T extends readonly CertName[]> = T extends readonly [infer H extends CertName, ...infer R extends readonly CertName[]] ? (IsUnion<H> extends true ? never : H) | GuaranteedBy<R> : never;
+/** Распределяется по вариантам объединения `T`: для имени `K` — `true`, если вариант его гарантирует (`boolean`, если варианты расходятся). */
+type EveryVariant<T extends readonly CertName[], K extends CertName> = T extends unknown ? (K extends GuaranteedBy<T> ? true : false) : never;
+/** Имена, гарантированные кортежем `T`; для объединения кортежей — только присутствующие во ВСЕХ вариантах (пересечение, а не сумма). */
+type Guaranteed<T extends readonly CertName[]> = { [K in CertName]: [T] extends [never] ? never : [EveryVariant<T, K>] extends [true] ? K : never }[CertName];
 /** Словарь для массива имён `T`: гарантированные имена обязательны, остальные запрошенные — необязательны. */
 export type CertsFor<T extends readonly CertName[]> = Partial<Record<T[number], CertMaterial>> & Record<Guaranteed<T>, CertMaterial>;
 const SAN: Readonly<Record<CertName, string>> = Object.freeze({ A: 'IP:127.0.0.1', B: 'IP:127.0.0.1', C: 'IP:127.0.0.1', W: 'DNS:wrong-name.invalid' });
