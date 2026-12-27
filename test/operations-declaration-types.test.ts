@@ -86,16 +86,52 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'check.result with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ result: (data: unknown, args: { personID: string }) => { void data; void args; } }),'), /personID|Types of parameters/],
   'check.input with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ input(args: { personID: string }) { void args; } }),'), /personID|Types of parameters/],
   'captureValueReceipt that takes something else than the fields of the request': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: readonly string[]) => (data: unknown) => fields.length > 0 && data !== null }),'), /string|Types of parameters/],
+  'warnings with a parameter of the type any': [NARROW('warnings: (data: any) => [],'), /callback parameter is any/],
+  'warnings with the arguments of the type any': [NARROW('warnings: (data: unknown, args: any) => (data === args ? [] : []),'), /callback parameter is any/],
+  'warnings with a rest parameter of the type any[]': [NARROW('warnings: (...rest: any[]) => (rest.length > 0 ? [] : []),'), /callback parameter is any/],
+  'check.input with the arguments of the type any': [NARROW('check: Object.freeze({ input(args: any) { void args; } }),'), /callback parameter is any/],
+  'check.result with the data of the type any': [NARROW('check: Object.freeze({ result: (data: any, args: unknown) => { void data; void args; } }),'), /callback parameter is any/],
+  'captureValueReceipt with the fields of the type any': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: any) => (data: unknown) => fields.length > 0 && data !== null }),'), /callback parameter is any/],
+  'warnings that depends on a receiver (a narrow this, a function)': [NARROW("warnings: function (this: { n: number }, data: unknown) { return this.n > 0 && data !== null ? [] : []; },"), /this|void/],
+  'check.result that depends on a receiver (a narrow this, a method)': [NARROW('check: Object.freeze({ result(this: { n: number }, data: unknown) { void data; void this.n; } }),'), /this|void/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
 const parsed = ts.getParsedCommandLineOfConfigFile(join(root, 'tsconfig.json'), undefined, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (diagnostic) => { throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')); } });
 assert.ok(parsed !== undefined, 'tsconfig.json is read');
 
-/** Checks every synthetic module in one program (the compiler loads the library and the contract once); returns the messages of each one. */
-function check(sources: Readonly<Record<string, string>>): Map<string, string[]> {
-  const paths = new Map(Object.keys(sources).map((name, index) => [join(OPERATIONS, `Probe${index}.ts`).replaceAll('\\', '/'), name] as const));
-  const texts = new Map([...paths].map(([path, name]) => [path, sources[name] ?? ''] as const));
+const backlog = new Set(existsSync(join(root, BACKLOG_FILE)) ? parseBacklog(readFileSync(join(root, BACKLOG_FILE), 'utf8')).entries : []);
+const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.test(name) && !backlog.has(`src/operations/${name}`));
+
+/**
+ * The parameters of a function (a callback of `check` or `warnings` included) whose type is `any`, or, for a rest parameter, an array of `any`. The type of a callback cannot refuse it:
+ * `any` is assignable to and from everything, so a callback `(data: any) => …` satisfies every contract. The checker reads the type of each parameter (the written one, or the one the
+ * context gives, which is a type of the contract and never `any`) and the flag `Any` is the finding. An `any` nested in a type that the compiler already compares (`Record<string, any>`,
+ * `{ a: any }`) is refused by that comparison against `Json`, and an `any` hidden behind a type of our own has no practical path in a declaration, which holds data and short callbacks:
+ * neither is searched for.
+ */
+function anyParameters(checker: ts.TypeChecker, file: ts.SourceFile): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isParameter(node)) {
+      const type = checker.getTypeAtLocation(node);
+      const element = node.dotDotDotToken === undefined ? undefined : type.getNumberIndexType();
+      if ((type.flags & ts.TypeFlags.Any) !== 0 || ((element?.flags ?? 0) & ts.TypeFlags.Any) !== 0) found.push(`a callback parameter is any: ${node.getText(file)}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+/**
+ * Checks every synthetic module and every real module that left the typing backlog in one program (the compiler loads the library and the contract once); returns the messages of each
+ * synthetic module (the diagnostics and the parameters typed `any`) and the same for each real one.
+ */
+function check(synthetic: Readonly<Record<string, string>>, real: readonly string[]): { readonly synthetic: Map<string, string[]>; readonly real: Map<string, string[]> } {
+  const paths = new Map(Object.keys(synthetic).map((name, index) => [join(OPERATIONS, `Probe${index}.ts`).replaceAll('\\', '/'), name] as const));
+  const texts = new Map([...paths].map(([path, name]) => [path, synthetic[name] ?? ''] as const));
+  const realPaths = new Map(real.map((name) => [join(OPERATIONS, name).replaceAll('\\', '/'), name] as const));
   const host = ts.createCompilerHost(parsed!.options, true);
   const { fileExists, readFile, getSourceFile } = host;
   host.fileExists = (name) => texts.has(name) || fileExists.call(host, name);
@@ -104,68 +140,94 @@ function check(sources: Readonly<Record<string, string>>): Map<string, string[]>
     const text = texts.get(name);
     return text === undefined ? getSourceFile.call(host, name, languageVersionOrOptions, onError, shouldCreate) : ts.createSourceFile(name, text, languageVersionOrOptions, true, ts.ScriptKind.TS);
   };
-  const program = ts.createProgram({ rootNames: [...paths.keys()], options: parsed!.options, host });
-  const found = new Map<string, string[]>();
-  for (const [path, name] of paths) {
+  const program = ts.createProgram({ rootNames: [...paths.keys(), ...realPaths.keys()], options: parsed!.options, host });
+  const checker = program.getTypeChecker();
+  const messagesOf = (path: string, name: string): string[] => {
     const file = program.getSourceFile(path);
     assert.ok(file !== undefined, name);
-    found.set(name, [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')));
-  }
-  return found;
+    return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).concat(anyParameters(checker, file));
+  };
+  return { synthetic: new Map([...paths].map(([path, name]) => [name, messagesOf(path, name)] as const)), real: new Map([...realPaths].map(([path, name]) => [name, messagesOf(path, name)] as const)) };
 }
 
 const sources = { ...VALID, ...Object.fromEntries(Object.entries(INVALID).map(([name, [source]]) => [name, source])) };
-const results = check(sources);
+const results = check(sources, typedModules);
 
 test('the type of a declaration accepts every shape of the layer', () => {
-  for (const name of Object.keys(VALID)) assert.deepEqual(results.get(name), [], name);
+  for (const name of Object.keys(VALID)) assert.deepEqual(results.synthetic.get(name), [], name);
 });
 
 test('the type of a declaration refuses each listed mistake and names it', () => {
   const problems: string[] = [];
   for (const [name, [, expected]] of Object.entries(INVALID)) {
-    const messages = results.get(name) ?? [];
+    const messages = results.synthetic.get(name) ?? [];
     if (messages.length === 0) problems.push(`${name}: accepted`);
     else if (!messages.some((message) => expected.test(message))) problems.push(`${name}: ${messages.join(' | ')}`);
   }
   assert.deepEqual(problems, []);
 });
 
-const backlog = new Set(existsSync(join(root, BACKLOG_FILE)) ? parseBacklog(readFileSync(join(root, BACKLOG_FILE), 'utf8')).entries : []);
-const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.test(name) && !backlog.has(`src/operations/${name}`));
-
-test('a declaration module that left the typing backlog marks its data with `satisfies Declaration` and imports the type in its only import', () => {
+test('a declaration module that left the typing backlog marks its data with `satisfies Declaration`, imports the type in its only import, and has no callback parameter typed `any`', () => {
   assert.ok(typedModules.length > 0);
   for (const name of typedModules) {
     const text = readFileSync(join(OPERATIONS, name), 'utf8');
     assert.match(text, /export const declaration = Object\.freeze\(\{\n[\s\S]*\n\} satisfies Declaration\);\n$/, name);
     assert.equal(text.match(/^import .* from '\.\/declare\.ts';$/gm)?.length, 1, `${name}: one import of declare`);
     assert.match(text, /^import \{[^}]*\btype Declaration\b[^}]*\} from '\.\/declare\.ts';$/m, name);
+    assert.deepEqual(results.real.get(name), [], `${name}: diagnostics or a parameter typed any`);
   }
 });
 
+// ───────────────── the transition of the conformance check ─────────────────
+
 /**
- * The transition of the conformance check: while a module of the layer is untyped, `IndexConforms` compares the declarations without `check` and `warnings` (the callbacks of the untyped modules
- * have narrower parameters than the contract), and it does so in exactly one form; when the queue of the layer is empty it is the plain comparison of `DECLARATIONS` with the contract, and nothing
- * in the file leaves `check` or `warnings` out in another way (`Omit`, `Exclude`, `Extract`, `Pick` and any helper over those keys). Returns the problems.
+ * While a module of the layer is untyped, `IndexConforms` compares the declarations without `check` and `warnings` (the callbacks of the untyped modules have narrower parameters than the
+ * contract), in exactly one form; when the queue of the layer is empty it is the plain comparison of `DECLARATIONS` with the contract and nothing in the file leaves `check` or `warnings` out.
+ * The file is read as a syntax tree, not as text: what counts is the type alias `IndexConforms`, the type alias `OmitEach` (its whole definition, so the keys it drops are exactly `K`) and the
+ * string literal types `'check'` and `'warnings'` wherever they stand as types; a comment, however it is worded, counts for nothing. Returns the problems. An omission written with another
+ * helper over a computed key set (not through those literals) has no practical path here and is not attempted.
  */
 const TRANSITIONAL = "export type IndexConforms = Conforms<{ readonly DECLARATIONS: readonly OmitEach<(typeof OperationsIndex.DECLARATIONS)[number], 'check' | 'warnings'>[] }, { readonly DECLARATIONS: readonly OmitEach<Contract.OperationDeclaration, 'check' | 'warnings'>[] }>;";
 const FINAL = "export type IndexConforms = Conforms<typeof OperationsIndex, Pick<typeof Contract, 'DECLARATIONS'>>;";
+const OMIT_EACH = 'type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;';
+
+const printer = ts.createPrinter({ removeComments: true });
+const parse = (text: string): ts.SourceFile => ts.createSourceFile('conformance.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const printed = (node: ts.Node, file: ts.SourceFile): string => printer.printNode(ts.EmitHint.Unspecified, node, file).replace(/\s+/g, ' ').trim();
+const aliasesNamed = (file: ts.SourceFile, name: string): ts.TypeAliasDeclaration[] => file.statements.filter((statement): statement is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(statement) && statement.name.text === name);
+/** The alias as printed without comments, or `undefined` when the text has none. */
+const aliasText = (text: string, name: string): string | undefined => { const file = parse(text); const [alias] = aliasesNamed(file, name); return alias === undefined ? undefined : printed(alias, file); };
+const EXPECTED = { transitional: aliasText(TRANSITIONAL, 'IndexConforms'), final: aliasText(FINAL, 'IndexConforms'), omitEach: aliasText(OMIT_EACH, 'OmitEach') };
+
 function transitionProblems(conformance: string, untyped: number): string[] {
+  const file = parse(conformance);
+  const index = aliasesNamed(file, 'IndexConforms');
+  if (index.length !== 1 || index[0] === undefined) return [`${index.length} aliases of IndexConforms instead of one`];
   const problems: string[] = [];
-  const statements = conformance.match(/^export type IndexConforms = .*;$/gm) ?? [];
-  if (statements.length !== 1) return [`${statements.length} statements of IndexConforms instead of one`];
-  const leavesOut = /\b(?:Omit\w*|Exclude|Extract|Pick)\s*<[^;\n]*['"](?:check|warnings)['"]/;
+  const indexNode = index[0];
+  // The string literal types `'check'` and `'warnings'` and the names `OmitEach`, with the alias that holds each.
+  const literals: ts.Node[] = [];
+  const omitEachNames: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isLiteralTypeNode(node) && ts.isStringLiteralLike(node.literal) && (node.literal.text === 'check' || node.literal.text === 'warnings')) literals.push(node);
+    if (ts.isIdentifier(node) && node.text === 'OmitEach') omitEachNames.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const inside = (node: ts.Node, alias: ts.Node): boolean => node.pos >= alias.pos && node.end <= alias.end;
+  const exported = indexNode.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true;
+  if (!exported) problems.push('IndexConforms is not exported');
+  const shape = printed(indexNode, file);
   if (untyped === 0) {
-    if (statements[0] !== FINAL) problems.push('IndexConforms is not the plain comparison of DECLARATIONS with the contract');
-    if (/\bOmitEach\b/.test(conformance)) problems.push('OmitEach is still in the file');
-    if (leavesOut.test(conformance)) problems.push('a type leaves `check` or `warnings` out');
+    if (shape !== EXPECTED.final) problems.push('IndexConforms is not the plain comparison of DECLARATIONS with the contract');
+    if (omitEachNames.length > 0) problems.push('OmitEach is still in the file');
+    if (literals.length > 0) problems.push('a type names `check` or `warnings` (it leaves them out)');
   } else {
-    if (statements[0] !== TRANSITIONAL) problems.push('IndexConforms is not the transitional comparison');
-    const uses = conformance.match(/\bOmitEach<[^;\n]*?, ('[^']*'(?: \| '[^']*')*)>/g) ?? [];
-    if (uses.some((use) => !use.endsWith(", 'check' | 'warnings'>"))) problems.push('OmitEach leaves out other keys than `check` and `warnings`');
-    const others = conformance.split('\n').filter((line) => leavesOut.test(line) && !line.includes('OmitEach<') && !line.startsWith('//') && !line.startsWith('/**'));
-    if (others.length > 0) problems.push(`another type leaves \`check\` or \`warnings\` out: ${others.join(' | ')}`);
+    if (shape !== EXPECTED.transitional) problems.push('IndexConforms is not the transitional comparison');
+    const helpers = aliasesNamed(file, 'OmitEach');
+    if (helpers.length !== 1 || helpers[0] === undefined || printed(helpers[0], file) !== EXPECTED.omitEach) problems.push('OmitEach is not exactly `T extends unknown ? Omit<T, K> : never`, so it may drop other keys than K');
+    if (omitEachNames.some((name) => !inside(name, indexNode) && !inside(name, helpers[0] ?? indexNode))) problems.push('OmitEach is used outside IndexConforms');
+    if (literals.some((literal) => !inside(literal, indexNode))) problems.push('another type names `check` or `warnings` (it leaves them out)');
   }
   return problems;
 }
@@ -175,22 +237,32 @@ test('the transition of the conformance check ends with the typing of the layer:
   assert.deepEqual(transitionProblems(conformance, [...backlog].filter((entry) => entry.startsWith('src/operations/')).length), []);
 });
 
-test('the transition check refuses every other way of leaving `check` and `warnings` out, and a plain comparison while modules are untyped', () => {
-  const file = (statement: string, extra = ''): string => `type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;\n${statement}\n${extra}`;
+test('the transition check reads the syntax tree: it refuses every other way of leaving keys out, a comment does not stand for the code, and a plain comparison is refused while modules are untyped', () => {
+  const file = (statement: string, extra = '', helper = OMIT_EACH): string => `${helper}\n${statement}\n${extra}`;
   assert.deepEqual(transitionProblems(file(TRANSITIONAL), 3), []);
   assert.deepEqual(transitionProblems(`${FINAL}\n`, 0), []);
+  assert.deepEqual(transitionProblems(`// ${TRANSITIONAL}\n/* ${OMIT_EACH} 'check' | 'warnings' */\n${FINAL}\n`, 0), [], 'the same words in comments are no code');
   const refused: Record<string, [string, number, RegExp]> = {
-    'the queue is empty and the transition is left': [file(TRANSITIONAL), 0, /not the plain comparison|OmitEach is still/],
-    'the queue is empty and another type drops the keys (Omit)': [`${FINAL}\ntype Same = Omit<X, 'check' | 'warnings'>;\n`, 0, /leaves `check`/],
-    'the queue is empty and another type drops a key (Exclude)': [`${FINAL}\ntype Keys = Exclude<keyof X, 'warnings'>;\n`, 0, /leaves `check`/],
-    'the queue is empty and the keys are picked apart (Pick)': [`${FINAL}\ntype Rest = Pick<X, 'name' | "check">;\n`, 0, /leaves `check`/],
-    'the queue is empty and the statement drops the keys another way': [`export type IndexConforms = Conforms<Omit<typeof OperationsIndex, 'check'>, Pick<typeof Contract, 'DECLARATIONS'>>;\n`, 0, /not the plain comparison/],
-    'the queue is empty and the helper is renamed': [`${FINAL}\ntype Skip<T> = T extends unknown ? Omit<T, 'check' | 'warnings'> : never;\n`, 0, /leaves `check`/],
+    'the queue is empty and the transition is left': [file(TRANSITIONAL), 0, /not the plain comparison/],
+    'the queue is empty and OmitEach is left without a use': [file(FINAL), 0, /OmitEach is still/],
+    'the queue is empty and the exact plain line stands alone in a block comment, the live comparison drops the keys': [`/*\n${FINAL}\n*/\nexport type IndexConforms = Conforms<Omit<typeof OperationsIndex, 'check' | 'warnings'>, Pick<typeof Contract, 'DECLARATIONS'>>;\n`, 0, /not the plain comparison|names `check`/],
+    'the queue is empty and the exact plain line is only in a comment, the live one is the transition': [`// ${FINAL}\n${file(TRANSITIONAL)}`, 0, /not the plain comparison/],
+    'the queue is empty and another type drops the keys (Omit)': [`${FINAL}\ntype Same = Omit<X, 'check' | 'warnings'>;\n`, 0, /names `check`/],
+    'the queue is empty and another type drops a key (Exclude)': [`${FINAL}\ntype Keys = Exclude<keyof X, 'warnings'>;\n`, 0, /names `check`/],
+    'the queue is empty and the keys are picked apart (Pick)': [`${FINAL}\ntype Rest = Pick<X, 'name' | "check">;\n`, 0, /names `check`/],
+    'the queue is empty and the helper is renamed': [`${FINAL}\ntype Skip<T> = T extends unknown ? Omit<T, 'check' | 'warnings'> : never;\n`, 0, /names `check`/],
     'modules are untyped and the statement is the plain comparison': [file(FINAL), 3, /not the transitional/],
-    'modules are untyped and the helper leaves out another key': [file(TRANSITIONAL.replace("'check' | 'warnings'>[] }>", "'check' | 'warnings' | 'refs'>[] }>")), 3, /not the transitional|other keys/],
-    'modules are untyped and another type drops the keys': [file(TRANSITIONAL, "type Same = Omit<X, 'check'>;\n"), 3, /another type leaves/],
-    'two statements': [file(TRANSITIONAL, `${FINAL}\n`), 3, /instead of one/],
-    'no statement': [file(''), 3, /instead of one/],
+    'modules are untyped and the helper also drops `refs` (the statement is unchanged)': [file(TRANSITIONAL, '', 'type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K | \'refs\'> : never;'), 3, /OmitEach is not exactly/],
+    'modules are untyped and the helper drops the keys of another object': [file(TRANSITIONAL, '', 'type OmitEach<T, K extends PropertyKey> = Omit<T, K | keyof T>;'), 3, /OmitEach is not exactly/],
+    'modules are untyped and the helper is missing': [TRANSITIONAL, 3, /OmitEach is not exactly/],
+    'modules are untyped and the helper is exported': [file(TRANSITIONAL, '', `export ${OMIT_EACH}`), 3, /OmitEach is not exactly/],
+    'modules are untyped and the statement leaves out another key': [file(TRANSITIONAL.replace("'check' | 'warnings'>[] }>", "'check' | 'warnings' | 'refs'>[] }>")), 3, /not the transitional/],
+    'modules are untyped and the transitional line is only in a comment, the live one is the plain comparison': [`// ${TRANSITIONAL}\n${file(FINAL)}`, 3, /not the transitional/],
+    'modules are untyped and another type drops the keys': [file(TRANSITIONAL, "type Same = Omit<X, 'check'>;\n"), 3, /another type names/],
+    'modules are untyped and OmitEach is used elsewhere': [file(TRANSITIONAL, "type Same = OmitEach<X, 'refs'>;\n"), 3, /used outside/],
+    'two aliases': [file(TRANSITIONAL, `${FINAL}\n`), 3, /instead of one/],
+    'no alias': [file(''), 3, /instead of one/],
+    'not exported': [file(TRANSITIONAL.replace('export ', '')), 3, /not exported/],
   };
   for (const [name, [text, untyped, expected]] of Object.entries(refused)) {
     const problems = transitionProblems(text, untyped);

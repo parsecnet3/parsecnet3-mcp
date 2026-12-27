@@ -52,8 +52,8 @@ export type ResultProfile =
   | { readonly resultPolicy: 'emptyReceipt'; readonly projection: Projection<null> }
   | { readonly resultPolicy: Exclude<ResultPolicy, 'emptyReceipt'>; readonly projection: Projection<string> };
 
-/** Метод контракта как свойство-функция с теми же параметрами и результатом: у методов параметры сравниваются двусторонне, у свойств — по `strictFunctionTypes` (колбэк с параметром уже, чем у контракта, отвергается). */
-type AsProperty<Method> = Method extends (...args: infer Args) => infer Result ? (...args: Args) => Result : never;
+/** Метод контракта как свойство-функция с теми же параметрами и результатом: у методов параметры сравниваются двусторонне, у свойств — по `strictFunctionTypes` (колбэк с параметром уже, чем у контракта, отвергается). `this: void` — колбэк не должен зависеть от получателя (исполнитель вызывает его не как метод декларации), поэтому колбэк с узким `this` отвергается. Параметр типа `any` тип не отсекает (`any` присваиваем всему): это проверяет test/operations-declaration-types.test.ts через checker. */
+type AsProperty<Method> = Method extends (...args: infer Args) => infer Result ? (this: void, ...args: Args) => Result : never;
 type ContractCheck = NonNullable<Operation['check']>;
 /** `check` декларации: колбэки — свойства-функции с параметрами контракта (`JsonObject` у `input`, `Json | Absent` у `result` до проверки выходной схемы, поля запроса у `captureValueReceipt`). */
 export type Checks = {
