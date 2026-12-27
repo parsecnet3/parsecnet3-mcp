@@ -247,12 +247,14 @@ test('версия SOAP на процессе (exerciseOperation): 1.1 и 1.2 �
 test('дедлайн на процессе: ответ порциями с паузами (каждая короче срока, сумма — длиннее) — transport_timeout/possibly_sent по сроку, срок вызова и бюджет --timeout-ms действуют', async () => {
   const body = reply();
   const piece = Math.ceil(body.length / 6);
-  const slow = () => ({ chunks: Array.from({ length: 6 }, (_, i) => ({ body: body.slice(i * piece, (i + 1) * piece), delayMs: i === 0 ? 0 : 250 })) });   // ~1250 мс суммарно, паузы по 250
+  // Срок 1,2 с с большим запасом на соединение процесса и доставку запроса (раньше 450 мс: под нагрузкой срок истекал до соединения — not_sent вместо possibly_sent);
+  // паузы по 0,8 с короче срока, весь ответ ≈ 4 с длиннее срока. Верхние пределы времени — только грубые.
+  const slow = () => ({ chunks: Array.from({ length: 6 }, (_, i) => ({ body: body.slice(i * piece, (i + 1) * piece), delayMs: i === 0 ? 0 : 800 })) });   // ~4000 мс суммарно, паузы по 800
   const { result } = await withSoapFixture({ protocol: 'http', replies: [slow(), slow(), slow()] }, async (fx) => {
     const timings = [];
-    const run = await runKernelStdio({ ...stdio([CATALOG_FLAG, `--endpoint=${fx.endpoint}`, '--allow-insecure-http', '--timeout-ms=1000,450,1000']), exchange: async (io) => {
+    const run = await runKernelStdio({ ...stdio([CATALOG_FLAG, `--endpoint=${fx.endpoint}`, '--allow-insecure-http', '--timeout-ms=1000,1200,1000']), exchange: async (io) => {
       await listAllTools(io);
-      for (const [id, args] of [[10, { timeoutMs: 450 }], [11, {}], [12, { timeoutMs: 5000 }]]) {   // 11 — срок из бюджета --timeout-ms (метод 450)
+      for (const [id, args] of [[10, { timeoutMs: 1200 }], [11, {}], [12, { timeoutMs: 15_000 }]]) {   // 11 — срок из бюджета --timeout-ms (метод 1200)
         const started = performance.now();
         io.send(call(id, 'BenchPing', args));
         timings.push({ id, ms: performance.now() - started, answer: (await io.read(id)).result });
@@ -265,11 +267,11 @@ test('дедлайн на процессе: ответ порциями с па�
   for (const { id, ms, answer } of result.timings.slice(0, 2)) {
     assert.equal(answer.isError, true, `вызов ${id}`);
     assert.deepEqual(answer.structuredContent.error, { code: 'transport_timeout', phase: 'method', outcome: 'unknown', closeState: 'not_attempted', message: 'доставка: possibly_sent' });
-    assert.ok(ms < 1000, `вызов ${id} прерван по сроку, а не по паузам: ${Math.round(ms)} мс`);
+    assert.ok(ms < 3500, `вызов ${id} прерван по сроку (1,2 с), а не дождался конца ответа (≈ 4 с): ${Math.round(ms)} мс`);
   }
   const last = result.timings[2];
   assert.equal(decoded(last.answer.structuredContent.data), reply(), 'при достаточном сроке медленный ответ принимается целиком');
-  assert.ok(last.ms >= 1000);
+  assert.ok(last.ms >= 3500);
 });
 
 test('обратное давление и последовательность: родитель РЕАЛЬНО приостанавливает чтение stdout (pipe заполняется, запись ребёнка блокируется), затем возобновляет — ничего не теряется и не переставляется; код 0', async () => {

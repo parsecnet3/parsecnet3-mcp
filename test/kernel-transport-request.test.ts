@@ -88,7 +88,8 @@ test('Transfer-Encoding ответа: допустимо только chunked-к
     end() { queueMicrotask(() => { const res = Object.assign(new EventEmitter(), { statusCode: 200, headers, rawHeaders: raw }); callback(res); queueMicrotask(() => { res.emit('data', Buffer.from('<x/>')); res.emit('end'); res.emit('close'); }); }); },
     destroy() {},
   });
-  const run = (headers) => createTransport(config('1.1'), { httpRequest: reply(headers) })(req11(env(NS11)), { phase: 'method', deadlineMs: performance.now() + 2000 });
+  // Часы транспорта зафиксированы, срок — 30 с по этим часам: ответ двойника приходит микрозадачами и не зависит от пауз раннера.
+  const run = (headers) => createTransport(config('1.1'), { httpRequest: reply(headers), now: () => 0 })(req11(env(NS11)), { phase: 'method', deadlineMs: 30_000 });
   for (const value of ['chunked', 'Chunked', ' chunked ']) assert.equal((await run({ 'transfer-encoding': value })).status, 200, value);
   assert.equal((await run({})).status, 200);
   for (const value of ['gzip', 'gzip, chunked', 'chunked, gzip', 'identity', 'deflate', 'chunked, chunked', '', 'x']) {
