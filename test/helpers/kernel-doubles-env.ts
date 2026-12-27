@@ -16,14 +16,14 @@ export type KernelContract = typeof import('../../contracts/kernel.d.mts');
 type Exports<Source> = Pick<KernelContract, Extract<keyof Source, keyof KernelContract>>;
 /** Модуль слоя XML/SOAP/кодеков в режиме двойника: набор экспортов двойника (`IS_DOUBLE: true`). */
 export type DoublesLayer = typeof import('./kernel-xsd-doubles.ts');
-/** Экспорты модулей ядра по логическому имени. У пяти подменяемых модулей результат зависит от режима: двойник либо настоящий модуль (REAL_TYPE_LAYER=1), поэтому тип — объединение, а доступно только общее. */
+/** Экспорты модулей ядра по логическому имени. У пяти подменяемых модулей результат зависит от режима: шим из kernel-xsd-shims/ (двойник) либо настоящий модуль (REAL_TYPE_LAYER=1), поэтому тип — объединение экспортов шима и настоящего файла, а доступно только общее. */
 export type KernelModules = {
   errors: Exports<typeof import('../../src/kernel/errors.ts')>; annotations: Exports<typeof import('../../src/kernel/annotations.ts')>; limits: Exports<typeof import('../../src/kernel/limits.ts')>;
   refs: Exports<typeof import('../../src/kernel/refs.ts')>; session: Exports<typeof import('../../src/kernel/session.ts')>; pagination: Exports<typeof import('../../src/kernel/pagination.ts')>;
   operation: Exports<typeof import('../../src/kernel/operation.ts')>; shared: Exports<typeof import('../../src/kernel/shared.ts')>;
-  xml: Exports<typeof import('../../src/kernel/xml.ts')> | DoublesLayer; soap: Exports<typeof import('../../src/kernel/soap.ts')> | DoublesLayer;
-  types: Exports<typeof import('../../src/kernel/types.ts')> | DoublesLayer; schema: Exports<typeof import('../../src/kernel/schema.ts')> | DoublesLayer;
-  'wsdl-types': Exports<typeof import('../../src/kernel/wsdl-types.ts')> | DoublesLayer;
+  xml: Exports<typeof import('../../src/kernel/xml.ts')> | typeof import('./kernel-xsd-shims/xml.ts'); soap: Exports<typeof import('../../src/kernel/soap.ts')> | typeof import('./kernel-xsd-shims/soap.ts');
+  types: Exports<typeof import('../../src/kernel/types.ts')> | typeof import('./kernel-xsd-shims/types.ts'); schema: Exports<typeof import('../../src/kernel/schema.ts')> | typeof import('./kernel-xsd-shims/schema.ts');
+  'wsdl-types': Exports<typeof import('../../src/kernel/wsdl-types.ts')> | typeof import('./kernel-xsd-shims/wsdl-types.ts');
 };
 /** Построители деклараций типов (kernel-type-decls.ts): общие для обоих режимов. */
 export type TypeDecls = typeof import('./kernel-type-decls.ts');
@@ -109,8 +109,8 @@ export const kernelModule = <N extends keyof KernelModules>(name: N): Promise<Ke
  */
 async function selectTypeLayer(decls: TypeDecls): Promise<TypeLayer> {
   if (process.env.REAL_TYPE_LAYER !== '1') return import(moduleUrl(repositoryUrl, 'test/helpers', 'kernel-xsd-doubles'));
-  const [xml, soap, types, schema, wsdl] = await Promise.all((['xml', 'soap', 'types', 'schema', 'wsdl-types'] as const).map(kernelModule));
-  // `as`: набор экспортов собирается спредом пяти настоящих модулей; его форму задаёт RealLayer.
+  const [xml, soap, types, schema, wsdl] = await Promise.all((['xml', 'soap', 'types', 'schema', 'wsdl-types'] as const).map(kernelModule)) as [KernelModules['xml'], KernelModules['soap'], KernelModules['types'], KernelModules['schema'], KernelModules['wsdl-types']];
+  // `as` выше: результат `map` — массив объединений, а порядок известен; кортеж не даёт спреду размножать объединения (TS2590). Ниже `as`: набор экспортов собирается спредом пяти настоящих модулей; его форму задаёт RealLayer.
   return { ...decls, IS_DOUBLE: false, ...xml, ...soap, ...types, ...schema, ...wsdl } as RealLayer;
 }
 

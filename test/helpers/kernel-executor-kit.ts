@@ -70,8 +70,14 @@ export const SPECS = {
 // Синтетические типы (Pair, SessionList) вне WSDL_TYPES реального кодека типов: правила типов по ним в режиме REAL_TYPE_LAYER не применяются, такие операции определяются только у двойника.
 const SYNTHETIC_OPS = new Set(['GetPair', 'GetSessions', 'GetGuidList']);
 export type SpecName = keyof typeof SPECS;
-// `as`: fromEntries даёт словарь со строковыми ключами; в режиме двойника ключи — ровно SpecName (у синтетических имён в режиме реального кодека операции нет, см. SYNTHETIC_OPS).
-export const OPS = Object.fromEntries(Object.entries(SPECS).filter(([name]) => kernel.typeLayer.IS_DOUBLE !== false || !SYNTHETIC_OPS.has(name)).map(([name, spec]) => [name, operation.defineOperation(spec)])) as Record<SpecName, Operation>;
+/** Образцы, которые строятся только в режиме двойника (см. SYNTHETIC_OPS): в режиме реального кодека этих ключей в OPS нет. */
+export type SyntheticName = 'GetPair' | 'GetSessions' | 'GetGuidList';
+/** Образцы, операция которых есть в `OPS` в обоих режимах. */
+export type AlwaysName = Exclude<SpecName, SyntheticName>;
+/** Операции образцов: остальные ключи заполнены всегда, синтетические — только в режиме двойника. */
+export type OperationTable = Record<AlwaysName, Operation> & Partial<Record<SyntheticName, Operation>>;
+// `as`: fromEntries даёт словарь со строковыми ключами; набор ключей — OperationTable (синтетические имена в режиме реального кодека отсутствуют, см. SYNTHETIC_OPS).
+export const OPS = Object.fromEntries(Object.entries(SPECS).filter(([name]) => kernel.typeLayer.IS_DOUBLE !== false || !SYNTHETIC_OPS.has(name)).map(([name, spec]) => [name, operation.defineOperation(spec)])) as OperationTable;
 
 // ───────── ответы макета (разметка независима от испытуемого кода) ─────────
 const tag = (name: string, text: string | number): string => `<${name}>${text}</${name}>`;

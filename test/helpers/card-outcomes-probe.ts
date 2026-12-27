@@ -4,7 +4,7 @@
 import type { FieldDecl, HttpReply, JsonObject, Operation, ToolResult } from '../../contracts/kernel.d.mts';
 import { createRpcFrame } from '../../src/kernel/rpc-tools-frame.ts';
 import { CREDENTIALS, KEYS, OPS, R, rig, sc, sessionRefFor, xmlReply, publish } from './kernel-executor-kit.ts';
-import type { SpecName } from './kernel-executor-kit.ts';
+import type { AlwaysName } from './kernel-executor-kit.ts';
 
 const field = (op: Operation) => op.response.fields.find((item: FieldDecl) => item.name.local === op.projection.result);
 const BRANCHES = ['Present', 'Absent', 'AbsentReceipt'];
@@ -19,7 +19,7 @@ const shape = (result: ToolResult) => {
 };
 const tag = (name: string, inner: string): string => `<${name}>${inner}</${name}>`;
 const observations = [];
-const observe = async (label: string, name: SpecName, args: Record<string, unknown>, reply: HttpReply, withReport = false, withSession = true) => {
+const observe = async (label: string, name: AlwaysName, args: Record<string, unknown>, reply: HttpReply, withReport = false, withSession = true) => {
   const r = rig({ replies: [reply] });
   const session = sessionRefFor(r.store);
   const extra = withReport ? { reportRef: publish(r.store, 'report', KEYS.report, r.store.resolve(session, 'session')) } : {};
@@ -43,7 +43,7 @@ await observe('continue: code -1', 'ContinueSession', {}, xmlReply('ContinueSess
 await observe('continue: result missing', 'ContinueSession', {}, xmlReply('ContinueSession', ''));
 await observe('continue: not an integer', 'ContinueSession', {}, xmlReply('ContinueSession', tag('ContinueSessionResult', 'x')));
 // A BaseResult-derived answer whose data beyond Result/ErrorMessage is damaged. The same cases on a report opener (an effect, required Value), a read and a write with a required Value.
-const BASE: readonly (readonly [SpecName, Record<string, unknown>, boolean])[] = [['OpenEventHistorySession', {}, true], ['GetGuidValue', {}, true], ['CreateGuidThing', {}, true]];
+const BASE: readonly (readonly [AlwaysName, Record<string, unknown>, boolean])[] = [['OpenEventHistorySession', {}, true], ['GetGuidValue', {}, true], ['CreateGuidThing', {}, true]];
 for (const [name, args, withSession] of BASE) {
   const wrapper = `${name}Result`;
   const reply = (inner: string) => xmlReply(name, tag(wrapper, inner));
@@ -57,15 +57,15 @@ for (const [name, args, withSession] of BASE) {
 // Delivery of an answer that was decoded: the frame of the real serializer of the kernel (the whole JSON-RPC line with its LF and both copies of the result), the limit exactly at the size of the
 // whole answer and one byte below, a `Value` that shows a key the kernel protects, and a refusal whose `ErrorMessage` does not fit.
 const FRESH = '0f1e2d3c-4b5a-4968-8776-655443322110';
-const framed = async (name: SpecName, args: Record<string, unknown>, withSession: boolean, reply: HttpReply, maxBytes: number) => {
+const framed = async (name: AlwaysName, args: Record<string, unknown>, withSession: boolean, reply: HttpReply, maxBytes: number) => {
   const r = rig({ replies: [reply] });
   const session = sessionRefFor(r.store);
   const result = await r.call(OPS[name], { ...(withSession ? { sessionRef: session } : {}), ...args }, createRpcFrame({ maxBytes, id: 7 }));
   return { result, posts: r.calls.length };
 };
 const roomy = 1 << 20;
-const measured = async (name: SpecName, args: Record<string, unknown>, withSession: boolean, reply: HttpReply) => createRpcFrame({ maxBytes: roomy, id: 7 }).measure((await framed(name, args, withSession, reply, roomy)).result).actual;
-const seen = (label: string, name: SpecName, { result, posts }: { result: ToolResult; posts: number }, bytes?: number) => observations.push({ label, name, observed: { ...shape(result), posts, warnings: sc(result).mcp?.warnings?.map((warning) => warning.code), limit: sc(result).error?.limit, bytes } });
+const measured = async (name: AlwaysName, args: Record<string, unknown>, withSession: boolean, reply: HttpReply) => createRpcFrame({ maxBytes: roomy, id: 7 }).measure((await framed(name, args, withSession, reply, roomy)).result).actual;
+const seen = (label: string, name: AlwaysName, { result, posts }: { result: ToolResult; posts: number }, bytes?: number) => observations.push({ label, name, observed: { ...shape(result), posts, warnings: sc(result).mcp?.warnings?.map((warning) => warning.code), limit: sc(result).error?.limit, bytes } });
 for (const [name, args, withSession] of BASE) {
   const reply = (inner: string) => xmlReply(name, tag(`${name}Result`, inner));
   const confirmed = reply(tag('Result', '0') + tag('Value', FRESH));
@@ -90,7 +90,7 @@ for (const [name, args] of [...BASE.filter(([name]) => name !== 'OpenEventHistor
   seen(`delivery [${name}]: refusal, Value shows a session key`, name, await framed(name, args, true, reply('-1'), roomy));
 }
 // The protection against an echo of the operator credentials depends on `credential-reflection`; the check of service keys does not; an opener checks its service message whatever the setting.
-const echoed = async (mode: 'exact' | 'substring' | 'off', name: SpecName, args: Record<string, unknown>, reply: HttpReply, withSession = true) => {
+const echoed = async (mode: 'exact' | 'substring' | 'off', name: AlwaysName, args: Record<string, unknown>, reply: HttpReply, withSession = true) => {
   const r = rig({ replies: [reply], credentialReflection: mode });
   const session = sessionRefFor(r.store);
   return shape(await r.call(OPS[name], { ...(withSession ? { sessionRef: session } : {}), ...args }));
