@@ -113,7 +113,7 @@ test('цикл, служебные пространства — xml: пишет�
   for (const version of ['1.1', '1.2']) {
     const { text, decoded } = cycle(tree, version);
     assert.ok(text.includes('<xml:e>xml-ns</xml:e>'), 'элемент в пространстве xml — префикс xml:');
-    assert.ok(text.includes('xml:lang="ru"') && !text.includes('xmlns:xml') && !declaresNamespace(text, XML_NS), 'пространство xml не объявляется');
+    assert.ok(text.includes('xml:lang="ru"') && !text.includes('xmlns:xml') && !declaresNamespace(text, XML_NS) && text.split(XML_NS).length === 1, 'пространство xml не объявляется и URI не встречается в тексте вовсе');
     assert.deepEqual(decoded, normalized(tree));
   }
   const reserved = { uri: 'http://www.w3.org/2000/xmlns/', local: 'x' };
