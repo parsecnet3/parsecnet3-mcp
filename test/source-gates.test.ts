@@ -2,13 +2,13 @@
 // test/helpers/source-gates.ts). Здесь доказано, что нарушение в файле `.ts` ловится так же, как в `.mjs`, что чистое дерево проходит и что модуль в двух расширениях — отказ.
 // Нарушения собираются во временном каталоге теста; в дерево проекта ничего не пишется.
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
 import { blankComments, dynamicLoads } from './helpers/module-syntax.ts';
-import { type CodeRule, type SourceTree, KERNEL_MODULES, astRuleHits, builtin, builtinImportProblems, codeRuleHits, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, loadsModule, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, processEnvWrites, processUses, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
+import { type CodeRule, type SourceTree, KERNEL_MODULES, astRuleHits, builtin, builtinImportProblems, codeRuleHits, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, loadsModule, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, processEnvReads, processEnvWrites, processUses, specifiers, unresolvedEdgeProblems, usesProcessMember } from './helpers/source-gates.ts';
 
 /** Чистое дерево в расширении `.ts`: транспорт вправе брать http/https и getCACertificates, настройки файла — fs, модуль операции — только ./declare. */
 const CLEAN: Record<string, string> = {
@@ -777,4 +777,54 @@ test('гейты — объединение прежних текстовых п
   assert.equal(blankComments('new/**/Function(1)'), 'new Function(1)');
   assert.equal(blankComments('a // b\nc /* d\ne */ f'), 'a  \nc   f');
   assert.equal(blankComments("const s = '/*'; const t = \"//\"; const u = `/* ${1} */`; x /* y */ z"), "const s = '/*'; const t = \"//\"; const u = `/* ${1} */`; x   z");
+});
+
+test('текстовые правила читают оба текста без комментариев: с пробелом на месте комментария и с вырезанным комментарием (склеивание, как у прежних правил); счётчик считает места, а не берёт большее', () => {
+  // Склейка: комментарий вырезается без пробела, и `$process` (имя-алиас) остаётся словом `$process.env`, которое прежние правила видели.
+  const glued: Record<string, string> = {
+    '$process./**/env': 'export const a = $process./**/env;\n',
+    'process./**/env': 'export const a = process./**/env;\n',
+    '$process /**/ . /**/ env (пробелы вокруг комментариев)': 'export const a = $process/**/./**/env;\n',
+  };
+  for (const [name, text] of Object.entries(glued)) {
+    assert.equal(usesProcessMember(text, ['env']), true, name);
+    assert.equal(processEnvReads(text), 1, name);
+    assert.deepEqual(codeRuleHits(text, ['kernel process.*']), ['kernel process.*'], name);
+  }
+  assert.deepEqual(codeRuleHits('export const a = $process./**/exit(1);\n', ['dangerous process.*']), ['dangerous process.*']);
+  // Пробел вместо комментария: слова, склеенные комментарием, разделяются, и правило видит `new Function(` и `fetch (`.
+  const spaced: Record<string, [string, string]> = {
+    'new/**/Function(…)': ["export const a = new/**/Function('return 1');\n", 'new Function'],
+    'fetch/**/(…)': ['export const a = (u: string): unknown => fetch/**/(u);\n', 'a network call'],
+    'new /**/ Function': ["export const a = new /**/ Function('return 1');\n", 'new Function'],
+    'eval/**/(…)': ['export const a = (s: string): unknown => eval/**/(s);\n', 'eval'],
+    '$process./**/exit(1)': ['export const a = (): void => { $process./**/exit(1); };\n', 'dangerous process.*'],
+    'x/**/.connect(1)': ['export const a = (x: { connect(n: number): void }): void => x/**/.connect(1);\n', 'a network call'],
+    'import/**/(…)': ["export const a = (): Promise<unknown> => import/**/('./session.ts');\n", 'dynamic import'],
+  };
+  for (const [name, [text, label]] of Object.entries(spaced)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => {
+      const problems = forbiddenCodeProblems(loadSourceTree(root));
+      assert.ok(problems.includes(`kernel/refs.ts: ${label}`), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  withTree(tree({ 'kernel/refs.ts': "export const a = require/**/('x');\n" }), (root) => assert.ok(builtinImportProblems(loadSourceTree(root)).includes('kernel/refs.ts: dynamic import or require')));
+  assert.equal(loadsModule('export const a = create/**/Require;\n'), true, 'createRequire, склеенное комментарием, — прежнее правило видело его');
+  // Счётчик: различные места, а не большее из двух чтений. Два чтения — два; одно чтение, найденное и текстом, и деревом, — одно.
+  assert.equal(processEnvReads('run(process.env, $process./**/env);\n'), 2, 'одно чтение видит текст склейки, другое текст с пробелом и дерево');
+  assert.equal(processEnvReads('run(process.env, process /**/ . env);\n'), 2);
+  assert.equal(processEnvReads('run(process.env, process . env, globalThis.process.env, process?.["env"]);\n'), 4);
+  assert.equal(processEnvReads('run(process.env);\n'), 1);
+  assert.equal(processEnvReads('run(process./**/env);\n'), 1, 'одно чтение, найденное склейкой и деревом, — одно');
+  assert.equal(processEnvReads("const a = 'process.env'; // process.env\n"), 1, 'слово в строке считается, как у прежнего правила; в комментарии — нет');
+  // Копия настоящего server.ts в памяти: одно чтение окружения, как у прежнего правила; с добавленным алиасом через комментарий — два.
+  const server = readFileSync(fileURLToPath(new URL('../src/server.ts', import.meta.url)), 'utf8');
+  assert.equal(processEnvReads(server), 1);
+  assert.equal(processEnvReads(`${server}\nexport const alias = $process./**/env;\n`), 2);
+  assert.equal(processEnvReads(`${server}\nexport const alias = process . env;\n`), 2);
+  // Контроли: комментарий между словами, не образующими запрещённого обращения, и слова только в комментариях ничего не нарушают.
+  for (const text of ['export const a = process./**/argv;\n', 'export const a = 1; /* $process.env process.exit(1) */\n// $process./**/env\n', 'export const a = $other./**/env;\n']) {
+    assert.deepEqual(codeRuleHits(text, ['kernel process.*']), [], text);
+    assert.equal(processEnvReads(text), 0, text);
+  }
 });

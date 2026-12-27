@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runObserved } from '../acceptance/helpers/observed-child.ts';
 import * as kernel from '../src/kernel/index.ts';
-import { blankComments } from './helpers/module-syntax.ts';
+import { blankComments, glueComments } from './helpers/module-syntax.ts';
 import { referenceProblems } from './helpers/source-gates.ts';
 import { ABSENT, createFrameContext, isAbsent, isManagedSlot, managedSlot } from '../src/kernel/shared.ts';
 
@@ -148,9 +148,12 @@ test('реестр и shared импортируют только допусти�
     const text = await readFile(dir(`../src/${f}`), 'utf8');
     assert.deepEqual(referenceProblems(f, text, allowed, contractImports), [], f);
     // И прежнее текстовое правило (список спецификаторов после `from` и `import` в тексте без комментариев): ровно разрешённые, включая единственный `import type` контракта у shared.
-    const legacy = [...blankComments(text).matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
     const expected: string[] = (allowed as string[]).map((item: string) => item.slice('import:'.length));
-    assert.deepEqual(legacy, [...(contractImports === 1 ? ['../../contracts/kernel.d.mts'] : []), ...expected], `${f}: прежнее текстовое правило`);
+    // Список читается в обоих текстах без комментариев (пробел на месте комментария и вырезанный комментарий): оба должны совпасть с разрешённым.
+    for (const reading of [blankComments(text), glueComments(text)]) {
+      const legacy = [...reading.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
+      assert.deepEqual(legacy, [...(contractImports === 1 ? ['../../contracts/kernel.d.mts'] : []), ...expected], `${f}: прежнее текстовое правило`);
+    }
   }
 });
 

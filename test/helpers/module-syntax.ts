@@ -167,6 +167,8 @@ export interface CodeUse {
   readonly path: readonly string[];
   /** A member access that is the target of an assignment (`process.env.X = 1`, `+=`, `||=`, …). */
   readonly assigned: boolean;
+  /** The index in the text at which the node of the use ends (for `process.env` the end of `env`), to count a place once however many readings find it (see `textMatchEnds`). */
+  readonly end: number;
 }
 
 function pathOf(node: ts.Expression): string[] {
@@ -187,19 +189,19 @@ export function codeUses(text: string): readonly CodeUse[] {
   const targets = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) targets.add(unwrap(node.left));
-    if (ts.isIdentifier(node)) found.push({ kind: 'name', name: node.text, member: false, path: [node.text], assigned: false });
+    if (ts.isIdentifier(node)) found.push({ kind: 'name', name: node.text, member: false, path: [node.text], assigned: false, end: node.end });
     else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const kind = ts.isNewExpression(node) ? 'new' : 'call';
       const callee = unwrap(node.expression);
-      if (ts.isIdentifier(callee)) found.push({ kind, name: callee.text, member: false, path: [callee.text], assigned: false });
-      else if (isMember(callee)) found.push({ kind, name: keyOf(callee), member: true, path: pathOf(callee), assigned: false });
+      if (ts.isIdentifier(callee)) found.push({ kind, name: callee.text, member: false, path: [callee.text], assigned: false, end: node.end });
+      else if (isMember(callee)) found.push({ kind, name: keyOf(callee), member: true, path: pathOf(callee), assigned: false, end: node.end });
     } else if (isMember(node)) {
-      found.push({ kind: 'member', name: keyOf(node), member: true, path: pathOf(node), assigned: targets.has(node) });
+      found.push({ kind: 'member', name: keyOf(node), member: true, path: pathOf(node), assigned: targets.has(node), end: node.end });
       // A member named by a literal key is a use of that name as well (`new globalThis["WebSocket"]()`, `holder["createConnection"]()`), like `x.WebSocket`; an arbitrary string elsewhere is none.
-      if (ts.isElementAccessExpression(node)) { const key = literal(unwrap(node.argumentExpression)); if (key !== null) found.push({ kind: 'name', name: key, member: false, path: [key], assigned: false }); }
+      if (ts.isElementAccessExpression(node)) { const key = literal(unwrap(node.argumentExpression)); if (key !== null) found.push({ kind: 'name', name: key, member: false, path: [key], assigned: false, end: node.end }); }
     }
     // A name written as a string where a name stands (an import or export specifier, a destructured property, an object key) is a use of that name as well.
-    for (const name of namesWrittenAsStrings(node)) found.push({ kind: 'name', name, member: false, path: [name], assigned: false });
+    for (const name of namesWrittenAsStrings(node)) found.push({ kind: 'name', name, member: false, path: [name], assigned: false, end: node.end });
     ts.forEachChild(node, visit);
   };
   visit(parse(text));
@@ -307,4 +309,51 @@ export function blankComments(text: string): string {
   let at = 0;
   for (const comment of commentsOf(text)) { out += `${text.slice(at, comment.pos)} `; at = comment.end; }
   return out + text.slice(at);
+}
+
+/**
+ * The text with every comment cut out and NOTHING put in its place, as the earlier text rules read it: `$process./**\/env` becomes `$process.env`, `new/**\/Function` becomes `newFunction`. The
+ * comments are the ones of the syntax tree, as for `blankComments`. A text rule reads both texts (`textTest`): the blanked one, in which a comment never glues two tokens, and this one, in which
+ * it does, so that nothing an earlier rule found by gluing is lost.
+ */
+export function glueComments(text: string): string {
+  let out = '';
+  let at = 0;
+  for (const comment of commentsOf(text)) { out += text.slice(at, comment.pos); at = comment.end; }
+  return out + text.slice(at);
+}
+
+/** Whether the pattern (not global) matches the text with comments blanked OR the text with comments cut out (see `blankComments`, `glueComments`). */
+export const textTest = (text: string, pattern: RegExp): boolean => pattern.test(blankComments(text)) || pattern.test(glueComments(text));
+
+/** One reading of the text without comments, and for each character of it the index of that character in the original text (a space put in place of a comment is attributed to the comment). */
+function readingOf(text: string, replacement: string): { readonly text: string; readonly origin: number[] } {
+  let out = '';
+  const origin: number[] = [];
+  let at = 0;
+  const keep = (from: number, to: number): void => { for (let index = from; index < to; index += 1) { out += text.charAt(index); origin.push(index); } };
+  for (const comment of commentsOf(text)) {
+    keep(at, comment.pos);
+    for (const character of replacement) { out += character; origin.push(comment.pos); }
+    at = comment.end;
+  }
+  keep(at, text.length);
+  return { text: out, origin };
+}
+
+/**
+ * The places at which the pattern matches, found in both readings of the text (comments blanked, comments cut out) and counted ONCE per place: each is the index in the ORIGINAL text of the end
+ * of the match, so the same occurrence found by both readings, or by the syntax tree (`CodeUse.end`), is one occurrence, and two different occurrences are two. A count of reads must be the
+ * number of these places, never the larger of two readings.
+ */
+export function textMatchEnds(text: string, pattern: RegExp): Set<number> {
+  const ends = new Set<number>();
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  for (const reading of [readingOf(text, ' '), readingOf(text, '')]) {
+    for (const match of reading.text.matchAll(global)) {
+      const last = match.index + match[0].length - 1;
+      ends.add((reading.origin[last] ?? 0) + 1);
+    }
+  }
+  return ends;
 }
