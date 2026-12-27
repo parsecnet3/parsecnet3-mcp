@@ -6,6 +6,8 @@
 // схемы, аннотации, `buildRequest`, `parseResponse`, `inspectReceipt` (+ `inspectOpen` у открывателей), заголовок «название (ИмяWSDL)». Модуль операции не содержит XML,
 // адресов и поиска ссылок: ссылки, реквизиты и внутренний сеанс передаются управляемыми слотами, подставляет ядро.
 
+import type { ProjectionContext } from './operation-keys.ts';
+import type { Executor, ExecutorDeps, FieldDecl, JsonObject, LexicalEntry, Operation, OperationSpec, Parsed, RecordType, WireField, XmlNode } from '../../contracts/kernel.d.mts';
 import { deriveAnnotations } from './annotations.ts';
 import { KernelError } from './errors.ts';
 import { managedSlot, sealOmission } from './shared.ts';
@@ -24,8 +26,13 @@ const CREDENTIAL_FIELDS = ['userName', 'password'];
 const MAX_DESCRIPTION = 400;
 const LOCAL_ROOTS = ['array', 'record', 'string', 'base64'];
 
-function checkSpec(spec) {
-  const fail = (message) => { throw new TypeError(`defineOperation(${spec?.name}): ${message}`); };
+/** Отказ определения: бросает `TypeError`. */
+type Fail = (message: string) => never;
+/** Запись лексики с изменяемыми полями: `salvageRejection` собирает её до заморозки. */
+type MutableEntry = { -readonly [K in keyof LexicalEntry]: LexicalEntry[K] };
+
+function checkSpec(spec: OperationSpec): Fail {
+  const fail: Fail = (message) => { throw new TypeError(`defineOperation(${spec?.name}): ${message}`); };
   if (spec === null || typeof spec !== 'object') throw new TypeError('defineOperation: нужна спецификация');
   if (typeof spec.name !== 'string' || !/^[A-Z]\w*$/.test(spec.name)) fail('имя WSDL');
   if (typeof spec.titleStem !== 'string' || spec.titleStem.trim() === '' || /\(\w+\)\s*$/.test(spec.titleStem)) fail('titleStem — название без суффикса (ИмяWSDL)');
@@ -38,9 +45,9 @@ function checkSpec(spec) {
   return fail;
 }
 
-function checkRefs(spec, request, fail) {
+function checkRefs(spec: Pick<OperationSpec, 'refs' | 'internalDeps' | 'sessionClass' | 'lifecycle'>, request: RecordType, fail: Fail): void {
   const wires = new Set(request.fields.map((field) => field.name.local));
-  const args = new Set();
+  const args = new Set<string>();
   for (const ref of spec.refs) {
     if (!KINDS.includes(ref.kind) || !wires.has(ref.wire) || args.has(ref.arg)) fail(`ссылка ${ref.arg}: вид/поле/дубль`);
     args.add(ref.arg);
@@ -56,7 +63,7 @@ function checkRefs(spec, request, fail) {
   if (spec.sessionClass === 'S0' && spec.lifecycle?.action !== 'open' && spec.refs.length > 0) fail('S0 не имеет ссылок');
 }
 
-function checkLifecycle(spec, fail) {
+function checkLifecycle(spec: Pick<OperationSpec, 'lifecycle' | 'projection' | 'refs'>, fail: Fail): void {
   const { lifecycle, projection, refs } = spec;
   const replace = projection.replace;
   if (lifecycle?.action === 'consume') {
@@ -66,7 +73,7 @@ function checkLifecycle(spec, fail) {
     if (lifecycle.action === 'close' && !refs.some((ref) => ref.kind === lifecycle.kind)) fail('close: нужна ссылка закрываемого вида');
     if (lifecycle.receiptPath !== undefined) parsePointer(lifecycle.receiptPath);
   }
-  const froms = new Set();
+  const froms = new Set<string>();
   for (const { from, to } of replace) {
     const source = parsePointer(from); const target = parsePointer(to);
     if (froms.has(from) || from === to) fail('replace: единственный источник, назначение отлично от источника');
@@ -77,7 +84,7 @@ function checkLifecycle(spec, fail) {
   if (replace.length > 0 && !(lifecycle?.action === 'open' && lifecycle.receiptPath !== undefined && replace.some((item) => item.from === lifecycle.receiptPath))) fail('replace допустим только у открывателя и должен заменять ключ квитанции');
 }
 
-export function defineOperation(spec) {
+export function defineOperation(spec: OperationSpec): Readonly<Operation> {
   const fail = checkSpec(spec);
   const { codecs } = spec;
   const request = codecs.bind(spec.request);
@@ -86,7 +93,8 @@ export function defineOperation(spec) {
   checkRefs({ ...spec, refs }, request, fail);
   checkLifecycle({ ...spec, refs }, fail);
   const resultName = spec.projection.result;
-  const resultField = resultName === null ? null : response.fields.find((field) => field.name.local === resultName);
+  // `as`: при `resultName !== null` поле найдено — иначе следующая строка бросает (`undefined` исключён).
+  const resultField = resultName === null ? null : response.fields.find((field) => field.name.local === resultName) as FieldDecl | null;
   if (resultName !== null && resultField === undefined) fail('projection.result: поля нет в ответе');
   if ((resultName === null) !== (spec.resultPolicy === 'emptyReceipt')) fail('emptyReceipt ⇔ ответ без результата (void)');
   const rootKind = resultField === null ? 'scalar' : codecs.rootKind(resultField.type);
@@ -94,7 +102,7 @@ export function defineOperation(spec) {
   if (spec.paging !== 'none' && ['string_result', 'guid_result'].includes(rootKind)) fail('StringResult/GuidResult не страницируются ни локально, ни нативно');
   const significant = spec.effect !== 'read';
   const requireValueCheck = spec.check?.captureValueReceipt !== undefined;
-  if (requireValueCheck && (typeof spec.check.captureValueReceipt !== 'function' || spec.resultPolicy !== 'value' || !significant)) fail('captureValueReceipt допустим только у значимого value');
+  if (requireValueCheck && (typeof spec.check!.captureValueReceipt !== 'function' || spec.resultPolicy !== 'value' || !significant)) fail('captureValueReceipt допустим только у значимого value');
   const opensSession = spec.lifecycle?.action === 'open' && spec.lifecycle.kind === 'session';
   const credentials = opensSession ? request.fields.map((field) => field.name.local).filter((name) => CREDENTIAL_FIELDS.includes(name)) : [];
   const keyPaths = Object.freeze((spec.projection.keyPaths ?? []).map((rule) => Object.freeze({ ...rule })));
@@ -104,8 +112,8 @@ export function defineOperation(spec) {
   const title = `${spec.titleStem} (${spec.name})`;
   const receiptPath = spec.lifecycle?.action === 'open' ? spec.lifecycle.receiptPath : undefined;
 
-  const projectionCtx = { response, resultName, resultType: resultField === null ? null : resultField.type, keyPaths, replace, replaceKind };
-  const rawParse = (node) => {
+  const projectionCtx: ProjectionContext = { response, resultName, resultType: resultField === null ? null : resultField.type, keyPaths, replace, replaceKind };
+  const rawParse = (node: XmlNode): Readonly<Parsed> => {
     // У элемента ответа анонимный тип WSDL: внутреннее имя записи не образует допустимый xsi:type.
     if (node.attrs.length !== 0) throw new KernelError({ code: 'xml_invalid', phase: 'method', outcome: null, closeState: 'not_attempted' });
     return projectResponse(projectionCtx, node);
@@ -115,41 +123,41 @@ export function defineOperation(spec) {
    * Достоверный отказ при нечитаемом остальном результате: Parsed только с точным `Result` и отдельно проверенным `ErrorMessage` (дальше — штатные фильтры выдачи: отражение ключей и реквизитов,
    * лимит служебного текста, режим hide); нечитаемая часть (Value, лишние поля) отбрасывается. `null` — отказ недостоверен.
    */
-  const salvageRejection = (node) => {
+  const salvageRejection = (node: XmlNode): Readonly<Parsed> | null => {
     const found = readRejection(node);
     if (found === null) return null;
-    const lexical = [{ path: ['Result'], source: 'text', lexical: String(found.code) }];
+    const lexical: MutableEntry[] = [{ path: ['Result'], source: 'text', lexical: String(found.code) }];
     if (found.message !== undefined) {
-      const message = { path: ['ErrorMessage'], source: 'text', lexical: found.message };
+      const message: MutableEntry = { path: ['ErrorMessage'], source: 'text', lexical: found.message };
       if (found.messageNormalized !== undefined) message.normalized = found.messageNormalized;
       lexical.push(message);
     }
-    const parsed = { data: { Result: found.code, ...(found.message === undefined ? {} : { ErrorMessage: found.message }) }, evidence: 'value', lexical: Object.freeze(lexical.map(Object.freeze)) };
+    const parsed: Parsed = { data: { Result: found.code, ...(found.message === undefined ? {} : { ErrorMessage: found.message }) }, evidence: 'value', lexical: Object.freeze(lexical.map(Object.freeze) as Readonly<MutableEntry>[]) };
     sealOmission(parsed, { paths: [], keys: [], messageKeyCandidates: found.messageKeyCandidates });
     return Object.freeze(parsed);
   };
   // Код ContinueSession читается только валидным (xs:int без посторонних атрибутов и nil): иначе разбор отклоняется, и повреждённая квитанция не выдаётся за «неизвестный код».
   const parseResponse = spec.resultPolicy === 'continueCode'
-    ? (node) => { const parsed = rawParse(node); if (strictCode(node) === null) throw new KernelError({ code: 'xml_invalid', phase: 'method', outcome: null, closeState: 'not_attempted' }); return parsed; }
+    ? (node: XmlNode): Readonly<Parsed> => { const parsed = rawParse(node); if (strictCode(node) === null) throw new KernelError({ code: 'xml_invalid', phase: 'method', outcome: null, closeState: 'not_attempted' }); return parsed; }
     : rawParse;
 
   const refByWire = new Map(refs.map((ref) => [ref.wire, ref]));
   /** Поля запроса в порядке WSDL: ссылки и реквизиты — управляемыми слотами; пропуск — нет элемента; значения клиента как есть (кодирует слой XML/типов). */
-  function buildRequest(args) {
-    const wire = [];
+  function buildRequest(args: Readonly<JsonObject>): WireField[] {
+    const wire: WireField[] = [];
     for (const field of request.fields) {
       const name = field.name.local;
       const ref = refByWire.get(name);
       if (ref !== undefined) {
         if (Object.hasOwn(args, ref.arg)) wire.push({ field, value: managedSlot({ slot: 'ref', arg: ref.arg }) });
         else if (spec.sessionClass === 'S1' && ref.kind === 'session') wire.push({ field, value: managedSlot({ slot: 'internalSession' }) });
-      } else if (credentials.includes(name)) wire.push({ field, value: managedSlot({ slot: 'credential', name }) });
-      else if (Object.hasOwn(args, name)) wire.push({ field, value: args[name] });
+      } else if (credentials.includes(name)) wire.push({ field, value: managedSlot({ slot: 'credential', name: name as 'userName' | 'password' }) });   // `as`: credentials собраны из CREDENTIAL_FIELDS
+      else if (Object.hasOwn(args, name)) wire.push({ field, value: args[name]! });   // `!`: ключ есть (hasOwn)
     }
     return wire;
   }
 
-  const operation = {
+  const operation: Operation = {
     name: spec.name, title, description: spec.description, risk: spec.risk, domain: spec.domain, data: Object.freeze([...spec.data]),
     sessionClass: spec.sessionClass, effect: spec.effect, changesData: spec.changesData, annotations: deriveAnnotations(title, spec.effect),
     wsdl: spec.wsdl, request, response,
@@ -164,6 +172,6 @@ export function defineOperation(spec) {
   return deepFreeze(operation);
 }
 
-export function createExecutor(deps) {
+export function createExecutor(deps: ExecutorDeps): Executor {
   return makeExecutor(deps);
 }

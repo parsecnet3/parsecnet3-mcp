@@ -25,7 +25,7 @@ for (const version of ['1.1', '1.2']) {
       refused, faultReply, reply('AddPersonIdentifier', { message: Buffer.from(EDIT_KEYS.first).toString('base64') }),
       reply('ChangePersonIdentifier'), closeEditReply(CLOSE, version),
       openEditReply(OPEN, { version, value: EDIT_KEYS.second }),
-      { ...reply('BlockPerson', { message: echo }), delayMs: 1200 },
+      { ...reply('BlockPerson', { message: echo }), delayMs: 30_000 },   // ответ позже срока метода (4 с) в разы: срок истекает по таймеру транспорта; таймер двойника отменяется при уборке
       reply('BlockPerson', { message: `${echo}${'Z'.repeat(1600)}` }), reply('BlockPerson'),
       openEditReply(OPEN, { version, value: EDIT_KEYS.third }), reply('UnblockPerson'), sessionCloseReply(version),
     ];
@@ -33,10 +33,11 @@ for (const version of ['1.1', '1.2']) {
       const { result, posts, counters } = await withSoapFixture({ protocol: 'https', version, replies }, async (fx) => {
         const args = ['--catalog=2026.09', `--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`,
           `--allow-rule=name:${NAMES.join(',')}`, `--soap=${version}`, `--endpoint=${fx.endpoint}`,
-          '--max-soap-response=1024', '--timeout-ms=2000,600,2000'];
+          // Срок метода покрывает соединение, рукопожатие TLS и разбор в дочернем процессе под нагрузкой: прежние 600 мс истекали ещё до ответа (transport_timeout вместо soap_fault и успеха).
+          '--max-soap-response=1024', '--timeout-ms=20000,4000,20000'];
         const { barrier } = await assertNoAttemptsBeforeCall({ args, cert: fx.caFile, forbidden: FORBIDDEN });
         assert.deepEqual(fx.counters(), { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 });
-        return runKernelStdio({ args, cert: fx.caFile, barrier, forbidden: FORBIDDEN, exchange: async (io) => {
+        return runKernelStdio({ args, cert: fx.caFile, barrier, forbidden: FORBIDDEN, timeoutMs: 120_000, exchange: async (io) => {
           const list = await listAllTools(io);
           assert.deepEqual(list.map(({ name }) => name).sort(), [...NAMES].sort());
           for (const { name, inputSchema, annotations } of list.filter((item) => Object.hasOwn(D, item.name))) {
@@ -77,9 +78,16 @@ for (const version of ['1.1', '1.2']) {
             const ref = await edit();
             if (name === 'BlockPerson') {
               for (const code of ['transport_timeout', 'soap_response_limit']) {
+                const arrived = fx.posts.length + 1;
                 const unconfirmed = await send(name, { ...ref, ...D[name].args });
                 assert.deepEqual([unconfirmed.isError, unconfirmed.structuredContent.error.code, unconfirmed.structuredContent.error.outcome],
                   [true, code, 'unknown']);
+                // запрос фактически дошёл до двойника (а не потерян при обрыве по сроку) — иначе очередь ответов сдвинулась бы
+                const limit = performance.now() + 10_000;
+                while (fx.posts.length < arrived) {
+                  assert.ok(performance.now() < limit, `запрос ${arrived} не дошёл до двойника службы`);
+                  await new Promise((resolve) => setTimeout(resolve, 10));
+                }
                 assert.ok(!('data' in unconfirmed.structuredContent));
               }
             }

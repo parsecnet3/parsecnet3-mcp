@@ -64,15 +64,6 @@ src/kernel/config-rules.ts
 src/kernel/config-schema.ts
 src/kernel/config.ts
 src/kernel/index.ts
-src/kernel/operation-exec.ts
-src/kernel/operation-keys.ts
-src/kernel/operation-output.ts
-src/kernel/operation-receipt.ts
-src/kernel/operation-schema.ts
-src/kernel/operation.ts
-src/kernel/pagination-model.ts
-src/kernel/pagination.ts
-src/kernel/refs.ts
 src/kernel/revision.ts
 src/kernel/rpc-tools-frame.ts
 src/kernel/rpc-tools-json.ts
@@ -80,10 +71,6 @@ src/kernel/rpc-tools.ts
 src/kernel/schema-build.ts
 src/kernel/schema-validate.ts
 src/kernel/schema.ts
-src/kernel/session-cycle.ts
-src/kernel/session-keys-binary.ts
-src/kernel/session-keys.ts
-src/kernel/session.ts
 src/kernel/soap-decode.ts
 src/kernel/soap-serialize.ts
 src/kernel/soap.ts

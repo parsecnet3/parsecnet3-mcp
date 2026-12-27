@@ -8,6 +8,7 @@
 // Ключ открывателя ищется по `lifecycle.receiptPath` и принимается, только если он ЕДИНСТВЕНЕН на каждом шаге пути, не nil и является каноническим xs:guid; ошибка соседнего
 // поля (разбор всего ответа) ключ не отменяет — тогда качество Value `partial`, а доказательство остаётся.
 
+import type { FieldDecl, OpenInspection, Parsed, QName, ReceiptState, ResultPolicy, ValueReceiptCheck, XmlAttr, XmlNode } from '../../contracts/kernel.d.mts';
 import { resolveQName } from './xml.ts';
 import { createKeyProof } from './shared.ts';
 import { declOf, fieldsOfDecl, parsePointer } from './operation-keys.ts';
@@ -21,15 +22,18 @@ const INT_RE = /^[+-]?\d+$/;
 const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const MIN_DISCARDED_KEY_LENGTH = 12;  // нижняя граница для длинного ключа в стороже отражения; GUID заведомо длиннее
 const XML_SPACE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
-const sameName = (a, b) => a.uri === b.uri && a.local === b.local;
-const xmlTrim = (text) => text.replace(XML_SPACE, '');
-const elements = (node) => node.content.filter((child) => typeof child !== 'string');
-const byName = (node, name) => elements(node).filter((child) => child.name.local === name.local && child.name.uri === name.uri);
-const textOf = (node) => (node.content.every((child) => typeof child === 'string') ? node.content.join('') : null);
+/** Достоверный отказ: код и отдельно проверенное сообщение (`salvageRejection`). */
+interface Rejection { readonly code: number; readonly message?: string; readonly messageNormalized: string | undefined; readonly messageKeyCandidates: string[] }
 
-const nilAttr = (node) => node.attrs.find((attr) => attr.name.uri === XSI && attr.name.local === 'nil');
+const sameName = (a: QName, b: QName): boolean => a.uri === b.uri && a.local === b.local;
+const xmlTrim = (text: string): string => text.replace(XML_SPACE, '');
+const elements = (node: XmlNode): XmlNode[] => node.content.filter((child): child is XmlNode => typeof child !== 'string');
+const byName = (node: XmlNode, name: QName): XmlNode[] => elements(node).filter((child) => child.name.local === name.local && child.name.uri === name.uri);
+const textOf = (node: XmlNode): string | null => (node.content.every((child) => typeof child === 'string') ? node.content.join('') : null);
+
+const nilAttr = (node: XmlNode): XmlAttr | undefined => node.attrs.find((attr) => attr.name.uri === XSI && attr.name.local === 'nil');
 /** `xsi:nil` в истинной форме (true/1); значение, не являющееся xs:boolean, — повреждение (null). */
-function isNil(node) {
+function isNil(node: XmlNode): boolean | null {
   const attr = nilAttr(node);
   if (attr === undefined) return false;
   const value = xmlTrim(attr.value);
@@ -39,7 +43,7 @@ function isNil(node) {
  * Атрибуты узла допустимы: только `xsi:nil` (ложный) и совместимый `xsi:type`. У контейнера тип отдельно проверяется в effectiveType.
  * `xsi:nil` допустим лишь на nillable позиции (`nillable`): на не-nillable присутствие атрибута (в том числе `false`) — повреждение, как при полном разборе ответа.
  */
-function attrsOk(node, declared, nillable = false) {
+function attrsOk(node: XmlNode, declared: QName | undefined, nillable = false): boolean {
   return node.attrs.every((attr) => {
     if (attr.name.uri !== XSI) return false;
     if (attr.name.local === 'nil') return nillable && isNil(node) === false;
@@ -50,28 +54,29 @@ function attrsOk(node, declared, nillable = false) {
       if (!isDerivedType(actual, declared, declOf)) return false;
       const text = textOf(node);
       if (text === null) return false;
-      return acceptsExplicitLexical(actual, text, undefined, declOf(actual)?.enumeration);
+      // `as`: перечисление есть только у простого типа; у записи и массива поля нет (undefined).
+      return acceptsExplicitLexical(actual, text, undefined, (declOf(actual) as { readonly enumeration?: readonly string[] } | undefined)?.enumeration);
     } catch { return false; }
   });
 }
 /** Скалярный элемент: не nil, допустимые атрибуты, только текст; возвращает текст без XML-пробелов либо null. */
-function scalar(node, declared, nillable = false) {
+function scalar(node: XmlNode, declared: QName | undefined, nillable = false): string | null {
   if (isNil(node) !== false || !attrsOk(node, declared, nillable)) return null;
   const text = textOf(node);
   return text === null ? null : xmlTrim(text);
 }
-const intOf = (node, nillable = false) => { const text = scalar(node, { uri: XS, local: 'int' }, nillable); return text !== null && INT_RE.test(text) && Number(text) >= -2147483648 && Number(text) <= 2147483647 ? Number(text) : null; };
+const intOf = (node: XmlNode, nillable = false): number | null => { const text = scalar(node, { uri: XS, local: 'int' }, nillable); return text !== null && INT_RE.test(text) && Number(text) >= -2147483648 && Number(text) <= 2147483647 ? Number(text) : null; };
 /** Корректная пустая обёртка void: без атрибутов, без элементов, только XML-пробелы. */
-const isEmptyWrapper = (node) => node.attrs.length === 0 && elements(node).length === 0 && node.content.every((child) => typeof child !== 'string' || xmlTrim(child) === '');
+const isEmptyWrapper = (node: XmlNode): boolean => node.attrs.length === 0 && elements(node).length === 0 && node.content.every((child) => typeof child !== 'string' || xmlTrim(child) === '');
 
 /** Во внешней обёртке ответа (…Response) непосредственно допустимы только XML-пробелы; содержимое соседних полей здесь не проверяется. */
-const wrapperTextBad = (node) => node.content.some((child) => typeof child === 'string' && xmlTrim(child) !== '');
-const wrapperShapeBad = (node, field) => node.attrs.length !== 0 || elements(node).some((child) => !sameName(child.name, field.name));
+const wrapperTextBad = (node: XmlNode): boolean => node.content.some((child) => typeof child === 'string' && xmlTrim(child) !== '');
+const wrapperShapeBad = (node: XmlNode, field: FieldDecl): boolean => node.attrs.length !== 0 || elements(node).some((child) => !sameName(child.name, field.name));
 
 /** Непроверенные кандидаты из отбрасываемой части отказа нужны только для проверки эха в ErrorMessage. */
-function discardedKeyCandidates(node, uri, keyPaths) {
-  const candidates = new Set();
-  const visit = (item, paths) => {
+function discardedKeyCandidates(node: XmlNode, uri: string, keyPaths: readonly (readonly string[])[]): string[] {
+  const candidates = new Set<string>();
+  const visit = (item: XmlNode, paths: readonly (readonly string[])[]): void => {
     for (const child of elements(item)) {
       const next = child.name.uri === uri ? paths.filter(([head]) => head === child.name.local).map((parts) => parts.slice(1)) : [];
       // При неполном разборе нельзя доверять типу родителя. Берём известный QName ключевого поля даже в повреждённой записи.
@@ -90,15 +95,15 @@ function discardedKeyCandidates(node, uri, keyPaths) {
  * Эффективный тип узла-контейнера: без `xsi:type` — объявленный; с `xsi:type` — QName объявленного типа либо его потомка по иерархии XSD/WSDL
  * (чужой, неизвестный или неразрешаемый тип — повреждение: null). Без объявленного типа (неизвестного библиотеке) `xsi:type` недопустим.
  */
-function effectiveType(node, declared) {
+function effectiveType(node: XmlNode, declared: QName | undefined): QName | false | null {
   const attr = node.attrs.find((item) => item.name.uri === XSI && item.name.local === 'type');
   if (attr === undefined) return declared ?? false;
-  let name;
+  let name: QName;
   try { name = resolveQName(node, xmlTrim(attr.value)); } catch { return null; }
   return declared !== undefined && isDerivedType(name, declared, declOf) ? name : null;
 }
 /** Контейнер на узле квитанции/пути: не nil, только `xsi:nil`(ложный)/`xsi:type` и допустимый эффективный тип; возвращает его (false — тип не задан), null — повреждение. */
-function container(node, declared, nillable = false) {
+function container(node: XmlNode, declared: QName | undefined, nillable = false): QName | false | null {
   if (isNil(node) !== false || !attrsOk(node, undefined, nillable)) return null;
   // В контейнере с содержимым из элементов непосредственно допустимы только XML-пробелы: посторонний текст рядом с полями — повреждённая квитанция.
   if (node.content.some((child) => typeof child === 'string' && xmlTrim(child) !== '')) return null;
@@ -110,14 +115,22 @@ function container(node, declared, nillable = false) {
  * `parse(node)` — разбор ответа (для качества `Value` у открывателей и пригодности результата у значимой операции с политикой `value`). `strictCode(node)` — валидный код
  * `ContinueSession` (xs:int без атрибутов и nil) либо null: так допустимый неизвестный код отличается от повреждённой квитанции.
  */
-export function createInspectors({ resultField, policy, significant, requireValueCheck = false, receiptPath, parse, keyPaths = [] }) {
+export function createInspectors({ resultField, policy, significant, requireValueCheck = false, receiptPath, parse, keyPaths = [] }: {
+  readonly resultField: FieldDecl | null; readonly policy: ResultPolicy; readonly significant: boolean; readonly requireValueCheck?: boolean;
+  readonly receiptPath: string | undefined; readonly parse: (node: XmlNode) => Parsed; readonly keyPaths?: readonly string[];
+}): {
+  inspectReceipt: (node: XmlNode, valueCheck?: ValueReceiptCheck) => ReceiptState;
+  inspectOpen: (node: XmlNode) => OpenInspection;
+  strictCode: (node: XmlNode) => number | null;
+  salvageRejection: (node: XmlNode) => Rejection | null;
+} {
   const keySegments = keyPaths.map(parsePointer);
-  function resultElement(node) {
+  function resultElement(node: XmlNode): XmlNode | null {
     if (resultField === null) return null;
     const matches = byName(node, resultField.name);
-    return matches.length === 1 ? matches[0] : null;
+    return matches.length === 1 ? matches[0]! : null;   // `!`: ровно один элемент
   }
-  function inspectReceipt(node, valueCheck) {
+  function inspectReceipt(node: XmlNode, valueCheck?: ValueReceiptCheck): ReceiptState {
     if (policy === 'emptyReceipt') return isEmptyWrapper(node) ? 'confirmed' : 'unknown';
     if (wrapperTextBad(node)) return 'unknown';       // посторонний текст непосредственно во внешней обёртке …Response — до извлечения кода
     if (resultField === null) return 'none';
@@ -128,7 +141,7 @@ export function createInspectors({ resultField, policy, significant, requireValu
     if (matches.length > 1) return 'unknown';
     const missing = significant ? 'absent_result' : 'none';
     if (matches.length === 0) return resultField.min >= 1 ? (significant ? 'unknown' : 'none') : missing;
-    const [element] = matches;
+    const [element] = matches as [XmlNode, ...XmlNode[]];   // `as`: один элемент — совпадений не 0 и не больше одного (проверено выше)
     const nil = isNil(element);
     if (nil === null) return 'unknown';
     if (nil) return resultField.nillable ? missing : 'unknown';
@@ -152,20 +165,20 @@ export function createInspectors({ resultField, policy, significant, requireValu
   }
 
   /** Контейнер результата и тип (объявленный либо совместимый производный) проверяются ДО чтения кода. */
-  function readResultCode(element) {
-    const effective = container(element, resultField.type, resultField.nillable);
+  function readResultCode(element: XmlNode): number | null {
+    const effective = container(element, resultField!.type, resultField!.nillable);   // `!`: вызывается только при заданном поле результата
     if (effective === null) return null;
-    const codes = byName(element, { uri: resultField.name.uri, local: 'Result' });
+    const codes = byName(element, { uri: resultField!.name.uri, local: 'Result' });
     const resultDecl = effective === false ? undefined : declOf(effective);
-    const codeField = resultDecl?.kind === 'record' ? fieldsOfDecl(resultDecl).find((item) => item.name.local === 'Result' && item.name.uri === resultField.name.uri) : undefined;
-    return codes.length === 1 ? intOf(codes[0], codeField?.nillable === true) : null;
+    const codeField = resultDecl?.kind === 'record' ? fieldsOfDecl(resultDecl).find((item) => item.name.local === 'Result' && item.name.uri === resultField!.name.uri) : undefined;
+    return codes.length === 1 ? intOf(codes[0]!, codeField?.nillable === true) : null;   // `!`: ровно один элемент
   }
 
   /**
    * Ключ по пути результата: единственный элемент на каждом шаге, не nil, допустимый эффективный тип КАЖДОГО узла пути по объявлению WSDL (в том числе производный),
    * лист — канонический xs:guid (пробелы по XSD) объявленного типа; иначе null. Соседние поля на доказательство не влияют.
    */
-  function findKey(node) {
+  function findKey(node: XmlNode): string | null {
     if (resultField === null || receiptPath === undefined || wrapperTextBad(node)) return null;
     const result = resultElement(node);
     if (result === null) return null;
@@ -179,7 +192,7 @@ export function createInspectors({ resultField, policy, significant, requireValu
       if (decl?.kind === 'record' && declared === undefined) return null;      // пути нет в объявлении типа
       const next = byName(current, { uri: resultField.name.uri, local: part });
       if (next.length !== 1) return null;
-      [current] = next;
+      [current] = next as [XmlNode];   // `as`: ровно один элемент (проверено выше)
       if (index === parts.length - 1) {
         const text = scalar(current, declared?.type ?? { uri: MS, local: 'guid' }, declared?.nillable === true);
         return text !== null && GUID_RE.test(text) ? text : null;
@@ -191,25 +204,26 @@ export function createInspectors({ resultField, policy, significant, requireValu
     return null;
   }
 
-  function inspectOpen(node) {
+  function inspectOpen(node: XmlNode): OpenInspection {
     const receipt = inspectReceipt(node);
     const key = findKey(node);
-    let quality;
+    let quality: OpenInspection['valueQuality'];
     try { parse(node); quality = 'complete'; } catch { quality = key === null ? 'unusable' : 'partial'; }
     return { receipt, valueQuality: quality, keyProof: key === null ? null : createKeyProof(key) };
   }
   /**
    * для достоверного отказа читаются Result и отдельно ErrorMessage (единственный элемент, только текст, допустимый xsi:type); прочие поля в данные не попадают.
    */
-  function salvageRejection(node) {
+  function salvageRejection(node: XmlNode): Rejection | null {
     if (policy !== 'baseResult' || resultField === null || wrapperTextBad(node) || wrapperShapeBad(node, resultField)) return null;
     const element = resultElement(node);
     const code = element === null ? null : readResultCode(element);
     if (code === null || code === 0) return null;
-    const messages = byName(element, { uri: resultField.name.uri, local: 'ErrorMessage' });
-    let message;
-    let messageNormalized;
-    const [item] = messages;
+    // `!`: код прочитан только из найденного элемента результата; поле результата задано (проверено в начале).
+    const messages = byName(element!, { uri: resultField.name.uri, local: 'ErrorMessage' });
+    let message: string | undefined;
+    let messageNormalized: string | undefined;
+    const [item] = messages as [XmlNode, ...XmlNode[]];   // `as`: элемент читается только при messages.length === 1
     if (messages.length === 1 && isNil(item) === false && attrsOk(item, { uri: XS, local: 'string' })) {
       message = textOf(item) ?? undefined;
       const attr = item.attrs.find(({ name }) => name.uri === XSI && name.local === 'type');
@@ -218,10 +232,10 @@ export function createInspectors({ resultField, policy, significant, requireValu
         if (normalized !== message) messageNormalized = normalized;
       }
     }
-    const messageKeyCandidates = message === undefined ? [] : discardedKeyCandidates(element, resultField.name.uri, keySegments);
+    const messageKeyCandidates = message === undefined ? [] : discardedKeyCandidates(element!, resultField.name.uri, keySegments);
     return { code, ...(message === undefined ? {} : { message }), messageNormalized, messageKeyCandidates };
   }
   // Посторонний текст непосредственно во внешней обёртке — код не читается: иначе число из повреждённой обёртки выдавалось бы как unknown_code.
-  const strictCode = (node) => { if (wrapperTextBad(node)) return null; const element = resultElement(node); return element === null ? null : intOf(element, resultField.nillable); };
+  const strictCode = (node: XmlNode): number | null => { if (wrapperTextBad(node)) return null; const element = resultElement(node); return element === null ? null : intOf(element, resultField!.nillable); };   // `!`: элемент найден ⇒ поле результата задано
   return { inspectReceipt, inspectOpen, strictCode, salvageRejection };
 }

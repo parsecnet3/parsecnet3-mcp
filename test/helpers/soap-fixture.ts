@@ -59,7 +59,7 @@ const CONTENT_TYPES = Object.freeze({ '1.1': 'text/xml; charset=utf-8', '1.2': '
 export function opensslPath(): string | null {
   const gitSsl = process.platform === 'win32' && join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'openssl.exe');
   const candidate = gitSsl && existsSync(gitSsl) ? gitSsl : 'openssl';
-  return spawnSync(candidate, ['version'], { stdio: 'ignore', timeout: 3000 }).status === 0 ? candidate : null;
+  return spawnSync(candidate, ['version'], { stdio: 'ignore', timeout: 30_000 }).status === 0 ? candidate : null;
 }
 
 /** Окружение дочернего процесса: только системные переменные; `caFile` задаёт доверие через NODE_EXTRA_CA_CERTS (без отключения проверки). */
@@ -100,7 +100,7 @@ async function createCertificate(hooks: FixtureOptions['hooks']): Promise<{ dir:
     const key = join(dir, 'key.pem'), cert = join(dir, 'cert.pem');
     const args = ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '1', '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert];
-    const made = spawnSync(openssl, args, { stdio: 'ignore', timeout: 8000 });
+    const made = spawnSync(openssl, args, { stdio: 'ignore', timeout: 60_000 });
     if (made.status !== 0) assert.fail('не создан одноразовый сертификат');
     return { dir, cert, key: await readFile(key), pem: await readFile(cert) };
   } catch (error) {
