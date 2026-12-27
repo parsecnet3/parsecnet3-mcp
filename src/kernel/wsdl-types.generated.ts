@@ -5,14 +5,17 @@
 const NS = 'http://parsec.ru/Parsec3IntergationService';
 const XS = 'http://www.w3.org/2001/XMLSchema';
 const MS = 'http://microsoft.com/wsdl/types/';
-const q = (uri, local) => Object.freeze({ uri, local });
-const tn = (local) => q(NS, local);
-const xs = (local) => q(XS, local);
-const ms = (local) => q(MS, local);
-const f = (local, type, min, max, nillable = false) => Object.freeze({ name: tn(local), type, min, max, nillable });
-const record = (name, base, fields) => Object.freeze({ kind: 'record', name: tn(name), base, fields: Object.freeze(fields) });
-const array = (name, item) => Object.freeze({ kind: 'array', name: tn(name), item });
-const simple = (name, base, enumeration) => Object.freeze({ kind: 'simple', name, base, ...(enumeration === undefined ? {} : { enumeration: Object.freeze(enumeration) }) });
+// Local structural types: this file is a leaf without module references; wsdl-types.ts checks the result against the contract types.
+type Name = { readonly uri: string; readonly local: string };
+type Field = { readonly name: Name; readonly type: Name; readonly min: number; readonly max: number | 'unbounded'; readonly nillable: boolean };
+const q = (uri: string, local: string): Name => Object.freeze({ uri, local });
+const tn = (local: string): Name => q(NS, local);
+const xs = (local: string): Name => q(XS, local);
+const ms = (local: string): Name => q(MS, local);
+const f = (local: string, type: Name, min: number, max: number | 'unbounded', nillable = false): Field => Object.freeze({ name: tn(local), type, min, max, nillable });
+const record = (name: string, base: Name | null, fields: Field[]) => Object.freeze({ kind: 'record', name: tn(name), base, fields: Object.freeze(fields) });
+const array = (name: string, item: Field) => Object.freeze({ kind: 'array', name: tn(name), item });
+const simple = (name: Name, base: Name, enumeration?: string[]) => Object.freeze({ kind: 'simple', name, base, ...(enumeration === undefined ? {} : { enumeration: Object.freeze(enumeration) }) });
 
 export const WSDL_TYPE_DECLS = Object.freeze([
   record('PassageRole', tn('BaseObject'), [
