@@ -15,8 +15,13 @@ import { createKeyReflection } from './session-keys.ts';
 
 const PLACEHOLDER_GUID = '00000000-0000-0000-0000-000000000000';   // та же длина, что у настоящего ключа (36)
 const REQUIRED_DEPS: readonly (keyof SessionDeps)[] = ['post', 'codecs', 'refs', 'budgets', 'now', 'bindingFor', 'internalOps'];
-/** Брошенное значение несёт строковый `code` с префиксом `ref_`; `null`, `undefined` и прочие не-объекты — нет (чтение `code` у них небезопасно). */
-const hasRefCode = (error: unknown): boolean => (typeof error === 'object' || typeof error === 'function') && error !== null && 'code' in error && typeof error.code === 'string' && error.code.startsWith('ref_');
+/** Брошенное значение несёт строковый `code` с префиксом `ref_`: `code` читается один раз (геттер может менять значение); `null`, не-объекты и бросающий геттер — нет. */
+function hasRefCode(error: unknown): boolean {
+  if ((typeof error !== 'object' && typeof error !== 'function') || error === null) return false;
+  let code: unknown;
+  try { code = Reflect.get(error, 'code'); } catch { return false; }
+  return typeof code === 'string' && code.startsWith('ref_');
+}
 const phaseOf = (error: unknown): KernelPhase => (error instanceof KernelError && error.code.startsWith('ref_') ? 'resolve' : 'validate');
 
 /** Итог целевого обмена: ошибка (сеанс всё равно закрывается) либо результат сеанса. */
@@ -47,9 +52,12 @@ export function createSessionEngine(deps: SessionDeps): SessionEngine {
       }
       const parent = ref.parentArg === undefined ? undefined : leases.get(ref.parentArg);
       if (ref.parentArg !== undefined && parent === undefined) throw failure('invalid_arguments', 'validate', notSent(op));
-      const value = args[ref.arg];
-      if (typeof value !== 'string') throw failure('ref_invalid', 'resolve', notSent(op));   // внедрённое хранилище принимает только строку; штатное само отвечает `ref_invalid`
-      try { leases.set(ref.arg, config.refs.resolve(value, ref.kind, parent)); } catch (error) { throw classify(error, 'resolve', notSent(op)); }
+      try {
+        const resolve = config.refs.resolve;   // порядок обращений прежний: метод извлекается до чтения аргумента (геттеры хранилища и аргумента могут зависеть друг от друга)
+        const value = args[ref.arg];   // чтение (геттер может бросить) и проверка типа — внутри `try`: любой отказ — ошибка ссылки до хранилища
+        if (typeof value !== 'string') throw failure('ref_invalid', 'resolve', notSent(op));   // внедрённое хранилище принимает только строку; штатное само отвечает `ref_invalid`
+        leases.set(ref.arg, resolve.call(config.refs, value, ref.kind, parent));
+      } catch (error) { throw classify(error, 'resolve', notSent(op)); }
     }
     return leases;
   }

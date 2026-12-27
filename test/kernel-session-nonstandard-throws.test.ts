@@ -25,7 +25,7 @@ interface PostOptions { readonly phase: string; readonly deadlineMs: number }
 type Post = (request: unknown, options: PostOptions) => Promise<unknown>;
 interface RefsApi { resolve: (ref: unknown, kind: unknown, parent?: unknown) => unknown; reserve: (kind: string, parent: unknown) => unknown; prepare: (reservation: unknown, key: string) => unknown; publish: (pending: unknown) => string }
 interface Plan { run: () => Promise<unknown> }
-interface Rig { readonly phases: string[]; readonly store: RefsApi; prepare: (op: Operation, args: Readonly<Record<string, unknown>>) => Plan }
+interface Rig { readonly phases: string[]; readonly store: RefsApi; prepare: (op: Operation, args: Readonly<Record<string, unknown>>, requested?: Readonly<Record<string, unknown>>) => Plan }
 
 const isKernelError = (value: unknown): value is KernelError => value instanceof kernel.errors.KernelError;
 const shape = (error: unknown): unknown[] => {
@@ -46,7 +46,7 @@ function rig({ replies = [], post, wrapRefs }: { readonly replies?: readonly Rep
   const random = (size: number): Uint8Array => { counter += 1; const out = new Uint8Array(size).fill(0x5a); out[0] = counter & 255; out[1] = (counter >> 8) & 255; return out; };
   const store = kernel.refs.createRefStore({ maxRefs: 16, ttlMs: budgets['ref-ttl'] * 1000, now: clock.now, random });
   const engine = kernel.session.createSessionEngine({ post: send, codecs, refs: wrapRefs?.(store) ?? store, budgets, credentials: CREDENTIALS, domain: undefined, now: clock.now, bindingFor: bindingFor('1.1'), internalSession: 'allow', internalOps: { open: OPENER, close: CLOSER } });
-  return { phases, store, prepare: (op, args) => engine.prepare(op, op.buildRequest(args), args) };
+  return { phases, store, prepare: (op, args, requested = args) => engine.prepare(op, op.buildRequest(requested), args) };
 }
 const sessionRefFor = (r: Rig): string => r.store.publish(r.store.prepare(r.store.reserve('session', undefined), KEYS.session));
 const destructive = (args: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> => ({ orgUnitID: GUID, ...args });
@@ -136,4 +136,77 @@ test('нестроковая дочерняя ссылка тоже отклон
   const error = sync(() => r.prepare(CHILD_READ, { sessionRef: sessionRefFor(r), reportRef: 7 }));
   assert.deepEqual(shape(error), ['ref_invalid', 'resolve', null, 'not_attempted'], 'у чтения до отправки исход null (как у прочих отказов ссылки)');
   assert.deepEqual(seen.map((ref) => typeof ref), ['string'], 'только сеанс-родитель дошёл до хранилища');
+});
+
+test('сверка значения бросает объект с геттером `code`: `code` читается один раз; меняющийся геттер не ломает исход, бросающий — `not_sent` в фазе method', async () => {
+  const cases: [string, () => { reads: () => number; thrown: unknown }, unknown[]][] = [
+    ['стабильный ref_', () => { let reads = 0; return { reads: () => reads, thrown: { get code() { reads += 1; return 'ref_stable'; } } }; }, ['internal_error', 'resolve', 'not_sent', 'not_attempted']],
+    ['стабильный прочий', () => { let reads = 0; return { reads: () => reads, thrown: { get code() { reads += 1; return 'other'; } } }; }, ['internal_error', 'method', 'not_sent', 'not_attempted']],
+    ['меняющийся: ref_ и затем число', () => { let reads = 0; return { reads: () => reads, thrown: { get code() { reads += 1; return reads === 1 ? 'ref_once' : 42; } } }; }, ['internal_error', 'resolve', 'not_sent', 'not_attempted']],
+    ['меняющийся: число и затем ref_', () => { let reads = 0; return { reads: () => reads, thrown: { get code() { reads += 1; return reads === 1 ? 42 : 'ref_later'; } } }; }, ['internal_error', 'method', 'not_sent', 'not_attempted']],
+    ['бросающий', () => { let reads = 0; return { reads: () => reads, thrown: { get code(): string { reads += 1; throw new RangeError('синтетика'); } } }; }, ['internal_error', 'method', 'not_sent', 'not_attempted']],
+  ];
+  for (const [label, make, expected] of cases) {
+    const { reads, thrown } = make();
+    const r = rig({ replies: [R.base(DESTRUCTIVE.name, 0, undefined)] });
+    const error = await rejects(r.prepare(throwingCheck(thrown), destructive({ sessionRef: sessionRefFor(r) })).run());
+    assert.deepEqual(shape(error), expected, label);
+    assert.equal(reads(), 1, `${label}: код прочитан один раз`);
+    assert.deepEqual(r.phases, [], `${label}: POST не уходил`);
+  }
+});
+
+test('геттер ссылки: бросающий — ошибка ссылки `internal_error` в фазе resolve (`not_sent`), prepare не выпускает исключение геттера; стабильный и меняющийся читаются один раз', async () => {
+  const thrownBy = new RangeError('синтетика');
+  const throwing = rig();
+  const args = destructive();
+  Object.defineProperty(args, 'sessionRef', { enumerable: true, get() { throw thrownBy; } });
+  const error = sync(() => throwing.prepare(DESTRUCTIVE, args, destructive({ sessionRef: 'x' })));
+  assert.notEqual(error, thrownBy, 'исключение геттера не выходит наружу');
+  assert.deepEqual(shape(error), ['internal_error', 'resolve', 'not_sent', 'not_attempted']);
+  assert.deepEqual(throwing.phases, []);
+  for (const changing of [false, true]) {
+    const r = rig({ replies: [R.base(DESTRUCTIVE.name, 0, undefined)] });
+    const ref = sessionRefFor(r);
+    let reads = 0;
+    const getterArgs = destructive();
+    Object.defineProperty(getterArgs, 'sessionRef', { enumerable: true, get() { reads += 1; return changing && reads > 1 ? 5 : ref; } });
+    await r.prepare(DESTRUCTIVE, getterArgs, destructive({ sessionRef: ref })).run();
+    assert.equal(reads, 1, changing ? 'меняющийся геттер' : 'стабильный геттер');
+    assert.deepEqual(r.phases, ['method']);
+  }
+});
+
+test('порядок обращений к хранилищу ссылок: метод `resolve` извлекается ДО чтения аргумента и вызывается с исходным `this`; бросающее извлечение — ошибка ссылки без чтения аргумента', async () => {
+  const events: string[] = [];
+  let resolveRead = false;
+  const instrumented = (store: RefsApi): RefsApi => {
+    const copy: RefsApi = { ...store };
+    Object.defineProperty(copy, 'resolve', {
+      enumerable: true,
+      get: () => {
+        events.push('get resolve');
+        resolveRead = true;
+        return function (this: unknown, ref: unknown, kind: unknown, parent?: unknown): unknown { events.push(this === copy ? 'call with store' : 'call with foreign this'); return store.resolve(ref, kind, parent); };
+      },
+    });
+    return copy;
+  };
+  const r = rig({ replies: [R.base(DESTRUCTIVE.name, 0, undefined)], wrapRefs: instrumented });
+  const ref = sessionRefFor(r);
+  const args = destructive();
+  Object.defineProperty(args, 'sessionRef', { enumerable: true, get() { events.push('get arg'); return resolveRead ? ref : 5; } });
+  await r.prepare(DESTRUCTIVE, args, destructive({ sessionRef: ref })).run();
+  assert.deepEqual(events, ['get resolve', 'get arg', 'call with store']);
+  assert.deepEqual(r.phases, ['method']);
+
+  const refused = new RangeError('синтетика');
+  const arg: string[] = [];
+  const failing = rig({ wrapRefs: (store) => { const copy: RefsApi = { ...store }; Object.defineProperty(copy, 'resolve', { enumerable: true, get() { throw refused; } }); return copy; } });
+  const failingArgs = destructive();
+  Object.defineProperty(failingArgs, 'sessionRef', { enumerable: true, get() { arg.push('get arg'); return 'ses_x'; } });
+  const error = sync(() => failing.prepare(DESTRUCTIVE, failingArgs, destructive({ sessionRef: 'x' })));
+  assert.notEqual(error, refused);
+  assert.deepEqual(shape(error), ['internal_error', 'resolve', 'not_sent', 'not_attempted']);
+  assert.deepEqual(arg, [], 'аргумент не читался: метод не удалось извлечь');
 });
