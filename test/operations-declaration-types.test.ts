@@ -17,8 +17,9 @@ const HEAD = "import { type Declaration, BASE64, GUID, INT, ORG_UNIT_EDIT_REF, P
 /** A declaration module: the head, then `export const declaration = Object.freeze({ <body> } satisfies Declaration);` */
 const declaration = (body: string): string => `${HEAD}export const declaration = Object.freeze({\n${body}\n} satisfies Declaration);\n`;
 /** A support file of the probes (it is in the program, imported by a probe, and is not checked): the aliases that hide `any` outside the file of the declaration. */
-const SUPPORT: Record<string, string> = { 'ProbeSupport.ts': "export type Args = Record<string, any>;\nexport type Parsed = Record<string, ReturnType<typeof JSON.parse>>;\n" };
-const withSupport = (body: string): string => declaration(body).replace(HEAD, `${HEAD}import type { Args, Parsed } from './ProbeSupport.ts';\n`);
+const SUPPORT: Record<string, string> = { 'ProbeSupport.ts': "export type Args = Record<string, any>;\nexport type Parsed = Record<string, ReturnType<typeof JSON.parse>>;\nexport const loose = (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []);\n" };
+/** A probe with the support file imported and, before the declaration, a prelude of its own (an object to spread, a function to refer to). */
+const withSupport = (body: string, prelude = ''): string => declaration(body).replace(HEAD, `${HEAD}import { loose, type Args, type Parsed } from './ProbeSupport.ts';\n${prelude}`);
 const withContractTypes = (body: string): string => declaration(body).replace(HEAD, `${HEAD}import type { Checks, Warnings } from './declare.ts';\n`);
 const LABELS = "name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', data: Object.freeze(['probe']),";
 const READ_TAIL = "...wire('Probe', [SESSION_ID, field('id', GUID)], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',";
@@ -47,6 +48,10 @@ const VALID: Record<string, string> = {
   'the callbacks take the very types of the contract, named through the declaration types': withContractTypes(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: Parameters<Warnings>[0], args: Parameters<Warnings>[1]) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
     check: Object.freeze({ input: (args: Parameters<NonNullable<Checks['input']>>[0]) => { void args; }, result: (data: Parameters<NonNullable<Checks['result']>>[0], args: Parameters<NonNullable<Checks['result']>>[1]) => { void data; void args; } }),`),
+  'a local object with a method `result` inside a correct warnings is not a callback': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: (data: unknown, args: object) => { const local = { result(count: number) { return count; }, input: (name: string) => name }; return local.result(1) > 0 && local.input('x') !== '' && data === args ? [] : []; },`),
+  'warnings and check that come with a spread of correct callbacks': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`).replace(HEAD, `${HEAD}const addon = { warnings: (data: unknown) => (data === null ? [] : []), check: Object.freeze({ input: (args: object) => { void args; } }) };\n`),
+  'the callbacks of the contract under string keys': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (data) => (data === null ? [] : []), 'check': Object.freeze({ 'result': (data: unknown) => { void data; } }),`),
   'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
     check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: unknown) => (data: unknown) => fields !== null && data !== null }),`),
@@ -116,6 +121,14 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'check.input with the arguments typed by the alias without the keyword': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: (args: Parsed) => { void args; } }),`), /not the type of the contract/],
   'the arguments typed by the same record written in the file (no keyword: ReturnType<typeof JSON.parse>)': [NARROW('warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === \'string\' ? [] : []),'), /not the type of the contract/],
   'a rest parameter that the contract does not have': [NARROW('warnings: (...rest: unknown[]) => (rest.length > 0 ? [] : []),'), /rest parameter/],
+  'warnings under a string key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
+  'warnings under a static computed key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warnings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
+  'warnings under a computed key that is a string (the key is unknown)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warn' + 'ings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /computed key that is not a literal|index signature|not the type of the contract/],
+  'warnings that comes with a spread of an object (an alias of another file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract/],
+  'warnings that comes with a spread of an object (the record written in the file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract/],
+  'check that comes with a spread of an object': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { check: Object.freeze({ input: (args: Parsed) => { void args; } }) };\n"), /not the type of the contract/],
+  'check that is a reference to an object of the file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: checks,`, "const checks = Object.freeze({ result: (data: unknown, args: Parsed) => { void data; void args; } });\n"), /not the type of the contract/],
+  'warnings that is a reference to a function of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: loose,`), /not the type of the contract/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -131,53 +144,62 @@ const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.t
  * class and not each way to hide `any` in turn: `Record<string, any>`, `any[]`, an alias of another file, `Record<string, ReturnType<typeof JSON.parse>>` are all a type other than the one
  * of the contract, and the compiler cannot tell (`any` is assignable to and from everything, so `args.missing.toLowerCase()` compiles). The comparison is the identity of the type objects the
  * checker holds (unions and aliases of equal types are one object). A rest parameter is refused, since the contract has none.
- * Where the callbacks are: the object literals that hold a property named like a callback and whose value (a function, a method, a reference to one) has a call signature; the contract of the
- * property is read from the context of that literal. It cannot be circumvented by a type only (a `declare module` that substitutes the contract is out of reach and not attempted).
+ * What is read is the type of the exported `declaration` of the module, that is the properties it has in the end, however they were put there: a plain key, a string key, a spread of
+ * another object, a static computed key, a reference to a function of another file. The contract is read from the types `Warnings` and `Checks` of declare.ts. A key that the compiler
+ * cannot name (a computed key of the type `string`, which the type of the declaration does not show) is refused where it is written, and so is an index signature in the type. A local object inside a callback is not a callback.
+ * Out of reach and not attempted: a `declare module` that substitutes the contract, and the type of what a callback returns (apart from the predicate of `captureValueReceipt`).
  */
-const CALLBACK_NAMES = new Set(['warnings', 'input', 'result', 'captureValueReceipt']);
 const PASSTHROUGH = ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Never;
 
-function callbackProblems(checker: ts.TypeChecker, file: ts.SourceFile): string[] {
+function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts.SourceFile): string[] {
   const problems: string[] = [];
-  const compare = (value: ts.Type, contract: ts.Type | undefined, where: string, node: ts.Node): void => {
+  const declare = program.getSourceFile(join(OPERATIONS, 'declare.ts').replaceAll('\\', '/'));
+  const contractOf = (name: string): ts.Type => {
+    const alias = declare?.statements.find((statement): statement is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(statement) && statement.name.text === name);
+    assert.ok(alias !== undefined, `declare.ts exports the type ${name}`);
+    return checker.getTypeAtLocation(alias.name);
+  };
+  const compare = (value: ts.Type, contract: ts.Type | undefined, where: string): void => {
     const [valueSignature, ...rest] = value.getCallSignatures();
     if (valueSignature === undefined) return;
     const contractSignatures = contract?.getCallSignatures() ?? [];
     const [contractSignature] = contractSignatures;
     if (rest.length > 0 || contractSignature === undefined || contractSignatures.length !== 1) { problems.push(`${where}: not a single function that the contract has`); return; }
-    // The contract writes its parameters as a rest of a tuple (...args: [data, args]): the elements of the tuple are the parameters.
-    const contractParameters = contractSignature.getParameters().flatMap((parameter) => { const type = checker.getTypeOfSymbolAtLocation(parameter, node); return checker.isTupleType(type) ? checker.getTypeArguments(type as ts.TypeReference) : [type]; });
+    // The contract writes its parameters as a rest of a tuple (`...args: [data, args]`): the elements of the tuple are the parameters.
+    const contractParameters = contractSignature.getParameters().flatMap((parameter) => { const type = checker.getTypeOfSymbol(parameter); return checker.isTupleType(type) ? checker.getTypeArguments(type as ts.TypeReference) : [type]; });
     valueSignature.getParameters().forEach((parameter, index) => {
       const declaration = parameter.valueDeclaration;
-      const name = declaration !== undefined && ts.isParameter(declaration) ? declaration.getText(file) : parameter.name;
-      const expected = contractParameters[index];
+      const name = declaration !== undefined && ts.isParameter(declaration) ? declaration.getText(declaration.getSourceFile()) : parameter.name;
       if (declaration !== undefined && ts.isParameter(declaration) && declaration.dotDotDotToken !== undefined) { problems.push(`${where}: a rest parameter (${name}) that the contract does not have`); return; }
+      const expected = contractParameters[index];
       if (expected === undefined) { problems.push(`${where}: parameter ${index + 1} (${name}) that the contract does not have`); return; }
-      const type = checker.getTypeOfSymbolAtLocation(parameter, declaration ?? node);
+      const type = checker.getTypeOfSymbol(parameter);
       if (type !== expected && (type.flags & PASSTHROUGH) === 0) problems.push(`${where}: parameter ${index + 1} (${name}) is not the type of the contract (${checker.typeToString(expected)}), it is ${checker.typeToString(type)}`);
     });
-    compare(checker.getReturnTypeOfSignature(valueSignature), checker.getReturnTypeOfSignature(contractSignature), `${where} (the function it returns)`, node);
+    compare(checker.getReturnTypeOfSignature(valueSignature), checker.getReturnTypeOfSignature(contractSignature), `${where} (the function it returns)`);
+  };
+  const propertyOf = (type: ts.Type, name: string): ts.Type | undefined => {
+    const property = checker.getPropertyOfType(type, name);
+    return property === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbol(property));
   };
   const visit = (node: ts.Node): void => {
     if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
-    if (ts.isObjectLiteralExpression(node)) {
-      // The context is the one of the place where the literal stands, not the one that the compiler infers from the literal itself: a literal wrapped in `Object.freeze(…)` is asked through the call,
-      // since inside it the context is the type of the literal (the inferred `T`), which equals every callback it holds.
-      let outer: ts.Node = node;
-      while (ts.isCallExpression(outer.parent) && outer.parent.arguments.includes(outer as ts.Expression) && outer.parent.expression.getText(file) === 'Object.freeze') outer = outer.parent;
-      const context = checker.getContextualType(outer as ts.Expression);
-      for (const property of node.properties) {
-        if (property.name === undefined || !ts.isIdentifier(property.name) || !CALLBACK_NAMES.has(property.name.text)) continue;
-        const name = property.name.text;
-        const value = checker.getTypeAtLocation(property);
-        if (value.getCallSignatures().length === 0) continue;
-        const contractProperty = context === undefined ? undefined : checker.getPropertyOfType(checker.getNonNullableType(context), name);
-        compare(value, contractProperty === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(contractProperty, property)), `the callback \`${name}\``, property);
-      }
-    }
+    if (ts.isComputedPropertyName(node) && (checker.getTypeAtLocation(node.expression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.UniqueESSymbol)) === 0) problems.push(`a computed key that is not a literal: ${node.getText(file)}`);
     ts.forEachChild(node, visit);
   };
   visit(file);
+  const module = checker.getSymbolAtLocation(file);
+  const exported = module === undefined ? undefined : checker.getExportsOfModule(module).find((symbol) => symbol.name === 'declaration');
+  if (exported === undefined) return [...problems, 'the module exports no `declaration`'];
+  const declared = checker.getTypeOfSymbol(exported);
+  if (checker.getIndexInfosOfType(declared).length > 0) problems.push('the declaration has an index signature (a computed key of a type that is not a literal): its keys are unknown');
+  const warnings = propertyOf(declared, 'warnings');
+  if (warnings !== undefined) compare(warnings, contractOf('Warnings'), 'the callback `warnings`');
+  const checks = propertyOf(declared, 'check');
+  if (checks !== undefined) for (const name of ['input', 'result', 'captureValueReceipt']) {
+    const value = propertyOf(checks, name);
+    if (value !== undefined) compare(value, propertyOf(contractOf('Checks'), name), `the callback \`check.${name}\``);
+  }
   return problems;
 }
 
@@ -202,7 +224,7 @@ function check(synthetic: Readonly<Record<string, string>>, real: readonly strin
   const messagesOf = (path: string, name: string): string[] => {
     const file = program.getSourceFile(path);
     assert.ok(file !== undefined, name);
-    return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).concat(callbackProblems(checker, file));
+    return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).concat(callbackProblems(program, checker, file));
   };
   return { synthetic: new Map([...paths].map(([path, name]) => [name, messagesOf(path, name)] as const)), real: new Map([...realPaths].map(([path, name]) => [name, messagesOf(path, name)] as const)) };
 }
