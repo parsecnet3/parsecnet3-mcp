@@ -84,7 +84,7 @@ export function isSignificantOutcome(op: Pick<Operation, 'effect'>): boolean {
 
 /** До отправки: значимые вызовы и чтение S2 только по операторской ссылке. */
 export function outcomeBeforeSend(op: Pick<Operation, 'effect' | 'sessionClass' | 'refs'>): 'not_sent' | null {
-  const sessionRead = op?.sessionClass === 'S2' && op.refs?.length === 1 && op.refs[0]?.kind === 'session';
+  const sessionRead = op?.sessionClass === 'S2' && op.refs?.length === 1 && op.refs[0]!.kind === 'session';   // `!`: при length === 1 элемент есть; у разреженного массива обращение бросает TypeError, как в исходном коде
   return sessionRead || isSignificantOutcome(op) ? 'not_sent' : null;
 }
 

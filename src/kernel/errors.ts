@@ -62,7 +62,9 @@ export class KernelError extends Error {
   declare readonly closeState: CloseStateKernel;
   declare readonly limit?: LimitInfo;
   declare readonly reason?: KernelReason;
-  // `= {}` сохранён как в исходном коде (вызов без аргумента не бросает при разборе параметра); тип обязывает передавать init.
+  // Публичная сигнатура требует `init`; значение по умолчанию `= {}` исходного кода сохранено только в сигнатуре реализации (вызов без аргумента из нетипизированного кода не бросает при разборе параметра,
+  // поля остаются `undefined`). Привести `{}` к `KernelErrorInit` без утверждения типа нельзя: поля контракта обязательны, а прежний рантайм допускает их отсутствие.
+  constructor(init: KernelErrorInit);
   constructor({ code, phase, outcome, closeState, limit, reason }: KernelErrorInit = {} as KernelErrorInit) {
     super(messageFor(code, reason));
     this.name = 'KernelError';
@@ -79,7 +81,8 @@ export class KernelError extends Error {
 type TransportFailureInit = KernelErrorInit & { readonly delivery: 'not_sent' | 'possibly_sent' };
 export class TransportFailure extends KernelError {
   declare readonly delivery: 'not_sent' | 'possibly_sent';
-  constructor({ delivery, ...init }: TransportFailureInit = {} as TransportFailureInit) {
+  constructor(init: TransportFailureInit);
+  constructor({ delivery, ...init }: TransportFailureInit = {} as TransportFailureInit) {   // `= {}` — как у KernelError
     super(init);
     this.name = 'TransportFailure';
     this.delivery = delivery;
@@ -97,7 +100,8 @@ export class LaunchRefusal extends Error {
   /** Имя известного флага без `--` и без значения. */
   declare readonly flag?: string;
   declare readonly hint?: LaunchRefusalHintUsed;
-  constructor({ code, flag, hint }: LaunchRefusalInit = {} as LaunchRefusalInit) {
+  constructor(init: LaunchRefusalInit);
+  constructor({ code, flag, hint }: LaunchRefusalInit = {} as LaunchRefusalInit) {   // `= {}` — как у KernelError
     super(code ?? 'invalid_value');
     this.name = 'LaunchRefusal';
     this.code = code;
@@ -130,9 +134,10 @@ function failureBody(error: unknown): Failure['error'] {
     && (error.outcome === null || OUTCOMES.includes(error.outcome));
   if (!known) return { code: 'internal_error', phase: 'deliver', outcome: null, closeState: 'not_attempted', message: MESSAGES.internal_error };
   const limit = safeLimit(error.limit);
+  const reason = error.reason;   // одно чтение: и сообщение, и публичная причина строятся из одного значения (при свойстве-геттере второе чтение могло бы отдать значение вне списка)
   return {
-    code: error.code, phase: error.phase, outcome: error.outcome, closeState: error.closeState, message: messageFor(error.code, error.reason),
-    ...(limit === undefined ? {} : { limit }), ...(error.reason !== undefined && PUBLIC_REASONS.includes(error.reason) ? { reason: error.reason } : {}),
+    code: error.code, phase: error.phase, outcome: error.outcome, closeState: error.closeState, message: messageFor(error.code, reason),
+    ...(limit === undefined ? {} : { limit }), ...(reason !== undefined && PUBLIC_REASONS.includes(reason) ? { reason } : {}),
   };
 }
 

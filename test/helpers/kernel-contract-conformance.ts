@@ -25,8 +25,17 @@ export type KernelErrorConforms = Conforms<typeof Errors.KernelError, typeof Con
 export type TransportFailureConforms = Conforms<typeof Errors.TransportFailure, typeof Contract.TransportFailure>;
 export type ErrorsConforms = Conforms<typeof Errors, Pick<typeof Contract, 'LAUNCH_REFUSAL_CODES' | 'toToolFailure'>>;
 
+// The constructors take a REQUIRED `init`: the optional `= {}` of the implementation signature (the legacy runtime default) must never be visible, so `new KernelError()` does not typecheck.
+// `ConstructorParameters` reads the last overload, i.e. the public signature.
+export type KernelErrorInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.KernelError>, [init: Contract.KernelErrorInit]>>;
+export type TransportFailureInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.TransportFailure>, [init: Contract.KernelErrorInit & { readonly delivery: 'not_sent' | 'possibly_sent' }]>>;
+export type LaunchRefusalInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.LaunchRefusal>, [init: { readonly code: Contract.LaunchRefusalCode; readonly flag?: string; readonly hint?: Errors.LaunchRefusalHintUsed }]>>;
+
 // FINDING (contract not changed): the code throws `LaunchRefusal` with the hint `path_shape` (config-file.ts, config-help.ts), but `LaunchRefusalHint` of the contract lacks it.
-// The class is checked against the contract for every member but the hint, and the hint is pinned exactly; when the contract is corrected, the last line fails and is removed.
+// The class is checked against the contract for every member but the hint; the hint is pinned by the DIFFERENCE of the types: what the code uses beyond the contract must be exactly `'path_shape'`
+// (a union with a value the contract already holds would hide the change, so the types are not compared as one union). When the contract gains `'path_shape'` the difference becomes `never`, the line
+// below fails, and `LaunchRefusalHintUsed` in src/kernel/errors.ts, the `hint` exclusion of `LaunchRefusalConforms` and this block are removed.
 export type LaunchRefusalConforms = Conforms<Omit<Errors.LaunchRefusal, 'hint'>, Omit<Contract.LaunchRefusal, 'hint'>>;
 export type LaunchRefusalConstructorConforms = Conforms<typeof Errors.LaunchRefusal, new (init: ConstructorParameters<typeof Contract.LaunchRefusal>[0]) => Errors.LaunchRefusal>;
-export type LaunchRefusalHintDiffers = MustBeTrue<Equal<Errors.LaunchRefusal['hint'], Contract.LaunchRefusalHint | 'path_shape' | undefined>>;
+export type RemoveLaunchRefusalHintUsedWhenContractHasPathShape = MustBeTrue<Equal<Exclude<Errors.LaunchRefusalHintUsed, Contract.LaunchRefusalHint>, 'path_shape'>>;
+export type LaunchRefusalHintFieldUsesIt = MustBeTrue<Equal<Errors.LaunchRefusal['hint'], Errors.LaunchRefusalHintUsed | undefined>>;

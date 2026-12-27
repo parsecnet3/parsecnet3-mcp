@@ -46,14 +46,14 @@ function toInteger(value: unknown): number {
   return NaN;
 }
 const inRange = (value: number, row: Pick<BudgetSpecRow, 'min' | 'max'>): boolean => Number.isInteger(value) && value >= row.min && value <= row.max;
-const isTriple = (values: readonly number[]): values is readonly [number, number, number] => values.length === 3;
 
 function resolveTimeouts(raw: unknown, row: BudgetSpecRow): Budgets['timeout-ms'] {
   const parts: unknown = typeof raw === 'string' ? raw.split(',') : raw;
-  if (!Array.isArray(parts)) throw invalid(row.flag);
-  const values = parts.map(toInteger);
-  if (!isTriple(values) || !values.every((value) => inRange(value, row))) throw invalid(row.flag);
-  return Object.freeze(values);
+  // Длина тройки проверяется ДО чтения элементов и до вызова `map` (как в исходном коде): элемент-геттер или собственный `map` чужой массив не обходят.
+  if (!Array.isArray(parts) || parts.length !== 3) throw invalid(row.flag);
+  const values: number[] = parts.map(toInteger);
+  if (!values.every((value) => inRange(value, row))) throw invalid(row.flag);
+  return Object.freeze(values) as Budgets['timeout-ms'];   // три целых в пределах таблицы: длина проверена выше
 }
 
 type MutableBudgets = { -readonly [K in BudgetKey]?: Budgets[K] };

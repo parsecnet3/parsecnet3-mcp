@@ -7,7 +7,7 @@ import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
-import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
+import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
 
 /** Чистое дерево в расширении `.ts`: транспорт вправе брать http/https и getCACertificates, настройки файла — fs, модуль операции — только ./declare. */
 const CLEAN: Record<string, string> = {
@@ -397,6 +397,42 @@ test('типы контракта: `import type` из contracts/kernel.d.mts —
   withTree(graphTree({ 'kernel/errors.ts': `// import type { A } from '${contract}';\nimport { B } from '${contract}';\nexport const errors = 1;\n` }), (root) => {
     assert.equal(edgesOf(loadSourceTree(root), 'kernel/errors.ts')[0]?.target, null);
   });
+  // Строка с текстом разрешённого импорта не покрывает настоящий: каждый настоящий импорт разбирается по своему синтаксису (мутация: строка `import type { ( } from '…'` и побочный импорт).
+  // Те же рёбра читает test/distribution.test.ts через `localImports`, поэтому настоящий импорт виден и ему.
+  const decoys: Record<string, string> = {
+    'строка с невалидным списком': `const note = "import type { ( } from '${contract}'";`,
+    'строка с валидным по виду type-импортом': `const note = "import type { A } from '${contract}'";`,
+    'шаблонная строка с type-импортом': `const note = \`import type { A } from '${contract}'\`;`,
+    'вторая строка того же текста': `const note = "import type * as C from '${contract}'";\nconst other = 'import type { A } from "${contract}"';`,
+  };
+  const realImports: Record<string, string> = {
+    'побочный импорт': `import '${contract}';`,
+    'обычный импорт': `import { B } from '${contract}';`,
+    'импорт с встроенным type': `import { type B } from '${contract}';`,
+    'реэкспорт типа': `export type { B } from '${contract}';`,
+  };
+  for (const [decoyName, decoy] of Object.entries(decoys)) {
+    for (const [realName, real] of Object.entries(realImports)) {
+      withTree(graphTree({ 'kernel/errors.ts': `${decoy}\n${real}\nexport const errors = 1;\n` }), (root) => {
+        const loaded = loadSourceTree(root);
+        const refusedEdges = edgesOf(loaded, 'kernel/errors.ts').filter((edge) => edge.target === null && edge.spec === contract);
+        assert.ok(refusedEdges.length >= 1, `${decoyName} + ${realName}: настоящий импорт принят`);
+        assert.ok(unresolvedEdgeProblems(loaded).some((item) => item.startsWith('kernel/errors.ts: ') && /may only be imported with `import type`/.test(item)), `${decoyName} + ${realName}`);
+        assert.ok(kernelGraphProblems(loaded).some((item) => /may only be imported with `import type`/.test(item)), `${decoyName} + ${realName}: граф ядра`);
+        const seen = localImports(loaded, 'kernel/errors.ts').filter((clause) => clause.spec === contract);
+        assert.ok(seen.some((clause) => !clause.typeOnly || clause.keyword === 'export'), `${decoyName} + ${realName}: обход достижимости не видит настоящий импорт`);
+      });
+    }
+  }
+  // Без настоящего импорта строка с текстом такого импорта — просто строка: рёбер нет, замечаний нет.
+  withTree(graphTree({ 'kernel/errors.ts': `${decoys['строка с невалидным списком']}\nexport const errors = 1;\n` }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual(edgesOf(loaded, 'kernel/errors.ts'), []);
+    assert.deepEqual(unresolvedEdgeProblems(loaded), []);
+  });
+  // Допустимый type-only импорт виден обходу достижимости как не-ребро, а любой иной — как ребро на файл за пределами дерева.
+  withTree(graphTree({ 'kernel/errors.ts': `import type { A } from '${contract}';\nexport const errors = 1;\n` }), (root) => assert.deepEqual(localImports(loadSourceTree(root), 'kernel/errors.ts'), []));
+  withTree(graphTree({ 'kernel/errors.ts': `import type from '${contract}';\nexport const errors = 1;\n` }), (root) => assert.ok(edgesOf(loadSourceTree(root), 'kernel/errors.ts').some((edge) => edge.target === null), 'import type from — это импорт по умолчанию, не type-only'));
 });
 
 /** Дерево, в котором в тексте одного файла заменена строка: в памяти, ничего не записывается и не копируется (настоящий `src/` только читается). */

@@ -43,19 +43,24 @@ const WORD = /[\p{L}\p{N}_$]/u;
  * (`import процесс from 'node:child_process'`), as `{ 'string name' as x }` or over several lines; the specifier is the string right after the word `from`, or the first
  * token of an `import` (the side-effect form).
  */
-function clauseSpecifier(text: string, keyword: 'import' | 'export', from: number): { spec: string; at: number } | null {
+function clauseSpecifier(text: string, keyword: 'import' | 'export', from: number): { spec: string; at: number; typeOnly: boolean } | null {
   let previousWord = '';
   let first = true;
+  // `typeOnly`: the clause of an `import` opens with the word `type` and then `{` or `*` (`import type { A } from`, `import type * as x from`). `import type from 'x'` binds a default named `type`,
+  // `import { type A }` keeps a runtime import under `verbatimModuleSyntax`, and `export type { A } from` is a re-export: none of them is a type-only import.
+  let typeOnly = false;
+  let afterType = false;
   for (let index = from; index < text.length;) {
     const char = text.charAt(index);
     if (/\s/.test(char)) { index += 1; continue; }
     if (text.startsWith('//', index)) { const end = text.indexOf('\n', index); index = end < 0 ? text.length : end; continue; }
     if (text.startsWith('/*', index)) { const end = text.indexOf('*/', index + 2); index = end < 0 ? text.length : end + 2; continue; }
+    if (afterType) { typeOnly = char === '{' || char === '*'; afterType = false; }
     if (char === '\'' || char === '"') {
       let end = index + 1;
       while (end < text.length && text.charAt(end) !== char && text.charAt(end) !== '\n') end += text.charAt(end) === '\\' ? 2 : 1;
       if (text.charAt(end) !== char) return null;
-      if ((keyword === 'import' && first) || previousWord === 'from') return { spec: text.slice(index + 1, end), at: index };
+      if ((keyword === 'import' && first) || previousWord === 'from') return { spec: text.slice(index + 1, end), at: index, typeOnly: keyword === 'import' && typeOnly };
       previousWord = '';
       first = false;
       index = end + 1;
@@ -66,6 +71,7 @@ function clauseSpecifier(text: string, keyword: 'import' | 'export', from: numbe
       while (end < text.length && WORD.test(text.charAt(end))) end += 1;
       const word = text.slice(index, end);
       if (word === 'import' || word === 'export') return null;
+      if (first && keyword === 'import' && word === 'type') afterType = true;
       previousWord = word;
       first = false;
       index = end;
@@ -84,15 +90,23 @@ function clauseSpecifier(text: string, keyword: 'import' | 'export', from: numbe
  * `export type {…} from`, whatever the alphabet of the bound names. Dynamic `import(…)` has no clause and is refused by its own rules.
  */
 export function specifiers(text: string): string[] {
-  const imports: string[] = [];
-  const reexports: string[] = [];
+  return importClauses(text).map((clause) => clause.spec);
+}
+
+/** One static import or re-export clause: the specifier, the keyword that opened it and whether it is a type-only `import type { … }` / `import type * as x` (see `clauseSpecifier`). */
+export interface ImportClause { readonly spec: string; readonly keyword: 'import' | 'export'; readonly typeOnly: boolean }
+
+/** The clauses behind `specifiers`, in the same order (imports first, then re-exports); each is classified by its own syntax, not by a search of the text for a specifier. */
+export function importClauses(text: string): ImportClause[] {
+  const imports: ImportClause[] = [];
+  const reexports: ImportClause[] = [];
   const seen = new Set<number>();
   for (const match of text.matchAll(/(?<![\p{L}\p{N}_$.])(import|export)(?![\p{L}\p{N}_$])/gu)) {
     const keyword = match[1] === 'import' ? 'import' : 'export';
     const found = clauseSpecifier(text, keyword, match.index + keyword.length);
     if (found === null || seen.has(found.at)) continue;
     seen.add(found.at);
-    (keyword === 'import' ? imports : reexports).push(found.spec);
+    (keyword === 'import' ? imports : reexports).push({ spec: found.spec, keyword, typeOnly: found.typeOnly });
   }
   return [...imports, ...reexports];
 }
@@ -217,18 +231,23 @@ function resolveRelative(tree: SourceTree, file: string, spec: string): Edge {
  * The local imports and re-exports of a file, resolved against the files that really exist (see `resolveRelative`). A specifier that names a missing file, or the other extension of an
  * existing module (`./errors.ts` when the tree has `errors.mjs`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
  * An absolute file address is an edge without a target as well, so that it cannot be an import that every rule overlooks. Built-in and package specifiers (`node:fs`, `undici`) are no
- * local edges and are handled by the rules about built-in modules, as before. The one exception is `import type … from '<…>/contracts/kernel.d.mts'` (see `contractTypeImports`): it is
+ * local edges and are handled by the rules about built-in modules, as before. The one exception is `import type … from '<…>/contracts/kernel.d.mts'` (see `isContractTypeImport`): it is
  * no edge, because the declaration file holds no code and the import is erased before Node loads the module; any other import of that file is an edge without a target.
  */
 export function edgesOf(tree: SourceTree, file: string): Edge[] {
-  const code = tree.code(file);
-  const typeOnlyLeft = new Map<string, number>();
-  return specifiers(code).filter((spec) => spec.startsWith('.') || ABSOLUTE_FILE.test(spec)).flatMap((spec): Edge[] => {
-    if (!namesContract(file, spec)) return [spec.startsWith('.') ? resolveRelative(tree, file, spec) : { spec, target: null, why: 'an absolute file address' }];
-    const left = typeOnlyLeft.get(spec) ?? contractTypeImports(code, spec);
-    typeOnlyLeft.set(spec, Math.max(0, left - 1));
-    return left > 0 ? [] : [{ spec, target: null, why: 'the contract declaration file may only be imported with `import type`' }];
+  return localImports(tree, file).map(({ spec }): Edge => {
+    if (namesContract(file, spec)) return { spec, target: null, why: 'the contract declaration file may only be imported with `import type`' };
+    return spec.startsWith('.') ? resolveRelative(tree, file, spec) : { spec, target: null, why: 'an absolute file address' };
   });
+}
+
+/**
+ * The clauses of a file that are local imports or re-exports (a relative specifier or an absolute file address), without the allowed type-only imports of the contract. This one function is
+ * what both the edge rules (`edgesOf`) and the reachability test (`test/distribution.test.ts`) read, so they cannot disagree about which import is allowed: every clause is classified by its own
+ * syntax (`importClauses`), so a string, a comment or a template that merely contains the text of an allowed import neither makes another import allowed nor hides it.
+ */
+export function localImports(tree: SourceTree, file: string): ImportClause[] {
+  return importClauses(tree.code(file)).filter((clause) => clause.spec.startsWith('.') || ABSOLUTE_FILE.test(clause.spec)).filter((clause) => !isContractTypeImport(file, clause));
 }
 
 /** The declaration file of the kernel contract, below the project root and next to `src/` (the root of a source tree). */
@@ -237,14 +256,8 @@ const CONTRACT_FILE = '../contracts/kernel.d.mts';
 /** Whether `spec`, written exactly as `(../)+contracts/kernel.d.mts`, names the contract declaration file from `file` (a path below the root of the source tree). */
 const namesContract = (file: string, spec: string): boolean => /^(?:\.\.\/)+contracts\/kernel\.d\.mts$/.test(spec) && posix.normalize(posix.join(posix.dirname(file), spec)) === CONTRACT_FILE;
 
-/**
- * How many times `code` imports `spec` (the contract) as `import type { … } from` or `import type * as x from`. Other forms — `import { type X }`, `import x`, `import 'spec'`, `export type … from` —
- * are not counted: the first keeps a runtime import under `verbatimModuleSyntax`, which Node would try to load as a module, and the others are no type-only import at all.
- */
-function contractTypeImports(code: string, spec: string): number {
-  const escaped = spec.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-  return [...code.matchAll(new RegExp(String.raw`(?<![\p{L}\p{N}_$.])import\s+type\s+(?:\*\s+as\s+[\p{L}\p{N}_$]+|\{[^{}]*\})\s+from\s*(['"])${escaped}\1`, 'gu'))].length;
-}
+/** The only import of the contract that is allowed: an `import type { … }` / `import type * as x` clause whose specifier, resolved from `file`, is exactly the contract declaration file. It holds no code, and the import is erased before Node loads the module. */
+export const isContractTypeImport = (file: string, clause: ImportClause): boolean => clause.keyword === 'import' && clause.typeOnly && namesContract(file, clause.spec);
 
 /** Every local import of the tree that names no existing file, with the reason (see `edgesOf`). */
 export function unresolvedEdgeProblems(tree: SourceTree): string[] {

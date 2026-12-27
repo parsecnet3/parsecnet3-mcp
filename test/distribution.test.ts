@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.ts';
+import { loadSourceTree, localImports } from './helpers/source-gates.ts';
 import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
 import { CONTOUR_MASKS, listSourceFiles, resolveSourceModule } from '../scripts/lib/source-files.ts';
 import { ALLOWED_BINARY, auditFiles, auditPaths, auditTree, isTextPath, LABEL_EXCEPTIONS, labelFindings, labelHits, NAME_EXCEPTIONS, PROCESS_EXCEPTIONS, PROCESS_MARKERS, PRIVATE_MARKERS, walkTree } from '../scripts/lib/public-audit.ts';
@@ -18,12 +19,16 @@ test('в поставке нет альтернативных входов, вс
   const files = listSourceFiles(root, { area: 'src' }).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
   assert.ok(files.length > 0);
   const visited = new Set();
+  const srcDir = fileURLToPath(new URL('src/', root));
+  const tree = loadSourceTree(fileURLToPath(root), 'src');
   async function visit(url) {
     if (visited.has(url.href)) return;
     visited.add(url.href);
-    // Типы контракта (`import type … from '…/contracts/kernel.d.mts'`) стираются до загрузки и модулей не добавляют; любой иной импорт файла объявлений остаётся и ломает сравнение.
-    const text = (await readFile(url,'utf8')).replace(/^import type (?:\{[^{}]*\}|\*\s+as\s+\w+) from '(?:\.\.\/)+contracts\/kernel\.d\.mts';$/gm,'');
-    for (const [,dep] of text.matchAll(/(?:\bfrom\s+|\bimport\s*)['"](\.[^'"]+)['"]/g)) await visit(new URL(dep,url));
+    const path = relative(srcDir, fileURLToPath(url));
+    if (path.startsWith('..') || isAbsolute(path)) return; // вне src/: в обходе записан и ломает сравнение, читать его не нужно
+    // Те же рёбра, что у правил графа (test/helpers/source-gates.ts): каждый импорт разобран по собственному синтаксису; из них исключены только `import type` из contracts/kernel.d.mts
+    // (стирается до загрузки), любой иной импорт файла объявлений остаётся и ломает сравнение. Строка или комментарий с текстом такого импорта ничего не скрывает.
+    for (const { spec } of localImports(tree, path.replaceAll('\\','/'))) await visit(new URL(spec,url));
   }
   await visit(new URL(resolveSourceModule(root,'src/server'),root));
   assert.deepEqual([...visited].sort(),files.sort());
