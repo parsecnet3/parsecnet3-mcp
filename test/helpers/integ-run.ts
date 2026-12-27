@@ -2,34 +2,50 @@
 // Настройки — временный файл (launch-file.ts), читает его настоящий readConfigFile.
 // Те же модули, что штатный запуск; различие — только хост (потоки и, при необходимости, тестовый реестр). Сеть — только loopback макета; реальной службы нет.
 import { PassThrough } from 'node:stream';
+import type { Registry, Revision, StartEnv } from '../../contracts/kernel.d.mts';
 import { withSoapFixture } from './soap-fixture.ts';
+import type { FixtureCounters, FixtureOptions, FixturePost } from './soap-fixture.ts';
 import { bootstrap, reportLaunchFailure } from '../../src/kernel/bootstrap.ts';
 import { parseLaunch } from '../../src/kernel/config.ts';
 import { readCaFile, readConfigFile } from '../../src/kernel/config-file.ts';
 import { launchArgv } from './launch-file.ts';
 
 export const PROTOCOL_VERSION = '2025-11-25';
-const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
-export const HANDSHAKE = [rpc(1, 'initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'integ', version: '1' } }), { jsonrpc: '2.0', method: 'notifications/initialized' }];
-export const listCall = (id, params) => rpc(id, 'tools/list', params);
-export const toolCall = (id, name, args = {}) => rpc(id, 'tools/call', { name, arguments: args });
+/** Результат JSON-RPC, как его читают тесты: `tools/list` (список и курсор), `tools/call` (кадр инструмента) и прочие поля. */
+export type RpcResult = { [key: string]: unknown; tools?: readonly unknown[]; nextCursor?: string | undefined };
+/** Кадр JSON-RPC от сервера. */
+export type RpcMessage = { jsonrpc?: string; id?: number | string | null; result?: RpcResult; error?: { code: number; message: string; data?: unknown }; method?: string; params?: unknown };
+/** Сообщение клиента: запрос (с `id`) или уведомление. */
+export type RpcRequest = { jsonrpc: '2.0'; id?: number; method: string; params?: unknown };
+const rpc = (id: number, method: string, params?: unknown): RpcRequest => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+export const HANDSHAKE: RpcRequest[] = [rpc(1, 'initialize', { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'integ', version: '1' } }), { jsonrpc: '2.0', method: 'notifications/initialized' }];
+export const listCall = (id: number, params?: unknown) => rpc(id, 'tools/list', params);
+export const toolCall = (id: number, name: string, args: unknown = {}) => rpc(id, 'tools/call', { name, arguments: args });
 
 /**
  * `argv` без --endpoint при заданном макете; `messages` — запросы после handshake.
  * `responseBudgetTest:true` отделяет проверку кадра tools/call от ворот листинга; такой сценарий не проверяет запуск или tools/list.
  */
-export async function runKernel({ argv, messages = [], fixture, registry, revision, env = {}, output, input, withEndpoint = true, responseBudgetTest = false }) {
+/** Параметры внутрипроцессного запуска: настройки, сообщения после handshake, макет SOAP, реестр и редакция подстановки. */
+export type RunKernelOptions = {
+  argv: readonly string[]; messages?: readonly RpcRequest[]; fixture?: FixtureOptions | undefined; registry?: Registry | undefined; revision?: Revision | undefined; env?: StartEnv;
+  output?: PassThrough | undefined; input?: PassThrough | undefined; withEndpoint?: boolean; responseBudgetTest?: boolean;
+};
+/** Итог запуска: код выхода, stdout/stderr и разобранные кадры; с макетом — ещё принятые POST и счётчики. */
+export type KernelRun = { code: number; stdout: string; stderr: string; frames: RpcMessage[]; posts?: FixturePost[]; counters?: FixtureCounters };
+
+export async function runKernel({ argv, messages = [], fixture, registry, revision, env = {}, output, input, withEndpoint = true, responseBudgetTest = false }: RunKernelOptions): Promise<KernelRun> {
   if (responseBudgetTest && (!messages.some(({ method }) => method === 'tools/call') || messages.some(({ method }) => method === 'tools/list'))) {
     throw new TypeError('responseBudgetTest предназначен только для сценария tools/call без tools/list');
   }
-  const execute = async (endpoint) => {
+  const execute = async (endpoint: string | undefined): Promise<KernelRun> => {
     // настройки — только файл: прежний список `--ключ=значение` теста переводится во временный файл настроек (test/helpers/launch-file.ts), в parseLaunch идёт `--config=<файл>`
     const { args } = launchArgv([...argv, ...(endpoint === undefined || !withEndpoint ? [] : [`--endpoint=${endpoint}`])]);
     const stdin = input ?? new PassThrough(), stdout = output ?? new PassThrough(), stderr = new PassThrough();
-    const chunks = [], errChunks = [];
-    stdout.on('data', (c) => chunks.push(c)); stderr.on('data', (c) => errChunks.push(c));
+    const chunks: Buffer[] = [], errChunks: Buffer[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(c)); stderr.on('data', (c: Buffer) => errChunks.push(c));
     const host = { env, input: stdin, output: stdout, diagnostics: stderr, ...(registry === undefined ? {} : { registry }), ...(revision === undefined ? {} : { revision }) };
-    let code;
+    let code: number;
     try {
       const launch = await parseLaunch(args, env, readConfigFile, readCaFile);
       const done = responseBudgetTest ? bootstrap(launch, host, { preflightToolList: false }) : bootstrap(launch, host);

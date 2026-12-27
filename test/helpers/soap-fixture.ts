@@ -19,9 +19,13 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer as createHttp } from 'node:http';
+import type { IncomingHttpHeaders, IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import { createServer as createHttps } from 'node:https';
+import type { Server as HttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { SoapVersion } from '../../contracts/kernel.d.mts';
 import { trackConnections } from '../../acceptance/helpers/observed-child.ts';
 
 export const ROUTE = '/IntegrationService.asmx';
@@ -29,16 +33,37 @@ export const DEFAULT_MAX_POST_BYTES = 4 * 1024 * 1024;
 export const MAX_POST_BYTES_LIMIT = 32 * 1024 * 1024;
 export class FixtureUnavailableError extends Error {}
 
+/** Ответ макета: строка (тело, HTTP 200) либо объект (см. описание выше). */
+export type FixtureReply = string | {
+  status?: number | undefined; contentType?: string | undefined; headers?: Record<string, string | number> | undefined; headersRaw?: (string | number)[] | undefined;
+  body?: string | Buffer | undefined; declaredLength?: number | undefined; delayMs?: number | undefined; destroy?: boolean | undefined; destroyAfterBody?: boolean | undefined;
+  chunks?: readonly { body?: string | Buffer | undefined; delayMs?: number | undefined }[] | undefined;
+};
+/** Принятый POST: порядковый номер, метод, адрес, заголовки, тело и записанные в ответ части. */
+export type FixturePost = {
+  index: number; method: string | undefined; url: string | undefined; headers: IncomingHttpHeaders; rawHeaders: string[]; body: Buffer; text: string; written: Buffer[]; writtenAt: number[];
+};
+export type FixtureCounters = { tcp: number; tls: number; posts: number; unexpected: number; oversize: number };
+export type FixtureOptions = {
+  version?: SoapVersion; protocol?: 'http' | 'https'; replies?: readonly FixtureReply[] | ((post: FixturePost, index: number) => FixtureReply | undefined); maxPostBytes?: number;
+  hooks?: { afterCertDirectory?: ((dir: string) => unknown) | undefined } | undefined;
+};
+/** Рабочий вид макета, который получает тело `withSoapFixture`. */
+export type SoapFixture = {
+  protocol: 'http' | 'https'; version: SoapVersion; host: string; port: number; route: string; maxPostBytes: number; endpoint: string; caFile: string | null;
+  posts: FixturePost[]; counters: () => FixtureCounters; unexpected: () => number; pendingTimers: () => number; childEnv: (options?: { trust?: boolean }) => Record<string, string | undefined>;
+};
+
 const CONTENT_TYPES = Object.freeze({ '1.1': 'text/xml; charset=utf-8', '1.2': 'application/soap+xml; charset=utf-8' });
 
-export function opensslPath() {
+export function opensslPath(): string | null {
   const gitSsl = process.platform === 'win32' && join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'openssl.exe');
   const candidate = gitSsl && existsSync(gitSsl) ? gitSsl : 'openssl';
   return spawnSync(candidate, ['version'], { stdio: 'ignore', timeout: 3000 }).status === 0 ? candidate : null;
 }
 
 /** Окружение дочернего процесса: только системные переменные; `caFile` задаёт доверие через NODE_EXTRA_CA_CERTS (без отключения проверки). */
-export function cleanEnv(caFile) {
+export function cleanEnv(caFile: string | null | undefined): Record<string, string | undefined> {
   const env = Object.fromEntries(['TEMP', 'TMP', 'SystemRoot', 'WINDIR'].filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
   if (caFile) env.NODE_EXTRA_CA_CERTS = caFile;
   return env;
@@ -49,21 +74,21 @@ export function cleanEnv(caFile) {
 // the whole test process hangs, no timer fires, `--test-timeout` cannot help. The kernel buffers shrink under load, so a multi-MiB reply works
 // alone and hangs in a crowded run. Slices of SLICE_BYTES with a turn of the loop between them let the reader drain the socket.
 export const SLICE_BYTES = 64 * 1024;
-const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** Writes `payload` to `res` (without ending it); resolves true when everything was written, false when the response was torn down meanwhile. */
-export async function writeInSlices(res, payload) {
+export async function writeInSlices(res: ServerResponse, payload: Buffer): Promise<boolean> {
   for (let offset = 0; offset < payload.length; offset += SLICE_BYTES) {
     if (res.destroyed || res.socket?.destroyed) return false;
     const last = offset + SLICE_BYTES >= payload.length;
     // the last slice is awaited until it is handed to the socket, so that a following destroy() cannot drop it
-    if (last) await new Promise((resolve) => { res.write(payload.subarray(offset), () => resolve()); });
+    if (last) await new Promise<void>((resolve) => { res.write(payload.subarray(offset), () => resolve()); });
     else { res.write(payload.subarray(offset, offset + SLICE_BYTES)); await nextTurn(); }
   }
   return !(res.destroyed || res.socket?.destroyed);
 }
 
 /** Временный каталог удаляется при ЛЮБОЙ ошибке подготовки (включая сбой чтения PEM и тестовый хук). */
-async function createCertificate(hooks) {
+async function createCertificate(hooks: FixtureOptions['hooks']): Promise<{ dir: string; cert: string; key: Buffer; pem: Buffer }> {
   const openssl = opensslPath();
   if (!openssl) {
     if (process.env.REQUIRE_LOOPBACK_TLS === '1') assert.fail('обязательная TLS-проверка: OpenSSL недоступен');
@@ -89,18 +114,18 @@ async function createCertificate(hooks) {
  * @param {(fx: object) => Promise<any>} run
  * @returns {Promise<{result: any, posts: object[], counters: {tcp: number, tls: number, posts: number, unexpected: number, oversize: number}}>}
  */
-export async function withSoapFixture({ version = '1.1', protocol = 'http', replies = [], maxPostBytes = DEFAULT_MAX_POST_BYTES, hooks } = {}, run) {
+export async function withSoapFixture<T>({ version = '1.1', protocol = 'http', replies = [], maxPostBytes = DEFAULT_MAX_POST_BYTES, hooks }: FixtureOptions = {}, run: (fx: SoapFixture) => Promise<T>): Promise<{ result: T; posts: FixturePost[]; counters: FixtureCounters }> {
   if (!CONTENT_TYPES[version]) throw new RangeError('version: 1.1 или 1.2');
   if (protocol !== 'http' && protocol !== 'https') throw new RangeError('protocol: http или https');
   if (!Number.isInteger(maxPostBytes) || maxPostBytes < 1 || maxPostBytes > MAX_POST_BYTES_LIMIT) throw new RangeError('maxPostBytes: целое от 1 до 32 МиБ');
   const material = protocol === 'https' ? await createCertificate(hooks) : null;
-  const posts = [], timers = new Set();
-  let tls = 0, unexpected = 0, oversize = 0, server, tracker;
-  const pick = (post, index) => (typeof replies === 'function' ? replies(post, index) : replies[index]);
-  const handler = (req, res) => {
-    const chunks = [];
+  const posts: FixturePost[] = [], timers = new Set<ReturnType<typeof setTimeout>>();
+  let tls = 0, unexpected = 0, oversize = 0, server: HttpServer | HttpsServer | undefined, tracker: ReturnType<typeof trackConnections> | undefined;
+  const pick = (post: FixturePost, index: number): FixtureReply | undefined => (typeof replies === 'function' ? replies(post, index) : replies[index]);
+  const handler = (req: IncomingMessage, res: ServerResponse): void => {
+    const chunks: Buffer[] = [];
     let size = 0, over = false;
-    req.on('data', (chunk) => {
+    req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > maxPostBytes) { if (!over) { over = true; oversize++; } req.socket.destroy(); return; }
       chunks.push(chunk);
@@ -108,14 +133,14 @@ export async function withSoapFixture({ version = '1.1', protocol = 'http', repl
     req.on('end', () => {
       if (over) return;
       const body = Buffer.concat(chunks);
-      const post = { index: posts.length, method: req.method, url: req.url, headers: { ...req.headers }, rawHeaders: [...req.rawHeaders], body, text: body.toString('utf8'), written: [], writtenAt: [] };
+      const post: FixturePost = { index: posts.length, method: req.method, url: req.url, headers: { ...req.headers }, rawHeaders: [...req.rawHeaders], body, text: body.toString('utf8'), written: [], writtenAt: [] };
       posts.push(post);
       let reply = pick(post, post.index);
       if (reply === undefined) { unexpected++; res.writeHead(500).end(); return; }
       if (typeof reply === 'string') reply = { body: reply };
       const send = () => {
         if (reply.destroy) { req.socket.destroy(); return; }
-        const toBuffer = (part) => (Buffer.isBuffer(part) ? part : Buffer.from(part ?? '', 'utf8'));
+        const toBuffer = (part: string | Buffer | undefined): Buffer => (Buffer.isBuffer(part) ? part : Buffer.from(part ?? '', 'utf8'));
         const parts = reply.chunks ? reply.chunks.map((chunk) => toBuffer(chunk.body)) : [toBuffer(reply.body)];
         const payload = Buffer.concat(parts);
         const length = reply.declaredLength ?? payload.length;
@@ -126,7 +151,7 @@ export async function withSoapFixture({ version = '1.1', protocol = 'http', repl
           let index = 0;
           const writeNext = () => {
             if (index >= parts.length) { if (reply.destroyAfterBody) req.socket.destroy(); else res.end(); return; }
-            const chunk = reply.chunks[index], part = parts[index++];
+            const chunk = reply.chunks![index]!, part = parts[index++]!;   // `!`: index < parts.length (проверено выше), chunks заданы в этой ветви
             const emit = () => { post.written.push(part); post.writtenAt.push(performance.now()); res.write(part, () => writeNext()); };
             if (chunk.delayMs) { const timer = setTimeout(() => { timers.delete(timer); emit(); }, chunk.delayMs); timers.add(timer); } else emit();
           };
@@ -148,15 +173,16 @@ export async function withSoapFixture({ version = '1.1', protocol = 'http', repl
     server.on('secureConnection', () => { tls++; });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const port = server.address().port;
-    const counters = () => ({ tcp: tracker.since(0), tls, posts: posts.length, unexpected, oversize });
+    const port = (server.address() as AddressInfo).port;   // `as`: слушатель открыт на TCP-порту
+    // `!`: трекер создан строкой выше и до любого вызова `counters`.
+    const counters = () => ({ tcp: tracker!.since(0), tls, posts: posts.length, unexpected, oversize });
     const fx = {
       protocol, version, host: '127.0.0.1', port, route: ROUTE, maxPostBytes,
       endpoint: `${protocol}://127.0.0.1:${port}${ROUTE}`,
       caFile: material?.cert ?? null,
       posts, counters, unexpected: () => unexpected, pendingTimers: () => timers.size,
       /** Окружение дочернего процесса: `trust:false` — без доверия к сертификату (отрицательный TLS-сценарий). */
-      childEnv: ({ trust = true } = {}) => cleanEnv(material && trust ? material.cert : null),
+      childEnv: ({ trust = true }: { trust?: boolean } = {}) => cleanEnv(material && trust ? material.cert : null),
     };
     const result = await run(fx);
     return { result, posts: posts.map((post) => ({ ...post })), counters: counters() };

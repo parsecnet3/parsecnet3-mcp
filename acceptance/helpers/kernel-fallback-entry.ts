@@ -14,13 +14,13 @@ const samples = new Map([
 ]);
 const internal = new Set(['OpenSession', 'CloseSession']);
 
-function profileRegistry(profile) {
+function profileRegistry(profile: string | undefined) {
   if (profile !== 'modern-pair') throw new Error('Неизвестный тестовый профиль листинга');
   return REGISTRY.filter(({ name }) => samples.has(name) || internal.has(name)).map(({ operation, ...entry }) => {
     const sample = samples.get(entry.name);
     if (sample === undefined) return entry;
     const [arg, resultType] = sample;
-    const { domain, data } = REVISION.rowFor(entry.name);
+    const { domain, data } = REVISION.rowFor(entry.name)!;   // `!`: имя взято из реестра; пустой ответ дал бы то же TypeError при разборе
     const op = bindOperation({
       name: entry.name, titleStem: 'Образец чтения', description: 'Синтетическое определение для проверки листинга.',
       domain, data, ...S1_READ,

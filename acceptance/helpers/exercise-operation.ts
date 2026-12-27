@@ -13,9 +13,21 @@
 // запросов и ноль превышений предела POST. Возвращает { frames, ids (использованные id вызовов), posts, counters, exit, list }. Реквизитов и адресов в Git нет: макет на loopback.
 import assert from 'node:assert/strict';
 import { withSoapFixture } from '../../test/helpers/soap-fixture.ts';
+import type { FixtureOptions, FixturePost } from '../../test/helpers/soap-fixture.ts';
 import { assertNoAttemptsBeforeCall, call, listAllTools, runKernelStdio, SERVER_FILE } from './kernel-stdio.ts';
+import type { ParsedResult, WireTool } from './kernel-stdio.ts';
 
-export async function exerciseOperation({ op, argv = [], calls, expectedPosts, expectedFrames, fixture = {}, entry = SERVER_FILE, forbidden = [], flags = [], expectExit = 0 }) {
+/** Вызов инструмента: `arguments` передаются как есть (null — тоже), без `id` берётся 100 + номер. */
+export type ExerciseCall = { arguments?: unknown; id?: number };
+/** Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция. */
+export type FrameExpectation = ((result: ParsedResult | undefined) => void) | { readonly [key: string]: unknown };
+/** Параметры сквозного прогона (см. шапку файла). */
+export type ExerciseOptions = {
+  op: { name: string }; argv?: readonly string[]; calls: readonly ExerciseCall[]; expectedPosts?: readonly (Buffer | string)[] | ((posts: FixturePost[]) => void) | undefined;
+  expectedFrames?: readonly FrameExpectation[] | undefined; fixture?: FixtureOptions; entry?: string; forbidden?: readonly unknown[]; flags?: readonly string[]; expectExit?: number;
+};
+
+export async function exerciseOperation({ op, argv = [], calls, expectedPosts, expectedFrames, fixture = {}, entry = SERVER_FILE, forbidden = [], flags = [], expectExit = 0 }: ExerciseOptions) {
   assert.ok(op && typeof op.name === 'string', 'op.name');
   assert.ok(Array.isArray(calls) && calls.length > 0, 'calls');
   const { result, posts, counters } = await withSoapFixture(fixture, async (fx) => {
@@ -24,13 +36,13 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
     const barrier = await assertNoAttemptsBeforeCall({ args, cert: fx.caFile, script: entry, flags, forbidden });
     const afterBarrier = fx.counters();
     // (2) вызовы
-    const frames = [], ids = [];
-    const seen = {};
+    const frames: (ParsedResult | undefined)[] = [], ids: number[] = [];
+    const seen: { list?: WireTool[] } = {};
     const exit = await runKernelStdio({
       args, cert: fx.caFile, script: entry, forbidden, flags, barrier: barrier.barrier,
       exchange: async (io) => {
         seen.list = await listAllTools(io);
-        assert.ok(seen.list.some((tool) => tool.name === op.name), `инструмент ${op.name} не опубликован`);
+        assert.ok(seen.list.some((tool: WireTool) => tool.name === op.name), `инструмент ${op.name} не опубликован`);
         for (const [i, entryCall] of calls.entries()) {
           const id = entryCall.id ?? 100 + i;                       // явно заданный id используется как есть, без прибавления
           ids.push(id);
@@ -48,7 +60,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
   if (typeof expectedPosts === 'function') expectedPosts(posts);
   else if (expectedPosts !== undefined) {
     assert.equal(posts.length, expectedPosts.length, 'число POST');
-    for (const [i, want] of expectedPosts.entries()) assert.ok(posts[i].body.equals(Buffer.isBuffer(want) ? want : Buffer.from(want, 'utf8')), `тело POST ${i} не совпало побайтно`);
+    for (const [i, want] of expectedPosts.entries()) assert.ok(posts[i]!.body.equals(Buffer.isBuffer(want) ? want : Buffer.from(want, 'utf8')), `тело POST ${i} не совпало побайтно`);
   }
   if (expectedFrames !== undefined) {
     assert.equal(result.frames.length, expectedFrames.length, 'число кадров');

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import type { Operation, ToolResult } from '../../contracts/kernel.d.mts';
 import { REGISTRY } from '../../src/registry.ts';
 import { serializeFields } from './expected-xml.ts';
+import type { FieldEntry } from './expected-xml.ts';
 import { CREDENTIALS, wrap } from './op-kit.ts';
 import { assertKeyAbsent, assertValueAbsent } from './leak-detect.ts';
 
@@ -22,22 +24,27 @@ export const CASES = {
   SavePersonScheduleFix: { args: { fix: FIX }, data: { Result: 0, ErrorMessage: '' }, effect: 'write' },
 };
 
-export const METHODS = Object.keys(CASES);
+/** Запись образца: скалярные поля. */
+type Rec = Readonly<Record<string, string | number | boolean>>;
+export type CaseName = keyof typeof CASES;
+// `as`: ключи CASES — ровно CaseName.
+export const METHODS = Object.keys(CASES) as CaseName[];
 export const WRITES = METHODS.filter((name) => name !== READER);
-export const opOf = (name) => {
-  const { operation } = REGISTRY.find((entry) => entry.name === name);
+export const opOf = (name: string): Operation => {
+  const { operation } = REGISTRY.find((entry) => entry.name === name)!;   // `!`: имя взято из реестра; иначе TypeError на чтении, как и раньше
   assert.ok(operation, `${name}: ожидается операция ядра`);
   return operation;
 };
-export const contentsOf = (name, data = CASES[name].data) => wrap(`${name}Result`, serializeFields(
-  name === READER ? data.map((record) => ['PersonScheduleFix', record === null ? null : Object.entries(record)]) : Object.entries(data),
+// `as`: форма data следует за именем — у чтения это массив записей (в том числе `null`), у остальных одна запись.
+export const contentsOf = (name: CaseName, data: Rec | readonly (Rec | null)[] = CASES[name].data): string => wrap(`${name}Result`, serializeFields(
+  name === READER ? (data as readonly (Rec | null)[]).map((record): FieldEntry => ['PersonScheduleFix', record === null ? null : Object.entries(record)]) : Object.entries(data as Rec),
 ));
-export function payload(frame) {
+export function payload(frame: ToolResult) {
   assert.deepEqual(frame.content.map(({ type }) => type), ['text']);
   assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
   return frame.structuredContent;
 }
-export function assertClean(text, label) {
+export function assertClean(text: string, label: string): void {
   assertKeyAbsent(text, label, KEY);
   for (const value of Object.values(CREDENTIALS)) assertValueAbsent(text, label, value);
 }
