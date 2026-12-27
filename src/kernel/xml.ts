@@ -4,6 +4,7 @@
 // Один проход по UTF-8 (fatal) без DTD, внешних сущностей, PI и загрузки схем; пределы глубины и узлов проверяются ДО накопления; ввода-вывода нет.
 // Контекст namespace частный (WeakMap), в узле остаются только раскрытые QName, атрибуты (без объявлений xmlns) и содержимое.
 
+import type { QName, XmlAttr, XmlBudget, XmlNode } from '../../contracts/kernel.d.mts';
 import {
   collapseSpace, decodeReferences, INVALID_CHAR, normalizeAttributeValue, normalizeLineEnds, NCNAME, QNAME_TOKEN, xmlFail, xmlLimit,
 } from './xml-text.ts';
@@ -12,22 +13,33 @@ const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
 const DECLARATION = /<\?xml[ \t\n\r]+version[ \t\n\r]*=[ \t\n\r]*(["'])1\.0\1(?:[ \t\n\r]+encoding[ \t\n\r]*=[ \t\n\r]*(["'])([A-Za-z][A-Za-z0-9._-]*)\2)?(?:[ \t\n\r]+standalone[ \t\n\r]*=[ \t\n\r]*(["'])(?:yes|no)\4)?[ \t\n\r]*\?>/y;
 const SPACE_RUN = /[ \t\n\r]+/y;
-const ROOT_SCOPE = Object.freeze({ parent: null, decls: new Map([['xml', XML_NS]]) });
+/** Кадр объявлений namespace: префикс → URI; цепочка к родителю. */
+interface Scope { readonly parent: Scope | null; readonly decls: Map<string, string> }
+/** Атрибут до раскрытия имени: лексическое имя и нормализованное значение. */
+interface RawAttr { readonly raw: string; readonly value: string }
+/** Узел в сборке: содержимое ещё растёт; inish замораживает его и отдаёт как XmlNode. */
+interface BuildNode { name: QName; attrs: readonly XmlAttr[]; content: (string | XmlNode)[] }
+/** Открытый элемент на стеке разбора. */
+interface Entry { readonly node: BuildNode; readonly raw: string; readonly scope: Scope; readonly selfClosing: boolean }
+/** Состояние одного разбора. */
+interface State { src: string; pos: number; nodes: number; readonly limits: XmlBudget; root: XmlNode | undefined }
+
+const ROOT_SCOPE: Scope = Object.freeze({ parent: null, decls: new Map([['xml', XML_NS]]) });
 const decoder = new TextDecoder('utf-8', { fatal: true });
 /** Частный контекст namespace: узел → кадр объявлений. */
-const scopes = new WeakMap();
+const scopes = new WeakMap<object, Scope>();
 
-const qname = (uri, local) => Object.freeze({ uri, local });
+const qname = (uri: string, local: string): QName => Object.freeze({ uri, local });
 
-function checkBudget(budget) {
+function checkBudget(budget: XmlBudget): XmlBudget {
   const valid = budget !== null && typeof budget === 'object' && Number.isSafeInteger(budget.maxDepth) && budget.maxDepth >= 1 && Number.isSafeInteger(budget.maxNodes) && budget.maxNodes >= 1;
   if (!valid) throw new TypeError('parseXml: бюджет XML {maxDepth, maxNodes} — положительные целые');
   return { maxDepth: budget.maxDepth, maxNodes: budget.maxNodes };
 }
 
-function decodeDocument(bytes) {
+function decodeDocument(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('parseXml: ожидается Uint8Array');
-  let text;
+  let text: string;
   try {
     text = decoder.decode(bytes);
   } catch {
@@ -39,17 +51,17 @@ function decodeDocument(bytes) {
 }
 
 // ───── счётчики: проверка предела предшествует созданию объекта ─────
-function bumpNode(st) {
+function bumpNode(st: State): void {
   if (st.nodes >= st.limits.maxNodes) throw xmlLimit('xml_nodes_limit', 'xml-max-nodes', st.limits.maxNodes, st.nodes + 1);
   st.nodes += 1;
 }
 
-function checkDepth(st, depth) {
+function checkDepth(st: State, depth: number): void {
   if (depth > st.limits.maxDepth) throw xmlLimit('xml_depth_limit', 'xml-max-depth', st.limits.maxDepth, depth);
 }
 
 // ───── лексика ─────
-function skipSpace(st) {
+function skipSpace(st: State): boolean {
   SPACE_RUN.lastIndex = st.pos;
   const hit = SPACE_RUN.exec(st.src);
   if (hit === null) return false;
@@ -57,7 +69,7 @@ function skipSpace(st) {
   return true;
 }
 
-function readName(st) {
+function readName(st: State): string {
   QNAME_TOKEN.lastIndex = st.pos;
   const hit = QNAME_TOKEN.exec(st.src);
   if (hit === null) throw xmlFail();
@@ -65,7 +77,7 @@ function readName(st) {
   return hit[0];
 }
 
-function splitName(raw) {
+function splitName(raw: string): [prefix: string, local: string] {
   const colon = raw.indexOf(':');
   const prefix = colon === -1 ? '' : raw.slice(0, colon);
   const local = colon === -1 ? raw : raw.slice(colon + 1);
@@ -73,7 +85,7 @@ function splitName(raw) {
   return [prefix, local];
 }
 
-function readQuoted(st) {
+function readQuoted(st: State): string {
   const quote = st.src[st.pos];
   if (quote !== '"' && quote !== "'") throw xmlFail();
   const end = st.src.indexOf(quote, st.pos + 1);
@@ -84,8 +96,8 @@ function readQuoted(st) {
   return raw;
 }
 
-function readAttributes(st) {
-  const attrs = [];
+function readAttributes(st: State): RawAttr[] {
+  const attrs: RawAttr[] = [];
   for (;;) {
     const spaced = skipSpace(st);
     const next = st.src[st.pos];
@@ -101,14 +113,14 @@ function readAttributes(st) {
 }
 
 // ───── пространства имён ─────
-function lookup(frame, prefix) {
+function lookup(frame: Scope | null, prefix: string): string | undefined {
   for (let scope = frame; scope !== null; scope = scope.parent) {
     if (scope.decls.has(prefix)) return scope.decls.get(prefix);
   }
   return undefined;
 }
 
-function declare(decls, prefix, value) {
+function declare(decls: Map<string, string>, prefix: string, value: string): void {
   if (prefix === 'xmlns') throw xmlFail();
   if (value === XMLNS_NS || (value === XML_NS) !== (prefix === 'xml')) throw xmlFail();
   if (prefix !== '' && value === '') throw xmlFail();
@@ -116,10 +128,10 @@ function declare(decls, prefix, value) {
   decls.set(prefix, value);
 }
 
-function splitAttributes(rawAttrs, parentScope) {
-  const decls = new Map();
-  const plain = [];
-  const seen = new Set();
+function splitAttributes(rawAttrs: readonly RawAttr[], parentScope: Scope): { plain: RawAttr[]; scope: Scope } {
+  const decls = new Map<string, string>();
+  const plain: RawAttr[] = [];
+  const seen = new Set<string>();
   for (const attr of rawAttrs) {
     if (seen.has(attr.raw)) throw xmlFail();
     seen.add(attr.raw);
@@ -133,36 +145,36 @@ function splitAttributes(rawAttrs, parentScope) {
   return { plain, scope: decls.size === 0 ? parentScope : Object.freeze({ parent: parentScope, decls }) };
 }
 
-function expandElementName(raw, scope) {
+function expandElementName(raw: string, scope: Scope): QName {
   const [prefix, local] = splitName(raw);
   const uri = lookup(scope, prefix);
   if (prefix !== '' && uri === undefined) throw xmlFail();
   return qname(uri ?? '', local);
 }
 
-function expandAttributes(plain, scope) {
-  const seen = new Map();
+function expandAttributes(plain: readonly RawAttr[], scope: Scope): XmlAttr[] {
+  const seen = new Map<string, Set<string>>();
   return plain.map((attr) => {
     const [prefix, local] = splitName(attr.raw);
     const uri = prefix === '' ? '' : lookup(scope, prefix);
     if (uri === undefined) throw xmlFail();
     if (!seen.has(uri)) seen.set(uri, new Set());
-    if (seen.get(uri).has(local)) throw xmlFail();
-    seen.get(uri).add(local);
+    if ((seen.get(uri) as Set<string>).has(local)) throw xmlFail();
+    (seen.get(uri) as Set<string>).add(local);
     return Object.freeze({ name: qname(uri, local), value: attr.value });
   });
 }
 
 // ───── разбор элементов ─────
-function startElement(st, stack) {
+function startElement(st: State, stack: Entry[]): Entry {
   checkDepth(st, stack.length + 1);
   bumpNode(st);
   st.pos += 1;
   const raw = readName(st);
   const rawAttrs = readAttributes(st);
-  const parentScope = stack.length === 0 ? ROOT_SCOPE : stack[stack.length - 1].scope;
+  const parentScope = stack.length === 0 ? ROOT_SCOPE : (stack[stack.length - 1] as Entry).scope;
   const { plain, scope } = splitAttributes(rawAttrs, parentScope);
-  const node = { name: expandElementName(raw, scope), attrs: Object.freeze(expandAttributes(plain, scope)), content: [] };
+  const node: BuildNode = { name: expandElementName(raw, scope), attrs: Object.freeze(expandAttributes(plain, scope)), content: [] };
   scopes.set(node, scope);
   const selfClosing = st.src[st.pos] === '/';
   if (selfClosing) st.pos += 1;
@@ -170,20 +182,20 @@ function startElement(st, stack) {
   return { node, raw, scope, selfClosing };
 }
 
-function endElement(st, stack) {
+function endElement(st: State, stack: Entry[]): XmlNode {
   st.pos += 2;
   const raw = readName(st);
   skipSpace(st);
-  if (st.src[st.pos++] !== '>' || stack.length === 0 || stack[stack.length - 1].raw !== raw) throw xmlFail();
-  return finish(stack.pop());
+  if (st.src[st.pos++] !== '>' || stack.length === 0 || (stack[stack.length - 1] as Entry).raw !== raw) throw xmlFail();
+  return finish(stack.pop() as Entry);
 }
 
-function finish(entry) {
+function finish(entry: Entry): XmlNode {
   Object.freeze(entry.node.content);
   return Object.freeze(entry.node);
 }
 
-function appendText(entry, text) {
+function appendText(entry: Entry, text: string): void {
   if (text === '') return;
   const { content } = entry.node;
   const last = content.length - 1;
@@ -191,7 +203,7 @@ function appendText(entry, text) {
   else content.push(text);
 }
 
-function readComment(st) {
+function readComment(st: State): void {
   bumpNode(st);
   const end = st.src.indexOf('-->', st.pos + 4);
   if (end === -1) throw xmlFail();
@@ -200,7 +212,7 @@ function readComment(st) {
   st.pos = end + 3;
 }
 
-function readCdata(st, entry) {
+function readCdata(st: State, entry: Entry): void {
   bumpNode(st);
   const end = st.src.indexOf(']]>', st.pos + 9);
   if (end === -1) throw xmlFail();
@@ -208,7 +220,7 @@ function readCdata(st, entry) {
   st.pos = end + 3;
 }
 
-function readText(st, entry) {
+function readText(st: State, entry: Entry): void {
   const end = st.src.indexOf('<', st.pos);
   if (end === -1) throw xmlFail();
   const raw = st.src.slice(st.pos, end);
@@ -219,8 +231,8 @@ function readText(st, entry) {
 }
 
 /** Один шаг содержимого открытого элемента; возвращает готовый корень, когда он закрыт, иначе `null`. */
-function contentStep(st, stack) {
-  const entry = stack[stack.length - 1];
+function contentStep(st: State, stack: Entry[]): XmlNode | null {
+  const entry = stack[stack.length - 1] as Entry;
   const { src, pos } = st;
   if (pos >= src.length) throw xmlFail();
   if (src[pos] !== '<') readText(st, entry);
@@ -234,12 +246,12 @@ function contentStep(st, stack) {
   return null;
 }
 
-function appendChild(stack, node) {
-  stack[stack.length - 1].node.content.push(node);
+function appendChild(stack: Entry[], node: XmlNode): null {
+  (stack[stack.length - 1] as Entry).node.content.push(node);
   return null;
 }
 
-function openChild(st, stack) {
+function openChild(st: State, stack: Entry[]): void {
   const entry = startElement(st, stack);
   if (!entry.selfClosing) {
     stack.push(entry);
@@ -250,8 +262,8 @@ function openChild(st, stack) {
   else st.root = done;
 }
 
-function parseRoot(st) {
-  const stack = [];
+function parseRoot(st: State): XmlNode {
+  const stack: Entry[] = [];
   openChild(st, stack);
   if (st.root !== undefined) return st.root;
   for (;;) {
@@ -260,7 +272,7 @@ function parseRoot(st) {
   }
 }
 
-function parseProlog(st) {
+function parseProlog(st: State): void {
   if (/^<\?xml(?=[ \t\n\r?])/.test(st.src)) {
     DECLARATION.lastIndex = 0;
     const decl = DECLARATION.exec(st.src);
@@ -275,7 +287,7 @@ function parseProlog(st) {
   if (st.src[st.pos] !== '<' || st.src[st.pos + 1] === '!' || st.src[st.pos + 1] === '?' || st.src[st.pos + 1] === '/') throw xmlFail();
 }
 
-function parseEpilog(st) {
+function parseEpilog(st: State): void {
   for (;;) {
     skipSpace(st);
     if (st.pos >= st.src.length) return;
@@ -288,9 +300,9 @@ function parseEpilog(st) {
  * Разбор байтов в дерево `{name, attrs, content}`. Ошибки — `KernelError` с кодами `xml_invalid`, `xml_depth_limit`, `xml_nodes_limit`;
  * сообщения и поля не содержат фрагментов входа. Узлы бюджета: элементы, атрибуты, объявления xmlns, текстовые, CDATA- и комментарные участки.
  */
-export function parseXml(bytes, budget) {
+export function parseXml(bytes: Uint8Array, budget: XmlBudget): XmlNode {
   const limits = checkBudget(budget);
-  const st = { src: decodeDocument(bytes), pos: 0, nodes: 0, limits, root: undefined };
+  const st: State = { src: decodeDocument(bytes), pos: 0, nodes: 0, limits, root: undefined };
   parseProlog(st);
   const root = parseRoot(st);
   parseEpilog(st);
@@ -301,7 +313,7 @@ export function parseXml(bytes, budget) {
  * QName из лексического значения (например, `xsi:type`) в контексте объявлений узла: префикс — по объявлениям, без префикса — пространство
  * по умолчанию (`uri:""`, если оно не задано). Неразрешимый префикс и неверный синтаксис — `xml_invalid`.
  */
-export function resolveQName(node, lexical) {
+export function resolveQName(node: XmlNode, lexical: string): QName {
   const scope = scopes.get(node);
   if (scope === undefined || typeof lexical !== 'string') throw new TypeError('resolveQName: узел должен быть получен от parseXml, значение — строкой');
   const [prefix, local] = splitName(collapseSpace(lexical));
