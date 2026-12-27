@@ -43,9 +43,11 @@
 // снимку проверяемым HMAC (ключ — случайный, у снимка свой): невыданное смещение отвергается без таблицы на каждую страницу. Повтор курсора даёт ту же страницу без SOAP, TTL не продлевается.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { FrameContext, Json, KernelErrorCode, KernelPhase, LimitInfo, Operation, Page, PageMeta, Pager, PageMode, PublicResult, ToolResult, Warning } from '../../contracts/kernel.d.mts';
 import { KernelError } from './errors.ts';
 import { frameSlack } from './shared.ts';
 import { extraOf, farthestEnd, sumsOf } from './pagination-model.ts';
+import type { SizeOf } from './pagination-model.ts';
 
 const ID_BYTES = 16;
 const ID_LENGTH = 22; // base64url 16 байт без дополнения
@@ -75,10 +77,59 @@ const CONSERVATIVE_SLACK = WORST_ID_BYTES - 1;
 const CALIBRATE_MAX_FRAME = 65_536;
 const SLACK_STEPS = 24;               // предохранитель калибровки запаса; штатный измеритель — не более 12 шагов (769, 768, затем двоичный поиск по [0, 768]: 2 + ⌈log₂ 769⌉)
 const INDEX_COST = 64;
-function countTree(value) {
+
+/** Представление данных снимка по режиму: единицы режима (`total`) и оценка удерживаемых байт (`bytes`). */
+type Representation =
+  | { readonly mode: 'items'; readonly items: readonly Json[]; readonly total: number; readonly bytes: number }
+  | { readonly mode: 'utf8'; readonly buf: Buffer; readonly total: number; readonly bytes: number }
+  | { readonly mode: 'base64'; readonly text: string; readonly total: number; readonly bytes: number }
+  | { readonly mode: 'json-bytes'; readonly buf: Buffer; readonly total: number; readonly bytes: number };
+/** Представление вместе с метаданными ещё не сохранённого снимка (идентификатор и ключ — заполнители до вставки). */
+type Draft = Representation & {
+  readonly id: string; readonly gen: number; readonly key: Buffer; readonly opName: string;
+  readonly close?: 'closed' | 'unconfirmed'; readonly warnings?: readonly Warning[];
+};
+/** Сохранённый снимок: план страниц (концы), учтённый размер и срок. */
+type Snapshot = Draft & { readonly size: number; readonly plan: readonly number[]; readonly expiresAt: number };
+/** Один счёт работы вызова: вызовы измерителя и байты данных в пробах, потолки, запас худшего id и признаки повтора плана. */
+interface Meter {
+  calls: number; units: number; maxCalls: number; maxUnits: number;
+  pages: number | undefined;
+  slack: number | null | undefined;
+  slackKind: 'hint' | 'conservative' | 'calibrated' | undefined;
+  noHint: boolean; calibrate: boolean;
+}
+/** Контекст планировщика одного представления (`planner`). */
+interface PlanContext {
+  readonly op: Operation; readonly snap: Draft; readonly frame: FrameContext; readonly meter: Meter;
+  readonly delta: (start: number, end: number) => number;
+  readonly max: number; readonly room: number; readonly workPages: number; readonly minPages: number;
+  readonly extra: SizeOf | null; readonly shells: Map<string, number>; off: boolean;
+}
+/** Итог плана: концы страниц либо место, где план не сошёлся (`over` — страниц понадобилось бы; `proven` — доказано нижней границей). */
+type PlanResult =
+  | { readonly ends: number[]; readonly over?: undefined; readonly at?: undefined; readonly proven?: undefined }
+  | { readonly ends: null; readonly over: number; readonly at?: undefined; readonly proven?: undefined }
+  | { readonly ends: null; readonly at: number; readonly proven: boolean; readonly over?: undefined };
+/** Итог одной попытки плана: отказ (`soft` — мягкий, лечится калибровкой запаса) либо план. */
+type Attempt =
+  | { readonly failure: KernelError; readonly soft?: true; readonly plan?: undefined }
+  | { readonly plan: { readonly ends: number[] }; readonly failure?: undefined; readonly soft?: undefined };
+/** Содержимое успешного результата (без isError): целый результат или страница. */
+type ToolContent = Extract<ToolResult, { readonly isError?: never }>['structuredContent'];
+/** Планировщик освобождения (внедряется в тестах). */
+type Timers = { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
+/** Полезная нагрузка страницы либо целого результата: связь режима с данными и страницей задаёт код (`represent`/`sliceOf`/`pageOf` читают один `snap.mode`). */
+interface PagePayload {
+  readonly operation: string;
+  readonly data: Json;
+  readonly mcp: { readonly page?: Page; readonly close?: 'closed' | 'unconfirmed'; readonly warnings?: readonly Warning[] };
+}
+
+function countTree(value: unknown): { nodes: number; positions: number } {
   let nodes = 0;
   let positions = 0;
-  const stack = [value];
+  const stack: unknown[] = [value];
   while (stack.length > 0) {
     const item = stack.pop();
     nodes += 1;
@@ -87,17 +138,18 @@ function countTree(value) {
   }
   return { nodes, positions };
 }
-const treeCost = (value) => { const { nodes, positions } = countTree(value); return Buffer.byteLength(JSON.stringify(value)) + NODE_COST * nodes + INDEX_COST * positions; };// нижняя граница вместимости таблицы «надгробий» (только идентификаторы просроченных снимков, без содержимого) и минимальный учтённый размер снимка для её расчёта от бюджета (см. createPager).
+const treeCost = (value: unknown): number => { const { nodes, positions } = countTree(value); return Buffer.byteLength(JSON.stringify(value)) + NODE_COST * nodes + INDEX_COST * positions; };// нижняя граница вместимости таблицы «надгробий» (только идентификаторы просроченных снимков, без содержимого) и минимальный учтённый размер снимка для её расчёта от бюджета (см. createPager).
 const TOMBSTONES = 256;
 const MIN_SNAPSHOT_COST = SNAPSHOT_OVERHEAD + ID_LENGTH + ID_BYTES + PLAN_COST + 1;
 const ID_RETRIES = 8;
 
-const fail = (code, phase, limit) => new KernelError({ code, phase, outcome: null, closeState: 'not_attempted', ...(limit === undefined ? {} : { limit }) });
-const toolResult = (payload) => ({ content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload });
-const isContinuation = (byte) => (byte & 0xc0) === 0x80;
-const pagesCapOf = (bytes) => PAGES_BASE + Math.ceil(bytes / PAGE_FLOOR);
+const fail = (code: KernelErrorCode, phase: KernelPhase, limit?: LimitInfo): KernelError => new KernelError({ code, phase, outcome: null, closeState: 'not_attempted', ...(limit === undefined ? {} : { limit }) });
+// `as`: PagePayload описывает общую форму страницы и целого результата; ветвь контракта (Present либо Fragment по режиму) выбирает вызывающий по `snap.mode`.
+const toolResult = (payload: PagePayload): PublicResult => ({ content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload as ToolContent });
+const isContinuation = (byte: number): boolean => (byte & 0xc0) === 0x80;
+const pagesCapOf = (bytes: number): number => PAGES_BASE + Math.ceil(bytes / PAGE_FLOOR);
 /** Потолки работы вызова — ОДИН раз по исходным данным ответа (B — байты): число страниц P, вызовов измерителя и байт данных в пробах. Все попытки (items → json-bytes) делят этот счёт. */
-function allow(meter, bytes) {
+function allow(meter: Meter, bytes: number): void {
   meter.pages = pagesCapOf(bytes);
   meter.maxCalls = CALLS_BASE + CALLS_PER_PAGE * meter.pages;
   meter.maxUnits = UNIT_BASE + UNIT_FACTOR * bytes;
@@ -106,51 +158,52 @@ function allow(meter, bytes) {
  * ЕДИНАЯ проверка и списание рабочего счёта: ВСЕ пробы плана (обычные, стартовая проба следующего представления, диагностика отказа) проходят здесь ДО построения кадра и ДО вызова
  * измерителя. Нет резерва вызовов или байт — `EXHAUSTED` (кандидат не строится, измеритель не вызывается), счёт не растёт: вызовов плана не больше потолка ни при каком пути.
  */
-function spend(meter, calls, units) {
+function spend(meter: Meter, calls: number, units: number): void {
   if (meter.calls + calls > meter.maxCalls || meter.units + units > meter.maxUnits) throw EXHAUSTED;
   meter.calls += calls;
   meter.units += units;
 }
 /** Нижняя граница размера данных страницы [start,end) в кадре сверх пустой страницы: items — сумма длин JSON позиций и запятые; utf8 — байты; base64 — 4 символа на группу; json-bytes — base64 байт. */
-function deltaOf(snap, prefix, start, end) {
+function deltaOf(snap: Representation, prefix: Float64Array | undefined, start: number, end: number): number {
   const n = end - start;
   if (n <= 0) return 0;
-  if (snap.mode === 'items') return prefix[end] - prefix[start] + n - 1;
+  if (snap.mode === 'items') return prefix![end]! - prefix![start]! + n - 1;   // `!`: у items префиксные суммы заданы (planner), end ≤ total
   if (snap.mode === 'base64') return 4 * n;
   if (snap.mode === 'json-bytes') return 4 * Math.ceil(n / 3);
   return n;
 }
-function deepFreeze(value) {
+function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const child of Object.values(value)) deepFreeze(child); }
   return value;
 }
 
 /** Представление снимка по режиму: собственная замороженная копия, размер в единицах режима и оценка удерживаемых байт. */
-function represent(mode, value) {
-  if (mode === 'items') { const items = deepFreeze(structuredClone(value)); return { mode, items, total: items.length, bytes: treeCost(items) }; }
-  if (mode === 'utf8') { const buf = Buffer.from(value, 'utf8'); return { mode, buf, total: buf.length, bytes: buf.length }; }
-  if (mode === 'base64') return { mode, text: value, total: value.length / 4, bytes: value.length };
+function represent(mode: 'items' | 'utf8' | 'base64' | 'json-bytes', value: Json): Representation {
+  // `as`: форма значения по режиму проверена `checkValue` до вызова (items — массив, utf8/base64 — строка).
+  if (mode === 'items') { const items = deepFreeze(structuredClone(value as readonly Json[])); return { mode, items, total: items.length, bytes: treeCost(items) }; }
+  if (mode === 'utf8') { const buf = Buffer.from(value as string, 'utf8'); return { mode, buf, total: buf.length, bytes: buf.length }; }
+  if (mode === 'base64') return { mode, text: value as string, total: (value as string).length / 4, bytes: (value as string).length };
   const buf = Buffer.from(JSON.stringify(value), 'utf8');
   return { mode, buf, total: buf.length, bytes: buf.length };
 }
 /** Срез данных страницы: выдаваемая страница — всегда новые изменяемые копии (изменение возвращённой страницы снимок не затрагивает); проба измерителя (`probe`) — без глубокой копии элементов. */
-function sliceOf(snap, start, end, probe = false) {
+function sliceOf(snap: Representation, start: number, end: number, probe = false): Json[] | string {
   if (snap.mode === 'items') return probe ? snap.items.slice(start, end) : structuredClone(snap.items.slice(start, end));
   if (snap.mode === 'utf8') return snap.buf.subarray(start, end).toString('utf8');
   if (snap.mode === 'base64') return snap.text.slice(start * 4, end * 4);
   return snap.buf.subarray(start, end).toString('base64');
 }
 /** Начало/конец страницы режима `utf8` обязаны лежать на границе символа. */
-const aligned = (snap, at) => snap.mode !== 'utf8' || at === 0 || at === snap.total || !isContinuation(snap.buf[at]);
+const aligned = (snap: Representation, at: number): boolean => snap.mode !== 'utf8' || at === 0 || at === snap.total || !isContinuation(snap.buf[at]!);   // `!`: at < total; за пределами isContinuation(undefined) тоже ложно
 /** Наибольший допустимый конец не дальше `start + n` (границы символов); `start` — если подходящего нет. */
-function endOf(snap, start, n) { let end = start + n; while (end > start && !aligned(snap, end)) end -= 1; return end; }
+function endOf(snap: Representation, start: number, n: number): number { let end = start + n; while (end > start && !aligned(snap, end)) end -= 1; return end; }
 /** Минимальная страница — один целый элемент/символ/группа/байт. */
-function minimalEnd(snap, start) {
+function minimalEnd(snap: Representation, start: number): number {
   for (let n = 1; n <= 4 && start + n <= snap.total; n += 1) { const end = endOf(snap, start, n); if (end > start) return end; }
   return start + 1;
 }
 
-function checkValue(mode, value) {
+function checkValue(mode: PageMeta['rootEncoding'], value: unknown): void {
   const ok = mode === 'items' ? Array.isArray(value)
     : mode === 'utf8' ? typeof value === 'string' && value.isWellFormed()
       : mode === 'base64' ? typeof value === 'string' && BASE64_RE.test(value) : value !== undefined && typeof value !== 'symbol';
@@ -160,28 +213,30 @@ function checkValue(mode, value) {
 /** Штатный планировщик освобождения: настоящий таймер БЕЗ удержания процесса (`unref`); задержка ограничена пределом таймера Node (2^31 − 1 мс). */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const realTimers = Object.freeze({
-  set(fn, ms) { const handle = setTimeout(fn, Math.min(ms, MAX_TIMER_MS)); handle.unref?.(); return handle; },
-  clear(handle) { clearTimeout(handle); },
+  set(fn: () => void, ms: number): NodeJS.Timeout { const handle = setTimeout(fn, Math.min(ms, MAX_TIMER_MS)); handle.unref?.(); return handle; },
+  clear(handle: NodeJS.Timeout): void { clearTimeout(handle); },
 });
 
-export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers }) {
+export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers }: {
+  readonly maxBytes: number; readonly ttlMs: number; readonly now: () => number; readonly random: (bytes: number) => Uint8Array; readonly timers?: Timers;
+}): Pager {
   if (!Number.isInteger(maxBytes) || maxBytes < 0 || !(ttlMs > 0) || typeof now !== 'function' || typeof random !== 'function') throw new TypeError('createPager: недопустимые параметры');
   if (timers === null || typeof timers !== 'object' || typeof timers.set !== 'function' || typeof timers.clear !== 'function') throw new TypeError('createPager: недопустимые параметры');
-  const snapshots = new Map();
-  const gone = new Set();
+  const snapshots = new Map<string, Snapshot>();
+  const gone = new Set<string>();
   // Вместимость «надгробий»: одновременно жить не могло больше снимков, чем вмещает бюджет при минимальном учтённом размере, а фоновая очистка освобождает ВСЕ просроченные разом — поэтому
   // такая пачка помнится целиком (иначе после простоя первый курсор получал бы cursor_invalid вместо cursor_expired). Память остаётся ограниченной бюджетом: хранятся только идентификаторы.
   const tombstoneCap = Math.max(TOMBSTONES, Math.floor(maxBytes / MIN_SNAPSHOT_COST));
   let used = 0;
   let generation = 0;                  // монотонный счётчик выдач снимков процесса: идентичность курсора не повторяется, даже если внедрённая энтропия совпала
-  let timer = null;                    // один таймер на ближайший срок снимка
+  let timer: unknown = null;                    // один таймер на ближайший срок снимка
 
-  function drop(id, wasExpired) {
+  function drop(id: string, wasExpired: boolean): void {
     const snap = snapshots.get(id);
     if (snap === undefined) return;
     snapshots.delete(id);
     used -= snap.size;
-    if (wasExpired) { gone.add(id); if (gone.size > tombstoneCap) gone.delete(gone.values().next().value); }
+    if (wasExpired) { gone.add(id); if (gone.size > tombstoneCap) gone.delete(gone.values().next().value!); }   // `!`: размер больше tombstoneCap ≥ 1, первый идентификатор есть
   }
   const purge = () => { for (const [id, snap] of snapshots) if (now() >= snap.expiresAt) drop(id, true); };
   /**
@@ -189,42 +244,43 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * удаляет просроченное и ставится на следующий срок, пока есть снимки; без снимков таймера нет. Срок у всех снимков одинаковый и часы монотонны, поэтому новый снимок позже прежних —
    * второй таймер ему не нужен. Штатный таймер не удерживает процесс (`unref`); срабатывание чуть раньше срока (дрейф) просто переставляет таймер на остаток.
    */
-  function arm() {
+  function arm(): void {
     if (timer !== null || snapshots.size === 0) return;
     let soonest = Infinity;
     for (const snap of snapshots.values()) soonest = Math.min(soonest, snap.expiresAt);
     timer = timers.set(sweep, Math.max(soonest - now(), 0) + 1);
   }
-  function sweep() { timer = null; purge(); arm(); }
+  function sweep(): void { timer = null; purge(); arm(); }
 
-  const draw = () => {
+  const draw = (): Buffer => {
     const bytes = random(ID_BYTES);
     if (!(bytes instanceof Uint8Array) || bytes.length < ID_BYTES) throw fail('internal_error', 'deliver');
     return Buffer.from(bytes.subarray(0, ID_BYTES));
   };
   /** Идентификатор снимка: коллизия с живой или недавно истёкшей записью — новая попытка, затем отказ; живая запись не перезаписывается. */
-  function newId() {
+  function newId(): string {
     for (let attempt = 0; attempt < ID_RETRIES; attempt += 1) {
       const id = draw().toString('base64url');
       if (!snapshots.has(id) && !gone.has(id)) return id;
     }
     throw fail('internal_error', 'deliver');
   }
-  const macOf = (snap, start) => createHmac('sha256', snap.key).update(`${snap.id}.${snap.gen}.${start}`).digest().subarray(0, 16).toString('base64url');
-  const cursorOf = (snap, end) => `cur_${snap.id}_${snap.gen.toString(36)}_${end}_${macOf(snap, end)}`;
+  const macOf = (snap: Pick<Snapshot, 'id' | 'gen' | 'key'>, start: number): string => createHmac('sha256', snap.key).update(`${snap.id}.${snap.gen}.${start}`).digest().subarray(0, 16).toString('base64url');
+  const cursorOf = (snap: Draft, end: number): string => `cur_${snap.id}_${snap.gen.toString(36)}_${end}_${macOf(snap, end)}`;
 
-  const meta = (snap, page, probe) => ({ page, ...(snap.close === undefined ? {} : { close: snap.close }), ...(snap.warnings === undefined ? {} : { warnings: probe ? snap.warnings : structuredClone(snap.warnings) }) });
+  const meta = (snap: Draft, page: Page, probe: boolean): PagePayload['mcp'] => ({ page, ...(snap.close === undefined ? {} : { close: snap.close }), ...(snap.warnings === undefined ? {} : { warnings: probe ? snap.warnings : structuredClone(snap.warnings) }) });
   /** Курсор пробы: та же длина и состав символов, что у настоящего, но без HMAC (проба нужна только измерителю кадра и наружу не уходит). */
-  const probeCursorOf = (snap, end) => `cur_${snap.id}_${snap.gen.toString(36)}_${end}_${'A'.repeat(MAC_LENGTH)}`;
+  const probeCursorOf = (snap: Draft, end: number): string => `cur_${snap.id}_${snap.gen.toString(36)}_${end}_${'A'.repeat(MAC_LENGTH)}`;
   /** Страница [start,end) со следующим курсором (или `complete:true` у последней). `probe` — результат только для измерителя кадра: общие замороженные предупреждения, без HMAC и без глубокой копии. */
-  const pageOf = (snap, start, end, probe) => {
+  const pageOf = (snap: Draft, start: number, end: number, probe: boolean): Page => {
     const complete = end === snap.total;
-    return { mode: snap.mode, start, end, total: snap.total, complete, ...(complete ? {} : { cursor: probe ? probeCursorOf(snap, end) : cursorOf(snap, end) }) };
+    // `as`: `complete` вычисляется, поэтому TypeScript не сопоставляет его с ветвями Page; курсор есть ровно при `complete === false`.
+    return { mode: snap.mode, start, end, total: snap.total, complete, ...(complete ? {} : { cursor: probe ? probeCursorOf(snap, end) : cursorOf(snap, end) }) } as Page;
   };
-  const pageResult = (op, snap, start, end, probe = false) => toolResult({ operation: op.name, data: sliceOf(snap, start, end, probe), mcp: meta(snap, pageOf(snap, start, end, probe), probe) });
+  const pageResult = (op: Operation, snap: Draft, start: number, end: number, probe = false): PublicResult => toolResult({ operation: op.name, data: sliceOf(snap, start, end, probe), mcp: meta(snap, pageOf(snap, start, end, probe), probe) });
   /** Оболочка страницы: те же поля и тот же курсор, данные пусты (только для измерителя кадра). */
-  const shellResult = (op, snap, start, end) => toolResult({ operation: op.name, data: snap.mode === 'items' ? [] : '', mcp: meta(snap, pageOf(snap, start, end, true), true) });
-  const fitsBoth = (frame, result) => frame.fits(result) && frame.fitsWorstCase(result);       // выдаваемая страница: реальный измеритель (вне плана и его бухгалтерии)
+  const shellResult = (op: Operation, snap: Draft, start: number, end: number): PublicResult => toolResult({ operation: op.name, data: snap.mode === 'items' ? [] : '', mcp: meta(snap, pageOf(snap, start, end, true), true) });
+  const fitsBoth = (frame: FrameContext, result: PublicResult): boolean => frame.fits(result) && frame.fitsWorstCase(result);       // выдаваемая страница: реальный измеритель (вне плана и его бухгалтерии)
 
   /**
    * Планировщик одного представления (контекст на один снимок-черновик). Всё, что нужно поиску страницы, считается ОДИН раз: префиксные суммы длин JSON позиций `items` (нижняя граница
@@ -233,13 +289,13 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * переходе к следующему представлению: расширение json-bytes (base64) — расход, а не прибавка к бюджету. Нижние границы ВЕРНЫ при допущении штатного сериализатора RPC: данные
    * страницы входят в кадр не короче своей JSON-длины, остальные поля — не короче пустой завершающей страницы (см. шапку).
    */
-  function planner(op, snap, frame, meter) {
+  function planner(op: Operation, snap: Draft, frame: FrameContext, meter: Meter): PlanContext {
     const sums = snap.mode === 'items' ? sumsOf(snap.items) : undefined;       // префиксные суммы: байты JSON позиций и их вклад в кадр (единственный линейный проход; в снимке не удерживаются)
     const prefix = sums?.json;
-    const delta = (start, end) => deltaOf(snap, prefix, start, end);
+    const delta = (start: number, end: number): number => deltaOf(snap, prefix, start, end);
     const whole = snap.total === 0 ? 0 : delta(0, snap.total);
     // Исходный размер ответа в байтах (не расширенный base64): items — JSON позиций, utf8 — байты, base64 — символы, json-bytes (корень json) — байты JSON.
-    const raw = snap.mode === 'items' ? prefix[snap.total] + Math.max(snap.total - 1, 0) : snap.mode === 'base64' ? 4 * snap.total : snap.total;
+    const raw = snap.mode === 'items' ? prefix![snap.total]! + Math.max(snap.total - 1, 0) : snap.mode === 'base64' ? 4 * snap.total : snap.total;
     if (meter.pages === undefined) allow(meter, raw);
     // Стартовая проба: линейный проход по данным (префиксные суммы / представление) и один вызов измерителя — по единой проверке ДО вызова. У следующего представления резерва может не быть:
     // тогда отказ (`EXHAUSTED` → `frame_limit` с atLeast, перебор окончен), а не пропуск.
@@ -247,8 +303,8 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
     const empty = snap.mode === 'items' ? [] : '';
     const { actual, max } = frame.measure(toolResult({ operation: op.name, data: empty, mcp: meta(snap, { mode: snap.mode, start: 0, end: 0, total: snap.total, complete: true }, true) }));
     const room = Math.max(max - actual, 0);
-    const dataFloor = snap.mode === 'items' ? prefix[snap.total] : snap.mode === 'utf8' ? snap.total : snap.mode === 'base64' ? 4 * snap.total : Math.floor((4 * snap.total) / 3);
-    return { op, snap, frame, meter, delta, max, room, workPages: meter.pages, minPages: room >= 1 ? Math.ceil(dataFloor / room) : 0, extra: extraOf(snap, sums), shells: new Map(), off: false };
+    const dataFloor = snap.mode === 'items' ? prefix![snap.total]! : snap.mode === 'utf8' ? snap.total : snap.mode === 'base64' ? 4 * snap.total : Math.floor((4 * snap.total) / 3);
+    return { op, snap, frame, meter, delta, max, room, workPages: meter.pages!, minPages: room >= 1 ? Math.ceil(dataFloor / room) : 0, extra: extraOf(snap, sums), shells: new Map(), off: false };
   }
 
   /**
@@ -258,15 +314,15 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * длиннее нижней границы по байтам (`room`) отвергаются БЕЗ построения и без пробы — в том числе завершающая страница: остаток, заведомо не помещающийся по байтам, не сериализуется.
    * Проба строит только кандидата и учитывается в рабочей бухгалтерии плана (вызовы измерителя и байты данных); при исчерпании — `EXHAUSTED`. Повтор пробы того же конца не выполняется.
    */
-  function largest(ctx, start, hint) {
+  function largest(ctx: PlanContext, start: number, hint: number | undefined): number {
     const { op, snap, frame, meter, delta, room } = ctx;
     const remaining = snap.total - start;
     let cap = remaining;                                     // наибольшая длина, не опровергнутая нижней границей по байтам
     if (delta(start, snap.total) > room) { let lo = 0; let hi = remaining; while (hi - lo > 1) { const mid = lo + ((hi - lo) >> 1); if (delta(start, start + mid) <= room) lo = mid; else hi = mid; } cap = lo; }
     const minimal = minimalEnd(snap, start) - start;
     if (cap < minimal || delta(start, start + minimal) > room) return -1;
-    const tried = new Map();
-    const fits = (n) => {
+    const tried = new Map<number, boolean>();
+    const fits = (n: number): boolean => {
       if (n > cap) return false;
       const end = endOf(snap, start, n);
       if (end === start) return false;
@@ -309,7 +365,7 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * Размер оболочки страницы [start,end) (пустые данные) — реальным измерителем, ОДИН раз для сочетания «число цифр начала / число цифр конца (или завершающая без курсора)»: остальное в кадре
    * от позиций не зависит. Проба идёт через единую проверку счёта (вызов, ноль байт данных).
    */
-  function shellSize(ctx, start, end) {
+  function shellSize(ctx: PlanContext, start: number, end: number): number {
     const { snap } = ctx;
     const complete = end === snap.total;
     const ds = String(start).length;
@@ -332,9 +388,9 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * не более 2 + ⌈log₂ 769⌉ = 12 пар проб (мера + fitsWorstCase). Запас один на вызов (id не меняется); КАЖДАЯ проба списывается в счёте плана до построения в единицах режима (items — байты JSON позиции-заполнителя,
    * строковые режимы — символы), поэтому потолок байт 1 МиБ + 24·B охватывает и калибровку. Результат — число либо `null` (измеритель не подчиняется модели: прежний поиск).
    */
-  function learnSlack(ctx) {
+  function learnSlack(ctx: PlanContext): number | null {
     const { op, snap, frame, meter, max } = ctx;
-    const carrier = (text) => toolResult({ operation: op.name, data: snap.mode === 'items' ? [text] : text, mcp: meta(snap, { mode: snap.mode, start: 0, end: 0, total: snap.total, complete: true }, true) });
+    const carrier = (text: string): PublicResult => toolResult({ operation: op.name, data: snap.mode === 'items' ? [text] : text, mcp: meta(snap, { mode: snap.mode, start: 0, end: 0, total: snap.total, complete: true }, true) });
     spend(meter, 1, snap.mode === 'items' ? 2 : 0);                 // пустая строка в позиции items — два байта JSON
     const base = frame.measure(carrier('')).actual;
     let lo = 0;
@@ -365,11 +421,11 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * только для окончательной проверки выбранной страницы — реальный размер обязан совпасть с предсказанным, и страница обязана пройти fitsWorstCase. Результат — размер страницы либо `undefined`:
    * модель неприменима (нет страницы уже без запаса, расхождение с измерителем, запас не откалиброван) — решает прежний поиск по пробам (`largest`) этой и следующих страниц представления.
    */
-  function modelEnd(ctx, start) {
+  function modelEnd(ctx: PlanContext, start: number): number | undefined {
     const { op, snap, frame, meter, max } = ctx;
     if (ctx.extra === null || ctx.off || meter.slack === null) return undefined;
-    const sizeOf = (from, end) => shellSize(ctx, from, end) + ctx.extra(from, end);
-    const farthest = (target) => farthestEnd(snap, sizeOf, endOf, start, target);
+    const sizeOf = (from: number, end: number): number => shellSize(ctx, from, end) + ctx.extra!(from, end);   // `!`: extra !== null проверено выше
+    const farthest = (target: number): number => farthestEnd(snap, sizeOf, endOf, start, target);
     if (meter.slack === undefined) {
       // Запас: подсказка контекста, созданного штатной фабрикой (число вычислено при создании, читается Map-ом: ни вызова, ни свойства стороннего объекта), иначе консервативная граница у большого кадра,
       // иначе (малый кадр, либо повтор плана после отказа на консервативном запасе — `meter.calibrate`) калибровка пробами.
@@ -405,10 +461,10 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * измеренных в этом плане (не больше любой настоящей), поэтому число страниц — нижняя граница: ни один запас не даст страниц меньше. Если и так план не помещается (бюджет индекса, предел страниц, страница не
    * помещается), консервативность запаса не причина отказа и повторять план с калибровкой бессмысленно: следующее представление пробуется с нетронутым остатком счёта.
    */
-  function fitsAtZeroSlack(ctx, cap) {
+  function fitsAtZeroSlack(ctx: PlanContext, cap: number): boolean {
     if (ctx.extra === null || ctx.shells.size === 0) return true;
     const floor = Math.min(...ctx.shells.values());
-    const sizeOf = (from, end) => floor + ctx.extra(from, end);
+    const sizeOf = (from: number, end: number): number => floor + ctx.extra!(from, end);   // `!`: extra !== null проверено выше
     let count = 0;
     for (let start = 0; start < ctx.snap.total;) {
       const end = farthestEnd(ctx.snap, sizeOf, endOf, start, ctx.max);
@@ -419,10 +475,10 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
   }
 
   /** Отказ по границе кадра при ВЫДАЧЕ (страница уже входит в проверенный план и невелика): измеряется минимальная страница; для худшего id (мера доступна только как «помещается») — нижняя граница. */
-  function frameLimit(op, snap, start, frame) {
+  function frameLimit(op: Operation, snap: Draft, start: number, frame: FrameContext): KernelError {
     const minimal = pageResult(op, snap, start, minimalEnd(snap, start), true);
     const { actual, max } = frame.measure(minimal);
-    const limit = !frame.fits(minimal) ? { name: 'max-frame-bytes', max, actual } : { name: 'max-frame-bytes', max, actual: max + 1, atLeast: true };
+    const limit: LimitInfo = !frame.fits(minimal) ? { name: 'max-frame-bytes', max, actual } : { name: 'max-frame-bytes', max, actual: max + 1, atLeast: true };
     return fail('frame_limit', 'deliver', limit);
   }
   /**
@@ -430,7 +486,7 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * последний элемент или хвост не сериализуются ради диагностики), отказ с `atLeast` (нижняя граница). Иначе минимальная страница не больше `room` байт строится и измеряется, а оба
    * вызова измерителя учитываются в счёте плана (все вызовы измерителя во время планирования идут через него).
    */
-  function planLimit(ctx, start, proven) {
+  function planLimit(ctx: PlanContext, start: number, proven: boolean): KernelError {
     if (proven) return fail('frame_limit', 'deliver', { name: 'max-frame-bytes', max: ctx.max, actual: ctx.max + 1, atLeast: true });
     const { op, snap, frame, meter } = ctx;
     const end = Math.min(minimalEnd(snap, start), snap.total);
@@ -439,7 +495,7 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
     const minimal = pageResult(op, snap, start, minimalEnd(snap, start), true);
     const { actual, max } = frame.measure(minimal);
     spend(meter, 1, units);
-    const limit = !frame.fits(minimal) ? { name: 'max-frame-bytes', max, actual } : { name: 'max-frame-bytes', max, actual: max + 1, atLeast: true };
+    const limit: LimitInfo = !frame.fits(minimal) ? { name: 'max-frame-bytes', max, actual } : { name: 'max-frame-bytes', max, actual: max + 1, atLeast: true };
     return fail('frame_limit', 'deliver', limit);
   }
   /**
@@ -447,16 +503,16 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * среднем мельче ~128 Б данных), чтобы разбиение строилось за ограниченную работу; это не «кадр не вмещает ни одной единицы». Код — `frame_limit` (новый код — только по запросу
    * интегратору); `limit` — `max-frame-bytes` с `atLeast` (нижняя граница: ответ не помещается в предел кадра за разумное число страниц).
    */
-  const workLimit = (ctx) => fail('frame_limit', 'deliver', { name: 'max-frame-bytes', max: ctx.max, actual: ctx.max + 1, atLeast: true });
+  const workLimit = (ctx: PlanContext): KernelError => fail('frame_limit', 'deliver', { name: 'max-frame-bytes', max: ctx.max, actual: ctx.max + 1, atLeast: true });
 
   /**
    * План разбиения ДО сохранения снимка: детерминированно, от начала до конца, жадно — каждая страница наибольшая из проходящих оба кадра (худший id, фактическое поколение и цифры
    * позиции, завершающая страница без курсора); границы — только допустимые для режима (целые символы UTF-8). Перед КАЖДОЙ границей проверяется, что число страниц не выше `cap`
    * (меньший из предела индекса бюджета снимка и предела работы): на первом доказанном превышении план прекращается (`over` — число страниц, которое понадобилось бы). Возвращает концы страниц либо позицию, где план не сошёлся (`proven` — доказано нижней границей, без пробы).
    */
-  function planPages(ctx, cap) {
-    const ends = [];
-    let hint;
+  function planPages(ctx: PlanContext, cap: number): PlanResult {
+    const ends: number[] = [];
+    let hint: number | undefined;
     for (let start = 0; start < ctx.snap.total;) {
       if (ends.length >= cap) return { ends: null, over: ends.length + 1 };
       const n = modelEnd(ctx, start) ?? largest(ctx, start, hint);           // арифметика, затем прежний поиск; `EXHAUSTED` (общий счёт исчерпан) уходит в store
@@ -469,10 +525,10 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
     return { ends };
   }
   /** Индекс конца страницы `start` в плане (двоичный поиск) либо -1. */
-  function indexInPlan(ends, start) {
+  function indexInPlan(ends: readonly number[], start: number): number {
     let lo = 0;
     let hi = ends.length - 1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ends[mid] === start) return mid; if (ends[mid] < start) lo = mid + 1; else hi = mid - 1; }
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (ends[mid] === start) return mid; if (ends[mid]! < start) lo = mid + 1; else hi = mid - 1; }
     return -1;
   }
 
@@ -482,15 +538,15 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
    * данным и не растут). Перебор завершается успехом, исчерпанием общего счёта (`EXHAUSTED`) либо отсутствием допустимого представления (отказ — по последнему). План строится ДО
    * вставки, так что неудача не оставляет курсоров и снимков.
    */
-  function store(op, representations, value, metaIn, frame) {
+  function store(op: Operation, representations: readonly ((value: Json) => Representation)[], value: Json, metaIn: PageMeta, frame: FrameContext): Snapshot {
     const warnings = metaIn.warnings === undefined ? undefined : deepFreeze(structuredClone(metaIn.warnings));
-    const base = (rep) => rep.bytes + (warnings === undefined ? 0 : treeCost(warnings)) + Buffer.byteLength(op.name) + ID_LENGTH + ID_BYTES + SNAPSHOT_OVERHEAD;
-    const refusal = (size) => fail('snapshot_limit', 'deliver', { name: 'snapshot-bytes', max: maxBytes, actual: used + size });
+    const base = (rep: Representation): number => rep.bytes + (warnings === undefined ? 0 : treeCost(warnings)) + Buffer.byteLength(op.name) + ID_LENGTH + ID_BYTES + SNAPSHOT_OVERHEAD;
+    const refusal = (size: number): KernelError => fail('snapshot_limit', 'deliver', { name: 'snapshot-bytes', max: maxBytes, actual: used + size });
     purge();
     generation += 1;
-    const meter = { calls: 0, units: 0, maxCalls: 0, maxUnits: 0, pages: undefined, slack: undefined, slackKind: undefined, noHint: false, calibrate: false };
-    let failure;
-    let known;                                                     // контекст первого представления: предел кадра известен и тогда, когда стартовая проба следующего представления отвергнута без измерения
+    const meter: Meter = { calls: 0, units: 0, maxCalls: 0, maxUnits: 0, pages: undefined, slack: undefined, slackKind: undefined, noHint: false, calibrate: false };
+    let failure: KernelError | undefined;
+    let known: PlanContext | undefined;                                                     // контекст первого представления: предел кадра известен и тогда, когда стартовая проба следующего представления отвергнута без измерения
     for (const make of representations) {
       const rep = make(value);
       const own = base(rep);
@@ -507,7 +563,7 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
         const budgetPages = Math.floor((maxBytes - used - own) / PLAN_COST);
         const byWork = ctx.workPages < budgetPages;                  // какой предел строже: предел работы или индекс в бюджете снимка
         const cap = Math.min(budgetPages, ctx.workPages);
-        const build = () => {
+        const build = (): Attempt => {
           if (ctx.minPages > cap) return { failure: byWork ? workLimit(ctx) : refusal(own + PLAN_COST * ctx.minPages) };      // нижняя граница по оболочке при ТЕКУЩЕМ id (нулевой запас): запас не причина, повтор не нужен
           const planned = planPages(ctx, cap);
           if (planned.ends !== null) return { plan: planned };
@@ -540,23 +596,24 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
   return Object.freeze({
     /** Число удерживаемых снимков и их учтённый объём (без содержимого): для проверки освобождения; на выдачу и курсоры не влияет. */
     retained: () => ({ snapshots: snapshots.size, bytes: used }),
-    first(op, value, metaIn = {}, frame) {
+    first(op: Operation, value: Json, metaIn: PageMeta = {} as PageMeta, frame: FrameContext): PublicResult {   // `as`: прежний запасной `{}` — rootEncoding отсутствует и отвергается проверкой ниже
       const rootEncoding = metaIn.rootEncoding;
       if (!['items', 'utf8', 'base64', 'json'].includes(rootEncoding) || op.paging !== 'local' || typeof frame?.fits !== 'function') throw fail('internal_error', 'deliver');
       checkValue(rootEncoding, value);
       const whole = toolResult({ operation: op.name, data: value, mcp: { ...(metaIn.close === undefined ? {} : { close: metaIn.close }), ...(metaIn.warnings === undefined ? {} : { warnings: metaIn.warnings }) } });
       if (frame.fits(whole)) return whole;           // целый результат уходит сразу: важен фактический id; страницы считаются с запасом на худший id
-      const modes = rootEncoding === 'json' ? [(v) => represent('json-bytes', v)] : rootEncoding === 'items' ? [(v) => represent('items', v), (v) => represent('json-bytes', v)] : [(v) => represent(rootEncoding, v)];
+      const modes: ((v: Json) => Representation)[] = rootEncoding === 'json' ? [(v) => represent('json-bytes', v)] : rootEncoding === 'items' ? [(v) => represent('items', v), (v) => represent('json-bytes', v)] : [(v) => represent(rootEncoding, v)];
       const snap = store(op, modes, value, metaIn, frame);
       // Первая страница тоже измеряется реальным измерителем (как и каждая выдаваемая позже); непомещающаяся — снимок снимается ДО выдачи курсора.
-      const page = pageResult(op, snap, 0, snap.plan[0]);
+      const page = pageResult(op, snap, 0, snap.plan[0]!);   // `!`: план непуст (total > 0)
       if (!fitsBoth(frame, page)) { drop(snap.id, false); throw frameLimit(op, snap, 0, frame); }
       return page;
     },
-    next(op, cursor, frame) {
+    next(op: Operation, cursor: string, frame: FrameContext): PublicResult {
       const match = typeof cursor === 'string' ? CURSOR_RE.exec(cursor) : null;
       if (match === null || op.paging !== 'local') throw fail('cursor_invalid', 'validate');
-      const [, id, genText, startText, mac] = match;
+      // `as`: в CURSOR_RE четыре обязательные группы захвата, у найденного совпадения все они строки.
+      const [, id, genText, startText, mac] = match as RegExpExecArray & [string, string, string, string, string];
       let snap = snapshots.get(id);
       if (snap !== undefined && now() >= snap.expiresAt) { drop(id, true); snap = undefined; }
       if (snap === undefined) throw fail(gone.has(id) ? 'cursor_expired' : 'cursor_invalid', 'validate');
@@ -569,7 +626,7 @@ export function createPager({ maxBytes, ttlMs, now, random, timers = realTimers 
       const at = indexInPlan(snap.plan, start);
       if (snap.opName !== op.name || expected.length !== given.length || !timingSafeEqual(expected, given) || start <= 0 || start >= snap.total || !aligned(snap, start) || at < 0 || at + 1 >= snap.plan.length) throw fail('cursor_invalid', 'validate');
       // Выдача следует плану (то же разбиение, что при сохранении); кадр перепроверяется — иной кадр не должен приводить к выдаче непомещающегося.
-      const page = pageResult(op, snap, start, snap.plan[at + 1]);
+      const page = pageResult(op, snap, start, snap.plan[at + 1]!);   // `!`: at + 1 < plan.length проверено выше
       if (!fitsBoth(frame, page)) throw frameLimit(op, snap, start, frame);
       return page;
     },

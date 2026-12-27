@@ -1,10 +1,14 @@
 // Compile-time conformance of the typed kernel modules to contracts/kernel.d.mts. Nothing here runs: `npm run typecheck` is the check, and a module that drifts from the
 // contract (an export of another type, a changed signature, a missing member) fails there with the exact difference. A module joins this file when its typing slice removes
-// it from typing-backlog.txt (slice K: shared, errors, limits, annotations).
+// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice E: operation, refs, session, pagination).
 import type * as Contract from '../../contracts/kernel.d.mts';
 import type * as Annotations from '../../src/kernel/annotations.ts';
 import type * as Errors from '../../src/kernel/errors.ts';
 import type * as Limits from '../../src/kernel/limits.ts';
+import type * as Operation from '../../src/kernel/operation.ts';
+import type * as Pagination from '../../src/kernel/pagination.ts';
+import type * as Refs from '../../src/kernel/refs.ts';
+import type * as Session from '../../src/kernel/session.ts';
 import type * as Shared from '../../src/kernel/shared.ts';
 
 /** `Implementation` must be assignable to `Declared`; the error of a violation names the member that differs. */
@@ -20,6 +24,11 @@ export type SharedConforms = Conforms<typeof Shared, Pick<typeof Contract,
 export type LimitsConforms = Conforms<typeof Limits, Pick<typeof Contract, 'BUDGET_SPECS' | 'resolveBudgets' | 'createAdmission'>>;
 
 export type AnnotationsConforms = Conforms<typeof Annotations, Pick<typeof Contract, 'deriveAnnotations'>>;
+
+export type OperationConforms = Conforms<typeof Operation, Pick<typeof Contract, 'defineOperation' | 'createExecutor'>>;
+export type RefsConforms = Conforms<typeof Refs, Pick<typeof Contract, 'createRefStore'>>;
+export type SessionConforms = Conforms<typeof Session, Pick<typeof Contract, 'createSessionEngine'>>;
+export type PaginationConforms = Conforms<typeof Pagination, Pick<typeof Contract, 'createPager'>>;
 
 export type KernelErrorConforms = Conforms<typeof Errors.KernelError, typeof Contract.KernelError>;
 export type TransportFailureConforms = Conforms<typeof Errors.TransportFailure, typeof Contract.TransportFailure>;
