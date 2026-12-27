@@ -21,7 +21,8 @@ test('в поставке нет альтернативных входов, вс
   async function visit(url) {
     if (visited.has(url.href)) return;
     visited.add(url.href);
-    const text = await readFile(url,'utf8');
+    // Типы контракта (`import type … from '…/contracts/kernel.d.mts'`) стираются до загрузки и модулей не добавляют; любой иной импорт файла объявлений остаётся и ломает сравнение.
+    const text = (await readFile(url,'utf8')).replace(/^import type (?:\{[^{}]*\}|\*\s+as\s+\w+) from '(?:\.\.\/)+contracts\/kernel\.d\.mts';$/gm,'');
     for (const [,dep] of text.matchAll(/(?:\bfrom\s+|\bimport\s*)['"](\.[^'"]+)['"]/g)) await visit(new URL(dep,url));
   }
   await visit(new URL(resolveSourceModule(root,'src/server'),root));

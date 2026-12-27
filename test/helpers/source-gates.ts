@@ -217,10 +217,33 @@ function resolveRelative(tree: SourceTree, file: string, spec: string): Edge {
  * The local imports and re-exports of a file, resolved against the files that really exist (see `resolveRelative`). A specifier that names a missing file, or the other extension of an
  * existing module (`./errors.ts` when the tree has `errors.mjs`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
  * An absolute file address is an edge without a target as well, so that it cannot be an import that every rule overlooks. Built-in and package specifiers (`node:fs`, `undici`) are no
- * local edges and are handled by the rules about built-in modules, as before.
+ * local edges and are handled by the rules about built-in modules, as before. The one exception is `import type … from '<…>/contracts/kernel.d.mts'` (see `contractTypeImports`): it is
+ * no edge, because the declaration file holds no code and the import is erased before Node loads the module; any other import of that file is an edge without a target.
  */
 export function edgesOf(tree: SourceTree, file: string): Edge[] {
-  return specifiers(tree.code(file)).filter((spec) => spec.startsWith('.') || ABSOLUTE_FILE.test(spec)).map((spec) => (spec.startsWith('.') ? resolveRelative(tree, file, spec) : { spec, target: null, why: 'an absolute file address' }));
+  const code = tree.code(file);
+  const typeOnlyLeft = new Map<string, number>();
+  return specifiers(code).filter((spec) => spec.startsWith('.') || ABSOLUTE_FILE.test(spec)).flatMap((spec): Edge[] => {
+    if (!namesContract(file, spec)) return [spec.startsWith('.') ? resolveRelative(tree, file, spec) : { spec, target: null, why: 'an absolute file address' }];
+    const left = typeOnlyLeft.get(spec) ?? contractTypeImports(code, spec);
+    typeOnlyLeft.set(spec, Math.max(0, left - 1));
+    return left > 0 ? [] : [{ spec, target: null, why: 'the contract declaration file may only be imported with `import type`' }];
+  });
+}
+
+/** The declaration file of the kernel contract, below the project root and next to `src/` (the root of a source tree). */
+const CONTRACT_FILE = '../contracts/kernel.d.mts';
+
+/** Whether `spec`, written exactly as `(../)+contracts/kernel.d.mts`, names the contract declaration file from `file` (a path below the root of the source tree). */
+const namesContract = (file: string, spec: string): boolean => /^(?:\.\.\/)+contracts\/kernel\.d\.mts$/.test(spec) && posix.normalize(posix.join(posix.dirname(file), spec)) === CONTRACT_FILE;
+
+/**
+ * How many times `code` imports `spec` (the contract) as `import type { … } from` or `import type * as x from`. Other forms — `import { type X }`, `import x`, `import 'spec'`, `export type … from` —
+ * are not counted: the first keeps a runtime import under `verbatimModuleSyntax`, which Node would try to load as a module, and the others are no type-only import at all.
+ */
+function contractTypeImports(code: string, spec: string): number {
+  const escaped = spec.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  return [...code.matchAll(new RegExp(String.raw`(?<![\p{L}\p{N}_$.])import\s+type\s+(?:\*\s+as\s+[\p{L}\p{N}_$]+|\{[^{}]*\})\s+from\s*(['"])${escaped}\1`, 'gu'))].length;
 }
 
 /** Every local import of the tree that names no existing file, with the reason (see `edgesOf`). */

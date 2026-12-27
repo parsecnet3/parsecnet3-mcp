@@ -349,6 +349,56 @@ test('локальное ребро: `?`, `#`, процентное кодиро
   });
 });
 
+test('типы контракта: `import type` из contracts/kernel.d.mts — не ребро графа; любой иной импорт этого файла и любой другой путь за пределы дерева — ребро без цели', () => {
+  const contract = '../../contracts/kernel.d.mts';
+  const accepted: Record<string, string> = {
+    'именованные типы': `import type { A, B } from '${contract}';`,
+    'пространство имён': `import type * as Contract from "${contract}";`,
+    'многострочный список': `import type {\n  A,\n  B,\n} from '${contract}';`,
+  };
+  for (const [name, line] of Object.entries(accepted)) {
+    withTree(graphTree({ 'kernel/errors.ts': `${line}\nexport const errors = 1;\n` }), (root) => {
+      const loaded = loadSourceTree(root);
+      assert.deepEqual(edgesOf(loaded, 'kernel/errors.ts'), [], name);
+      assert.deepEqual([...unresolvedEdgeProblems(loaded), ...kernelGraphProblems(loaded)], [], name);
+    });
+  }
+  // Файл в корне дерева достаёт до контракта на один шаг вверх; два шага — уже выход за корень.
+  withTree(graphTree({ 'registry.ts': "import './operations/index.ts';\nimport './operations/bind.ts';\nimport type { A } from '../contracts/kernel.d.mts';\nexport const registry = 1;\n" }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual(unresolvedEdgeProblems(loaded), []);
+    assert.deepEqual(operationsUserProblems(loaded), []);
+  });
+  const refused: Record<string, [string, RegExp]> = {
+    'обычный импорт': [`import { A } from '${contract}';`, /may only be imported with `import type`/],
+    'встроенный type в обычном импорте (остаётся в коде при verbatimModuleSyntax)': [`import { type A } from '${contract}';`, /may only be imported with `import type`/],
+    'импорт ради побочного эффекта': [`import '${contract}';`, /may only be imported with `import type`/],
+    'реэкспорт типа': [`export type { A } from '${contract}';`, /may only be imported with `import type`/],
+    'другой файл в contracts': ["import type { A } from '../../contracts/other.d.mts';", /\.\.\/\.\.\/contracts\/other\.d\.mts names no file of the tree \(leaves the tree\)/],
+    'контракт на уровне дерева': ["import type { A } from '../contracts/kernel.d.mts';", /\.\.\/contracts\/kernel\.d\.mts names no file of the tree/],
+    'лишние шаги вверх': ["import type { A } from '../../../contracts/kernel.d.mts';", /names no file of the tree \(leaves the tree\)/],
+    'путь с «.» внутри': ["import type { A } from '.././../contracts/kernel.d.mts';", /names no file of the tree/],
+  };
+  for (const [name, [line, expected]] of Object.entries(refused)) {
+    withTree(graphTree({ 'kernel/errors.ts': `${line}\nexport const errors = 1;\n` }), (root) => {
+      const loaded = loadSourceTree(root);
+      const problems = unresolvedEdgeProblems(loaded);
+      assert.ok(problems.some((item) => item.startsWith('kernel/errors.ts: ') && expected.test(item)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+      assert.ok(kernelGraphProblems(loaded).some((item) => expected.test(item)), name);
+    });
+  }
+  // Один `import type` не покрывает второй, обычный, импорт того же файла: ребро без цели остаётся ровно одно.
+  withTree(graphTree({ 'kernel/errors.ts': `import type { A } from '${contract}';\nimport { B } from '${contract}';\nexport const errors = 1;\n` }), (root) => {
+    const edges = edgesOf(loadSourceTree(root), 'kernel/errors.ts');
+    assert.equal(edges.length, 1);
+    assert.equal(edges[0]?.target, null);
+  });
+  // Комментарий и строка не заменяют импорт: упоминание `import type` в комментарии не засчитывается.
+  withTree(graphTree({ 'kernel/errors.ts': `// import type { A } from '${contract}';\nimport { B } from '${contract}';\nexport const errors = 1;\n` }), (root) => {
+    assert.equal(edgesOf(loadSourceTree(root), 'kernel/errors.ts')[0]?.target, null);
+  });
+});
+
 /** Дерево, в котором в тексте одного файла заменена строка: в памяти, ничего не записывается и не копируется (настоящий `src/` только читается). */
 function replacedIn(base: SourceTree, file: string, from: string, to: string): SourceTree {
   assert.ok(base.code(file).includes(from), `${file}: ${from}`);

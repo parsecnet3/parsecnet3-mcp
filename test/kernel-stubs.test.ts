@@ -139,10 +139,12 @@ test('модули ядра и индекс не имеют побочных э�
 });
 
 test('реестр и shared импортируют только допустимое', async () => {
-  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts (shared — по-прежнему ничего)
-  for (const [f, allowed] of [['kernel/shared.ts', []], ['registry.ts', ['./operations/index.ts', './operations/bind.ts']]]) {
+  // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts (shared — только типы контракта: одна строка `import type`, стираемая до загрузки)
+  const contract = '../../contracts/kernel.d.mts';
+  for (const [f, allowed] of [['kernel/shared.ts', [contract]], ['registry.ts', ['./operations/index.ts', './operations/bind.ts']]]) {
     const code = (await readFile(dir(`../src/${f}`), 'utf8')).replace(/^\s*\/\/.*$/gm, '');
     assert.deepEqual([...code.matchAll(/(?:\bfrom\s+|\bimport\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]), allowed, f);
+    assert.equal([...code.matchAll(/^import type \{[^{}]*\} from '\.\.\/\.\.\/contracts\/kernel\.d\.mts';$/gm)].length, allowed.includes(contract) ? 1 : 0, `${f}: контракт — только import type`);
   }
 });
 
