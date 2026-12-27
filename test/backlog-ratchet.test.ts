@@ -103,6 +103,8 @@ test('only full references are accepted: short names, tags, branches, the revisi
       ['refs/heads/main'], ['refs/tags/v1'], ['v1'], [`${BASE}~1`], [`${BASE}^`], [`${BASE}^{commit}`], [`${BASE}@{0}`], ['refs/remotes/origin/main..HEAD'], ['refs/remotes/origin/ma in'],
       [`${BASE}:${LIST}`], ['refs/remotes/origin/'], ['refs/remotes//origin'], ['refs/remotes/origin/.hidden'], ['refs/remotes/origin/main.lock'], ['refs/remotes/origin/no-such-branch'],
       [sha.slice(0, 12)], [sha.slice(0, 12), 'HEAD'], [BASE, sha.slice(0, 12)], [BASE, 'HEAD~1'], [BASE, `${sha}^`], [BASE, 'refs/heads/feature'], [BASE, 'v1'], [BASE, 'refs/tags/v1'],
+      ['refs/remotes/origin/a*b'], ['refs/remotes/origin/a?b'], ['refs/remotes/origin/a[b'], ['refs/remotes/origin/a\\b'], ['refs/remotes/origin/a\tb'], ['refs/remotes/origin/a\u00a0b'],
+      ['refs/remotes/origin/@{u}'], ['refs/remotes/origin/main\n'], ['refs/remotes/origin/-x'], [BASE, 'HEAD '], [BASE, ' HEAD'],
       [BASE, 'HEAD', 'extra'],
     ];
     for (const args of refused) {
@@ -133,6 +135,65 @@ test('a tag named like the target branch does not change the base: `origin/main`
       assert.equal(result.code, 2, `${JSON.stringify(args)}: ${result.stderr}`);
     }
   } finally { removeTempDir(repository); }
+});
+
+test('a reference is looked up under its exact name only: a tag that holds the name of a missing remote-tracking reference is not that reference', () => {
+  withRepository({ [LIST]: list('a', 'c') }, { [LIST]: list('a', 'b', 'c') }, (repository) => {
+    const absent = 'refs/remotes/origin/absent';
+    git(repository, ['tag', absent, 'feature']);
+    assert.equal(git(repository, ['rev-parse', '--verify', `${absent}^{commit}`]), git(repository, ['rev-parse', 'feature']), 'the lookup rules of git do find the tag (refs/tags/refs/remotes/origin/absent)');
+    const result = ratchet(repository, absent, 'HEAD');
+    assert.equal(result.code, 2, result.stderr);
+    assert.match(result.stderr, /does not exist/);
+    assert.equal(ratchet(repository, 'refs/tags/refs/remotes/origin/absent', 'HEAD').code, 2, 'and the tag name itself is not a remote-tracking reference');
+    assert.equal(ratchet(repository, BASE, 'HEAD').code, 1, 'the real reference is still read');
+  });
+});
+
+test('a commit id must be the id of this repository and must resolve to itself: a tag or a branch named like an id is never taken for it', () => {
+  withRepository({ [LIST]: list('a', 'c') }, { [LIST]: list('a', 'b', 'c') }, (repository) => {
+    const head = git(repository, ['rev-parse', 'HEAD']);
+    const base = git(repository, ['rev-parse', 'main']);
+    const sixtyFour = 'f'.repeat(64);
+    const fortyHex = 'e'.repeat(40);
+    assert.equal(git(repository, ['rev-parse', '--show-object-format']), 'sha1', 'the synthetic repositories use SHA-1');
+    // A 64-digit tag in a SHA-1 repository: the length is not the one of the hash, so no lookup is made at all.
+    git(repository, ['tag', sixtyFour, 'main']);
+    for (const args of [[sixtyFour, head], [BASE, sixtyFour]]) {
+      const result = ratchet(repository, ...args);
+      assert.equal(result.code, 2, `${JSON.stringify(args)}: ${result.stderr}`);
+      assert.match(result.stderr, /not a full commit id of this repository/);
+    }
+    // A 40-digit id that is not an object of the repository, and a tag of that name: the id wins in git, and a commit that does not exist is refused.
+    git(repository, ['tag', fortyHex, 'main']);
+    const missing = ratchet(repository, BASE, fortyHex);
+    assert.equal(missing.code, 2, missing.stderr);
+    assert.match(missing.stderr, /is not the id of a commit/);
+    // A tag that is named like the id of the HEAD commit but points to the base commit: git prefers the id, and so does the check (the head is the head, the list is the head list).
+    git(repository, ['tag', head, 'main']);
+    assert.equal(git(repository, ['rev-parse', '--verify', '--quiet', `${head}^{commit}`]), head, 'git prefers the id to the tag of that name');
+    const same = ratchet(repository, BASE, head);
+    assert.equal(same.code, 1, `the head list holds b: ${same.stderr}`);
+    // The same tag as the base: the base is the commit of that id (the head commit, whose list holds b), not the commit that the tag points to.
+    const asBase = ratchet(repository, head, head);
+    assert.equal(asBase.code, 0, asBase.stderr);
+    assert.match(asBase.stdout, /all in the list of [0-9a-f]{40} \(3\)/);
+    assert.equal(ratchet(repository, base, head).code, 1, 'an ordinary full commit id');
+  });
+});
+
+test('every reference name that git accepts is accepted when it exists: = + # and non-ASCII characters; a name that does not exist is still refused', () => {
+  withRepository({ [LIST]: list('a', 'c') }, { [LIST]: list('a', 'b', 'c') }, (repository) => {
+    for (const branch of ['release/rc=2', 'release/a+b', 'release/c#d', 'release/ветка', 'release/ünï', 'release/v1.2.3', 'release/a,b', 'release/a_b-c']) {
+      const name = `refs/remotes/origin/${branch}`;
+      assert.equal(spawnSync('git', ['check-ref-format', name]).status, 0, `${name}: git accepts it`);
+      git(repository, ['update-ref', name, 'refs/heads/main']);
+      const result = ratchet(repository, name, 'HEAD');
+      assert.equal(result.code, 1, `${name}: ${result.stderr}`);
+      assert.ok(result.stderr.includes(`src/b.ts is not in the list of ${name}`), result.stderr);
+      assert.equal(ratchet(repository, `${name}x`, 'HEAD').code, 2, `${name}x does not exist`);
+    }
+  });
 });
 
 test('outside a repository the check cannot run (exit 2)', () => {

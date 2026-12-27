@@ -4,10 +4,14 @@
 // Usage: node scripts/check-backlog-ratchet.ts [BASE_REF [HEAD_REF]]   (defaults when an argument is not passed: refs/remotes/origin/main, HEAD)
 //
 // References. A name such as `origin/main` is ambiguous: a TAG of that name wins over the remote branch, and anyone who can push a tag could then point the base at an old commit.
-// So the base is accepted only as a full remote-tracking reference (`refs/remotes/...`) or as a full commit id (40 or 64 hexadecimal digits); the head only as a full commit id or as
-// the literal `HEAD` (the default for a manual run; git reads it from `.git/HEAD` before any other name, so no tag or branch can take its place). Short names, tags (`refs/tags/...`),
-// branches (`refs/heads/...`), and the revision syntax (`~`, `^`, `@{`, `..`, `:`) are refused (exit 2). The commit is resolved with
-// `git rev-parse --verify --quiet --end-of-options <ref>^{commit}` and nothing else.
+// So the base is accepted only as a full remote-tracking reference (`refs/remotes/...`) or as a full commit id; the head only as a full commit id or as the literal `HEAD` (the default
+// for a manual run; git reads it from `.git/HEAD` before any other name, so no tag or branch can take its place). Short names, tags (`refs/tags/...`), branches (`refs/heads/...`) and
+// the revision syntax (`~`, `^`, `@{`, `..`, `:`) are refused (exit 2).
+//  - A reference: it must be a valid full reference name (`git check-ref-format`, which also refuses spaces, control characters and the revision syntax; every name that git accepts is
+//    accepted, `release/rc=2` or a non-ASCII branch name included), must exist under exactly that name (`git show-ref --verify`: no search through `refs/tags/`, `refs/heads/`, ...,
+//    so a tag `refs/tags/refs/remotes/origin/x` is not the reference `refs/remotes/origin/x`), and is then resolved with `git rev-parse --verify --end-of-options <ref>^{commit}`.
+//  - A commit id: its length must be the one of the hash of the repository (40 for SHA-1, 64 for SHA-256; `git rev-parse --show-object-format`), and the commit that it resolves to must
+//    have exactly that id, so a tag or a branch that is named like an id is never taken for it (git prefers the id; a name of the wrong length is refused before any lookup).
 //
 // The lists are read from the commits (`git show <commit>:typing-backlog.txt`), not from the work tree; a line is trimmed (CRLF and spaces do not matter), a blank line is skipped.
 //
@@ -36,24 +40,40 @@ function git(args: readonly string[]): { readonly status: number; readonly stdou
   return { status: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
 }
 
-const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-/** A full reference: `refs/` and plain name characters; no revision syntax, no `..`, no empty or dotted component, no `.lock`. */
-const isFullReference = (ref: string): boolean => /^refs\/[A-Za-z0-9._+\/-]+$/.test(ref) && !ref.includes('..') && !ref.includes('//') && !ref.endsWith('/') && !ref.endsWith('.lock')
-  && ref.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'));
+const HEX = /^[0-9a-f]+$/;
+/** The length of a full commit id in this repository: 40 for SHA-1, 64 for SHA-256. */
+function idLength(): number {
+  const run = git(['rev-parse', '--show-object-format']);
+  const format = run.stdout.trim();
+  if (run.status !== 0 || (format !== 'sha1' && format !== 'sha256')) throw new Refusal(`cannot tell the hash of the repository (rev-parse --show-object-format): ${run.stderr.trim() || format}`);
+  return format === 'sha1' ? 40 : 64;
+}
 
 /** The commit that a reference names; which references are acceptable depends on the role (see the header). */
 function commitOf(ref: string, role: 'base' | 'head'): string {
   if (ref === '') throw new Refusal('an empty reference was passed; give a full reference (refs/remotes/origin/<branch>) or a full commit id');
   if (ref.startsWith('-')) throw new Refusal(`'${ref}' looks like an option, not a reference`);
-  const accepted = COMMIT_ID.test(ref) || (role === 'base' ? isFullReference(ref) && ref.startsWith('refs/remotes/') : ref === 'HEAD');
-  if (!accepted) {
+  if (/[\s\u0000-\u001f\u007f]/u.test(ref)) throw new Refusal(`'${JSON.stringify(ref)}' holds a space or a control character`);
+
+  if (HEX.test(ref)) {
+    if (ref.length !== idLength()) throw new Refusal(`'${ref}' is not a full commit id of this repository (a hexadecimal id of ${idLength()} digits is expected)`);
+    const run = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+    if (run.status !== 0 || run.stdout.trim() !== ref) throw new Refusal(`'${ref}' is not the id of a commit of this repository`);
+    return ref;
+  }
+  if (role === 'head' ? ref !== 'HEAD' : !ref.startsWith('refs/remotes/')) {
     throw new Refusal(role === 'base'
       ? `'${ref}' is not accepted as the base: give a full remote-tracking reference (refs/remotes/origin/<branch>) or a full commit id; a short name or a tag could name another commit`
       : `'${ref}' is not accepted as the head: give a full commit id, or HEAD`);
   }
+  if (ref !== 'HEAD') {
+    // The refusal of a leading dash is above, so the name cannot be taken for an option (`check-ref-format` has no `--`).
+    if (git(['check-ref-format', ref]).status !== 0) throw new Refusal(`'${ref}' is not a valid full reference name`);
+    if (git(['show-ref', '--verify', '--quiet', '--', ref]).status !== 0) throw new Refusal(`the reference '${ref}' does not exist; fetch the base branch with its history (fetch-depth: 0)`);
+  }
   const run = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   const sha = run.stdout.trim();
-  if (run.status !== 0 || !COMMIT_ID.test(sha)) throw new Refusal(`cannot resolve the commit '${ref}'; fetch the base branch with its history (fetch-depth: 0)`);
+  if (run.status !== 0 || !HEX.test(sha) || sha.length !== idLength()) throw new Refusal(`'${ref}' is not a commit; fetch the base branch with its history (fetch-depth: 0)`);
   return sha;
 }
 
