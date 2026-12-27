@@ -47,9 +47,11 @@ test('package.json: лицензия, закрытый пакет, без runtim
   assert.match(pkg.description,/independent local MCP server/i);
   assert.match(pkg.description,/not affiliated/i);
   for (const name of ['start','typecheck','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
-  // Проверка типов — собственный сценарий проекта на локальном компиляторе из node_modules (не npx): он запускает его на tsconfig.json и не выводит ошибки файлов очереди типизации.
+  // Проверка типов — собственный сценарий проекта на локальном компиляторе из node_modules (не npx): он запускает его на tsconfig.json и не выводит ошибки только тех файлов, что поимённо перечислены в typing-backlog.txt (маски там нет).
   assert.equal(pkg.scripts.typecheck,'node scripts/typecheck.ts','проверка типов — сценарий проекта, компилятор локальный из node_modules, не npx');
   assert.match(await read('scripts/typecheck.ts'),/^import ts from 'typescript';$/m,'сценарий берёт локальный пакет typescript');
+  assert.match(await read('scripts/typecheck.ts'),/runTypecheck\(.*, ts\)/,'сценарий запускает общую проверку scripts/lib/typecheck.ts с локальным компилятором');
+  assert.doesNotMatch(await read('tsconfig.json'),/"exclude"/,'очередь типизации — typing-backlog.txt, а не маска в tsconfig.json');
   // Одна проверенная маска на оба расширения в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).
   for (const [name,mask] of Object.entries(CONTOUR_MASKS)) assert.ok(pkg.scripts[name].includes(`"${mask}"`),`${name}: маска ${mask}`);
   assert.doesNotMatch(pkg.scripts.test,/test\/sdk|test\/docs|test\/excerpts/,'основной контур не загружает второй контур и контур документации');

@@ -9,7 +9,7 @@ import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts'
 import { KERNEL_ENTRY, KERNEL_FLAGS, SERVER_FILE, SOURCE_DIR, call, runKernelStdio } from '../acceptance/helpers/kernel-stdio.ts';
 import { OBSERVER_FILE } from '../acceptance/helpers/observed-child.ts';
 
-// `acceptance/helpers/kernel-stdio.ts` is still untyped (see the backlog in tsconfig.json); this is the shape of the parts of it that this test uses.
+// `acceptance/helpers/kernel-stdio.ts` is still untyped (see typing-backlog.txt); this is the shape of the parts of it that this test uses.
 interface KernelStdioIo { send(message: ReturnType<typeof call>): void; read(id: number): Promise<{ readonly result?: unknown }> }
 interface KernelStdioLaunch { readonly args: readonly string[]; readonly script?: string; readonly flags?: readonly string[]; readonly exchange?: (io: KernelStdioIo) => Promise<void> }
 interface KernelStdioRun { readonly code: number | null; readonly stderr: string; readonly observer: { readonly attempts: number } }

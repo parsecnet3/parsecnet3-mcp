@@ -110,7 +110,9 @@ test('контракт: contracts/kernel.d.mts объявляет каждый �
   const declared = new Set([...text.matchAll(/^export declare (?:function|const|class) (\w+)/gm)].map((m) => m[1]));
   for (const name of Object.keys(kernel)) assert.ok(declared.has(name), `kernel.d.mts не объявляет ${name}`);
   // Node снимает типы и проверяет синтаксис: это единственная доступная без сторонних пакетов проверка файла объявлений
-  const mod = await import('../contracts/kernel.d.mts');
+  // (путь в переменной: проверка типов не видит в нём импорта файла объявлений и не выдаёт диагностику без файла, которую нельзя отнести к очереди)
+  const declarationFile: string = '../contracts/kernel.d.mts';
+  const mod = await import(declarationFile);
   assert.deepEqual(Object.keys(mod), []);
   for (const type of ['Operation', 'RecordType', 'FieldDecl', 'WireField', 'ManagedSlot', 'Parsed', 'Absent', 'KernelError', 'FrameContext', 'Binding', 'XmlNode',
     'QName', 'XmlBudget', 'SoapBudget', 'Budgets', 'ToolResult', 'Present', 'AbsentBranch', 'Fragment', 'Failure', 'RefKind', 'Effect', 'Risk', 'ExecutorDeps',

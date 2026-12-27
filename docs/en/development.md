@@ -9,7 +9,7 @@ Run `npm ci --ignore-scripts` once in a fresh checkout: it installs the type che
 | Command | Purpose |
 |---|---|
 | `npm start` | Start the stdio process; for a manual pipe or MCP host invoke `node src/server.ts` directly to avoid launcher output |
-| `npm run typecheck` | Strict type check (`tsc --noEmit` through `scripts/typecheck.ts`) of the typed TypeScript files; the files of the typing backlog are not reported; nothing is built or written |
+| `npm run typecheck` | Strict type check (`tsc --noEmit` through `scripts/typecheck.ts`) of the typed TypeScript files; the files named in `typing-backlog.txt` are not reported; nothing is built or written |
 | `npm test` | Run the standard test suite (`test/*.test.mjs` and `test/*.test.ts`) |
 | `npm run test:acceptance` | Run acceptance checks (`acceptance/*.test.mjs` and `acceptance/*.test.ts`) |
 | `npm run test:sdk` | Compare with trusted local SDK files; separate from public CI |
@@ -19,7 +19,7 @@ Run `npm ci --ignore-scripts` once in a fresh checkout: it installs the type che
 
 ## Native TypeScript
 
-The project moves to TypeScript that Node.js 26.14.0 runs directly: no build step, no `dist`, no loader (see the [decision](../adr/0007-native-typescript.en.md)). New code and new tests are `.ts` files; imports of `.ts` modules carry the extension and type-only imports use `import type`. Only syntax that can be erased is allowed (no `enum`, `namespace` or parameter properties), `any` and the suppression comments for the type checker are not used. Node.js strips the types without checking them, so `npm run typecheck` is the gate for types. Not yet done: the files renamed from `.mjs` are still plain JavaScript without type annotations; they are listed in `exclude` of `tsconfig.json` (the typing backlog), `npm run typecheck` does not report them, and later steps type them one group at a time. The entry is `src/server.ts`. A module exists in one extension only: the same name as `.mjs` and `.ts` is refused by the checks, never resolved by choice. The test contours take both `*.test.mjs` and `*.test.ts`; a mask that matches nothing fails the release check.
+The project moves to TypeScript that Node.js 26.14.0 runs directly: no build step, no `dist`, no loader (see the [decision](../adr/0007-native-typescript.en.md)). New code and new tests are `.ts` files; imports of `.ts` modules carry the extension and type-only imports use `import type`. Only syntax that can be erased is allowed (no `enum`, `namespace` or parameter properties), `any` and the suppression comments for the type checker are not used. Node.js strips the types without checking them, so `npm run typecheck` is the gate for types. Not yet done: the files renamed from `.mjs` are still plain JavaScript without type annotations; they are named one by one in `typing-backlog.txt` (the typing backlog; it has no masks, so a new file is never covered), `npm run typecheck` does not report their diagnostics and reports everything else, and each later step types its files, removes them from the list and makes `npm run typecheck` green without hiding them. The entry is `src/server.ts`. A module exists in one extension only: the same name as `.mjs` and `.ts` is refused by the checks, never resolved by choice. The test contours take both `*.test.mjs` and `*.test.ts`; a mask that matches nothing fails the release check.
 
 ### Supply of the development tools
 

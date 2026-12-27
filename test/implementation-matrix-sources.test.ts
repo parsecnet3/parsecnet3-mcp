@@ -7,7 +7,7 @@ import { REGISTRY } from '../src/registry.ts';
 import { collect, DICTIONARY, listTestFiles, render } from '../scripts/gen-implementation-matrix.ts';
 import { contourFiles, listSourceFiles } from '../scripts/lib/source-files.ts';
 import { linkInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
-// `scripts/gen-implementation-matrix.ts` is still untyped (see the backlog in tsconfig.json); this is the shape of the parts of `collect` that this test uses.
+// `scripts/gen-implementation-matrix.ts` is still untyped (see typing-backlog.txt); this is the shape of the parts of `collect` that this test uses.
 interface MatrixRow { readonly name: string; readonly module: string | null; readonly tests: number }
 interface CollectOptions { readonly lang: 'en' | 'ru'; readonly registry: readonly unknown[]; readonly root: URL; readonly referenceExists: (name: string) => Promise<boolean>; readonly tests?: readonly string[] }
 const collectRows = collect as unknown as (options: CollectOptions) => Promise<MatrixRow[]>;

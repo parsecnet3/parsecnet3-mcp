@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
-import { basename, dirname, join, posix } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { copyRegularFiles, insideTemp, linkInside, makeTempDir, mkdirInside, removeInside, removeTempDir, trackedFilesOf, withTempTree, writeInside } from './helpers/temp-tree.ts';
@@ -175,11 +175,9 @@ const DIRECT_IMPORT = /import\s*\{[^}]*\b(?:cpSync|cp|copyFile|copyFileSync|writ
 
 test('другие тесты `.ts` не пишут и не копируют файлы напрямую: запись — через test/helpers/temp-tree.ts, который проверяет реальный путь; рабочая копия проекта нигде не копируется', () => {
   const directory = fileURLToPath(new URL('./', import.meta.url));
-  // The tests of the typing backlog (`exclude` of tsconfig.json) are older code that still writes directly; the rule binds the typed tests and shrinks the exemption with the backlog.
-  const config: unknown = JSON.parse(readFileSync(new URL('../tsconfig.json', import.meta.url), 'utf8'));
-  const listed = typeof config === 'object' && config !== null && 'exclude' in config && Array.isArray(config.exclude) ? config.exclude : [];
-  const backlog = listed.filter((entry): entry is string => typeof entry === 'string');
-  const tests = readdirSync(directory).filter((name) => name.endsWith('.test.ts') && name !== 'temp-tree.test.ts' && !backlog.some((pattern) => posix.matchesGlob(`test/${name}`, pattern))).sort();
+  // The tests of the typing backlog (typing-backlog.txt) are older code that still writes directly; the rule binds the typed tests and shrinks the exemption with the backlog.
+  const backlog = new Set(readFileSync(new URL('../typing-backlog.txt', import.meta.url), 'utf8').split('\n'));
+  const tests = readdirSync(directory).filter((name) => name.endsWith('.test.ts') && name !== 'temp-tree.test.ts' && !backlog.has(`test/${name}`)).sort();
   assert.ok(['source-gates.test.ts', 'source-files.test.ts', 'dependency-policy.test.ts', 'test-contours.test.ts'].every((name) => tests.includes(name)), `тесты найдены: ${tests.join(', ')}`);
   const violations: string[] = [];
   for (const name of tests) {
