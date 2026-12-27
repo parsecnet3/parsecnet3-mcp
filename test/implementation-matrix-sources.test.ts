@@ -1,12 +1,16 @@
-// Генератор матрицы реализации в двух расширениях (scripts/gen-implementation-matrix.mjs, scripts/lib/registry-view.mjs): тесты `*.test.mjs` и `*.test.ts` учитываются,
+// Генератор матрицы реализации в двух расширениях (scripts/gen-implementation-matrix.ts, scripts/lib/registry-view.ts): тесты `*.test.mjs` и `*.test.ts` учитываются,
 // ровно один существующий файл на имя; путь модуля операции — путь файла, который существует (`.mjs` или `.ts`), несуществующий путь не печатается.
 // Деревья синтетические, во временном каталоге теста; имена операций берутся из реестра, в тексте теста не перечисляются.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { REGISTRY } from '../src/registry.mjs';
-import { collect, DICTIONARY, listTestFiles, render } from '../scripts/gen-implementation-matrix.mjs';
+import { REGISTRY } from '../src/registry.ts';
+import { collect, DICTIONARY, listTestFiles, render } from '../scripts/gen-implementation-matrix.ts';
 import { contourFiles, listSourceFiles } from '../scripts/lib/source-files.ts';
 import { linkInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
+// `scripts/gen-implementation-matrix.ts` is still untyped (see the backlog in tsconfig.json); this is the shape of the parts of `collect` that this test uses.
+interface MatrixRow { readonly name: string; readonly module: string | null; readonly tests: number }
+interface CollectOptions { readonly lang: 'en' | 'ru'; readonly registry: readonly unknown[]; readonly root: URL; readonly referenceExists: (name: string) => Promise<boolean>; readonly tests?: readonly string[] }
+const collectRows = collect as unknown as (options: CollectOptions) => Promise<MatrixRow[]>;
 const rootUrl = (root: string): URL => new URL(`file:///${root.replaceAll('\\', '/')}/`);
 const [first, second] = REGISTRY;
 assert.ok(first !== undefined && second !== undefined);
@@ -35,7 +39,7 @@ test('учёт тестов: один и тот же тест или помощ�
 test('матрица на синтетическом корне: упоминание в `.test.ts` считается, путь модуля — файла `.ts` или `.mjs`, который существует', async () => {
   const files = { [`src/operations/${a}.ts`]: '', [`src/operations/${b}.mjs`]: '', 'test/mention.test.ts': `// ${a}\n`, 'acceptance/mention.test.mjs': `// ${a} and ${b}\n`, 'test/implementation-matrix.test.ts': `// ${b}\n` };
   await withTree(files, async (root) => {
-    const rows = await collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true });
+    const rows = await collectRows({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true });
     const byName = new Map(rows.map((row) => [row.name, row]));
     const rowA = byName.get(a);
     const rowB = byName.get(b);
@@ -48,8 +52,8 @@ test('матрица на синтетическом корне: упомина�
 });
 
 test('матрица: модуль операции отсутствует или есть в двух расширениях — ошибка с именем, страница не строится', async () => {
-  await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '' }, (root) => assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`No module src/operations/${b}\\.\\(mjs\\|ts\\)`)));
-  await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '', [`src/operations/${a}.mjs`]: '', [`src/operations/${b}.ts`]: '' }, (root) => assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`The module src/operations/${a} exists in two extensions: src/operations/${a}\\.mjs \\+ src/operations/${a}\\.ts`)));
+  await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '' }, (root) => assert.rejects(collectRows({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`No module src/operations/${b}\\.\\(mjs\\|ts\\)`)));
+  await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '', [`src/operations/${a}.mjs`]: '', [`src/operations/${b}.ts`]: '' }, (root) => assert.rejects(collectRows({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`The module src/operations/${a} exists in two extensions: src/operations/${a}\\.mjs \\+ src/operations/${a}\\.ts`)));
 });
 
 test('область (`test`, `acceptance`, `src`) — ссылка или junction за пределы проекта: матрица, перечислитель и маска контура отказывают одинаково, внешние файлы не учитываются', async (t) => {
@@ -64,7 +68,7 @@ test('область (`test`, `acceptance`, `src`) — ссылка или junct
         assert.throws(() => listSourceFiles(root, { area }), message, `перечислитель: ${area}`);
         assert.throws(() => contourFiles(root, `${area}/*.test.{mjs,ts}`), message, `маска контура: ${area}`);
         if (area !== 'src') assert.throws(() => listTestFiles(rootUrl(root)), message, `матрица, учёт тестов: ${area}`);
-        else await assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true, tests: [] }), message, 'матрица, путь модуля операции');
+        else await assert.rejects(collectRows({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true, tests: [] }), message, 'матрица, путь модуля операции');
       });
     });
   }

@@ -10,14 +10,14 @@ PowerShell:
 
 ```powershell
 node --version
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Other systems:
 
 ```sh
 node --version
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Expect `v26.14.0`, then one JSON line with `selected: []`, `rows: []`, `requiresPin: false`, and `delta: null`. This is a preview of SDK operations, not a list of tools: the example’s local `matrix_status` is not shown.
@@ -33,13 +33,13 @@ $requests = @(
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"matrix_status","arguments":{}}}'
 )
-$requests | node src/server.mjs --config=examples/offline.json
+$requests | node src/server.ts --config=examples/offline.json
 ```
 
 Other systems:
 
 ```sh
-node src/server.mjs --config=examples/offline.json <<'MCP'
+node src/server.ts --config=examples/offline.json <<'MCP'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline-smoke","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
@@ -65,13 +65,13 @@ For authenticated reads instead, copy [the HTTPS template](../../examples/https-
 PowerShell:
 
 ```powershell
-node src/server.mjs '--config=C:\path\to\settings.json' --preview
+node src/server.ts '--config=C:\path\to\settings.json' --preview
 ```
 
 Other systems:
 
 ```sh
-node src/server.mjs --config=/path/to/settings.json --preview
+node src/server.ts --config=/path/to/settings.json --preview
 ```
 
 The exact-name example selects only `GetVersion` and needs no pin. With the HTTPS template, review the three selected names (`GetOrgUnit`, `GetOrgUnitsHierarhy`, `GetRootOrgUnit`) and replace the placeholder `expect-selection` with the full `hash`. Preview does not validate the pin or connect. Once reviewed, use [MCP host setup](clients.md) and follow all pages of the tool list.

@@ -1,4 +1,4 @@
-// Шлюзы гигиены исходников на синтетических деревьях `.ts` (test/hygiene.test.mjs, test/kernel-hygiene.test.mjs, test/operations-graph.test.mjs читают src/ через общие правила
+// Шлюзы гигиены исходников на синтетических деревьях `.ts` (test/hygiene.test.ts, test/kernel-hygiene.test.ts, test/operations-graph.test.ts читают src/ через общие правила
 // test/helpers/source-gates.ts). Здесь доказано, что нарушение в файле `.ts` ловится так же, как в `.mjs`, что чистое дерево проходит и что модуль в двух расширениях — отказ.
 // Нарушения собираются во временном каталоге теста; в дерево проекта ничего не пишется.
 import assert from 'node:assert/strict';
@@ -356,13 +356,13 @@ function replacedIn(base: SourceTree, file: string, from: string, to: string): S
   return { root: base.root, files: base.files, read: (name) => swap(name, base.read(name)), code: (name) => swap(name, base.code(name)) };
 }
 
-test('настоящий src/ в памяти с подменой расширения в импортах без создания файлов (`bind`: ../kernel/operation.ts, индекс ядра: ./errors.ts) отвергается обоими графами; на диск ничего не пишется', () => {
+test('настоящий src/ в памяти с подменой расширения в импортах без создания файлов (`bind`: ../kernel/operation.mjs, индекс ядра: ./errors.mjs) отвергается обоими графами; на диск ничего не пишется', () => {
   const real = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
   assert.deepEqual([...operationsServiceEdgeProblems(real), ...kernelGraphProblems(real)], [], 'без правок чисто');
-  const bound = replacedIn(real, 'operations/bind.mjs', "'../kernel/operation.mjs'", "'../kernel/operation.ts'");
-  assert.ok(operationsServiceEdgeProblems(bound).some((line) => /operations\/bind\.mjs: imports/.test(line)), operationsServiceEdgeProblems(bound).join(' | '));
-  const indexed = replacedIn(real, 'kernel/index.mjs', "'./errors.mjs'", "'./errors.ts'");
-  assert.ok(kernelGraphProblems(indexed).some((line) => /kernel\/index\.mjs: \.\/errors\.ts names no file/.test(line)), kernelGraphProblems(indexed).join(' | '));
+  const bound = replacedIn(real, 'operations/bind.ts', "'../kernel/operation.ts'", "'../kernel/operation.mjs'");
+  assert.ok(operationsServiceEdgeProblems(bound).some((line) => /operations\/bind\.ts: imports/.test(line)), operationsServiceEdgeProblems(bound).join(' | '));
+  const indexed = replacedIn(real, 'kernel/index.ts', "'./errors.ts'", "'./errors.mjs'");
+  assert.ok(kernelGraphProblems(indexed).some((line) => /kernel\/index\.ts: \.\/errors\.mjs names no file/.test(line)), kernelGraphProblems(indexed).join(' | '));
 });
 
 test('вызов `import(`, `eval(` и `new Function(` ловится и с комментарием между именем и скобкой (однострочным до конца строки и блочным); прежнее правило такую запись пропускало', () => {

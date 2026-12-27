@@ -6,6 +6,10 @@ All notable changes are documented here. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+### Changed
+
+- The server is now TypeScript run directly by the pinned Node.js 26.14.0 (erased types, no build). **The launch path changes from `src/server.mjs` to `src/server.ts`**: update the `args` of the MCP host configuration. Command-line options, the JSON settings, the protocol, the tool list and schemas, and the selection pins are unchanged. / Сервер теперь написан на TypeScript и исполняется закреплённым Node.js 26.14.0 напрямую (типы стираются, сборки нет). **Путь запуска меняется с `src/server.mjs` на `src/server.ts`**: обновите `args` в настройках MCP-хоста. Параметры командной строки, JSON настроек, протокол, список инструментов и схемы, закрепления выбора не меняются.
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed

@@ -120,13 +120,13 @@ From the project directory, preview it with Node.js 26.14.0.
 PowerShell:
 
 ```powershell
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Other systems:
 
 ```sh
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 </details>

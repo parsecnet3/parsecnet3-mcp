@@ -120,13 +120,13 @@
 PowerShell:
 
 ```powershell
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Другие системы:
 
 ```sh
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 </details>

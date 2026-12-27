@@ -29,7 +29,7 @@ npm run release:check
 
 Two CI jobs run on every pull request, and on pushes to `main`:
 
-- **`hygiene`** (Ubuntu) runs `node scripts/release-check.mjs --skip-tests`: the audit of the tree (private markers, internal labels, line endings), the required files, the package links and the generated pages. On a pull request it also runs the DCO check, `bash scripts/check-dco.sh <base> <head>`, which requires a `Signed-off-by: Name <email>` line in every non-merge commit of the pull request. To repair a missing sign-off, run `git rebase --signoff origin/main` (or `git commit -s --amend` for the last commit) and push the branch again.
+- **`hygiene`** (Ubuntu) runs `node scripts/release-check.ts --skip-tests`: the audit of the tree (private markers, internal labels, line endings), the required files, the package links and the generated pages. On a pull request it also runs the DCO check, `bash scripts/check-dco.sh <base> <head>`, which requires a `Signed-off-by: Name <email>` line in every non-merge commit of the pull request. To repair a missing sign-off, run `git rebase --signoff origin/main` (or `git commit -s --amend` for the last commit) and push the branch again.
 - **`checks`** (Ubuntu and Windows) checks the dependency policy (`node scripts/check-dependency-policy.ts`, before anything is installed), installs the development tools with `npm ci --ignore-scripts`, then runs `npm run typecheck`, `npm run test`, `npm run test:acceptance`, `npm run docs:check` and `npm run release:check`, with `REQUIRE_LOOPBACK_TLS=1`.
 
 A pull request is merged only when both jobs have passed. Pull requests are merged with **squash**: the branch becomes one commit on `main`, so keep the pull request title in the Conventional Commits form.
@@ -69,7 +69,7 @@ npm run release:check
 
 На каждый PR, а также на пуши в `main`, запускаются две задачи CI:
 
-- **`hygiene`** (Ubuntu) выполняет `node scripts/release-check.mjs --skip-tests`: аудит дерева (частные маркеры, внутренние метки, окончания строк), обязательные файлы, ссылки пакета и сгенерированные страницы. Для PR дополнительно запускается проверка DCO, `bash scripts/check-dco.sh <база> <голова>`: в каждом не-merge коммите PR должна быть строка `Signed-off-by: Имя <email>`. Чтобы добавить пропущенную отметку, выполните `git rebase --signoff origin/main` (или `git commit -s --amend` для последнего коммита) и отправьте ветку заново.
+- **`hygiene`** (Ubuntu) выполняет `node scripts/release-check.ts --skip-tests`: аудит дерева (частные маркеры, внутренние метки, окончания строк), обязательные файлы, ссылки пакета и сгенерированные страницы. Для PR дополнительно запускается проверка DCO, `bash scripts/check-dco.sh <база> <голова>`: в каждом не-merge коммите PR должна быть строка `Signed-off-by: Имя <email>`. Чтобы добавить пропущенную отметку, выполните `git rebase --signoff origin/main` (или `git commit -s --amend` для последнего коммита) и отправьте ветку заново.
 - **`checks`** (Ubuntu и Windows) проверяет политику зависимостей (`node scripts/check-dependency-policy.ts`, до любой установки), ставит инструменты разработки через `npm ci --ignore-scripts`, затем выполняет `npm run typecheck`, `npm run test`, `npm run test:acceptance`, `npm run docs:check` и `npm run release:check` при `REQUIRE_LOOPBACK_TLS=1`.
 
 PR сливается, только когда обе задачи прошли. PR сливаются через **squash**: ветка становится одним коммитом в `main`, поэтому оформляйте заголовок PR по Conventional Commits.

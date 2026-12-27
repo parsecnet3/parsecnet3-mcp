@@ -1,4 +1,4 @@
-// Аудит публичного дерева знает файлы `.ts` так же, как `.mjs` (scripts/lib/public-audit.mjs): нарушение в файле `.ts` и в имени пути ловится, чистый `.ts` проходит, lock-файл npm
+// Аудит публичного дерева знает файлы `.ts` так же, как `.mjs` (scripts/lib/public-audit.ts): нарушение в файле `.ts` и в имени пути ловится, чистый `.ts` проходит, lock-файл npm
 // не принимается за метку пакета работ, а ссылка-файл `.git` рабочего дерева Git не считается частью публикации. Нарушения собираются из фрагментов, чтобы в этом файле их не было.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir, removeInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
-import { auditFiles, auditPaths, auditTree, isTextPath, walkTree } from '../scripts/lib/public-audit.mjs';
+import { auditFiles, auditPaths, auditTree, isTextPath, walkTree } from '../scripts/lib/public-audit.ts';
 
 const glue = (...parts: string[]): string => parts.join('');
 const repository = fileURLToPath(new URL('../', import.meta.url));

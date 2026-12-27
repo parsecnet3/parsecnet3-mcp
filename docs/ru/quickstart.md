@@ -10,14 +10,14 @@ PowerShell:
 
 ```powershell
 node --version
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Другие системы:
 
 ```sh
 node --version
-node src/server.mjs --config=examples/offline.json --preview
+node src/server.ts --config=examples/offline.json --preview
 ```
 
 Ожидается `v26.14.0`, затем одна строка JSON с `selected: []`, `rows: []`, `requiresPin: false` и `delta: null`. Это предпросмотр операций SDK, а не список инструментов: локальный `matrix_status` из примера здесь не виден.
@@ -33,13 +33,13 @@ $requests = @(
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"matrix_status","arguments":{}}}'
 )
-$requests | node src/server.mjs --config=examples/offline.json
+$requests | node src/server.ts --config=examples/offline.json
 ```
 
 Другие системы:
 
 ```sh
-node src/server.mjs --config=examples/offline.json <<'MCP'
+node src/server.ts --config=examples/offline.json <<'MCP'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline-smoke","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
@@ -65,13 +65,13 @@ MCP
 PowerShell:
 
 ```powershell
-node src/server.mjs '--config=C:\path\to\settings.json' --preview
+node src/server.ts '--config=C:\path\to\settings.json' --preview
 ```
 
 Другие системы:
 
 ```sh
-node src/server.mjs --config=/path/to/settings.json --preview
+node src/server.ts --config=/path/to/settings.json --preview
 ```
 
 Правило по точному имени выбирает только `GetVersion` и не требует пина. Для шаблона HTTPS проверьте три выбранных имени (`GetOrgUnit`, `GetOrgUnitsHierarhy`, `GetRootOrgUnit`) и замените заполнитель `expect-selection` полным `hash`. Предпросмотр не проверяет совпадение пина и не подключается к службе. После проверки [настройте MCP-хост](clients.md) и дочитайте список инструментов до конца.

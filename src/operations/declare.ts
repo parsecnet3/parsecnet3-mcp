@@ -1,0 +1,125 @@
+// Помощники ДЕКЛАРАЦИЙ операций v2.
+// Экспорты: NS, GUID, STRING, BOOLEAN, INT, SHORT, LONG, q, field, record, wire, SESSION_ID, S1_READ, S1_WRITE, S1_DESTRUCTIVE, S1_SECURITY, S1_CREDENTIAL, S1_HARDWARE, S2_SESSION, sessionOpen, BASE64, ANY_TYPE, S3_WRITE, PERSON_EDIT_REF, ORG_UNIT_EDIT_REF, consumeEdit (BASE64…consumeEdit — записи по ключу редактирования; S1_WRITE, S1_DESTRUCTIVE, S1_SECURITY, S1_CREDENTIAL, S1_HARDWARE — профили S1-записей разных классов риска; S2_SESSION и sessionOpen — операторские сеансы).
+// Потребляет: ничего (чистые литералы, ввода-вывода нет).
+// Дополнительные экспорты: S3_SECURITY, COMPONENT_KEY_HISTORY_WARNING и профили S2/S3: S3_CLOSE, S2_SECURITY, S2_DESTRUCTIVE, S2_OPEN_EDIT, S2_OPEN_REPORT.
+// Декларация операции — замороженные ДАННЫЕ по контракту исполнителя операций (`OperationSpec` без `wsdl` и `codecs`): диапазоны WSDL подставляет реестр из собственной записи, общую таблицу кодеков — operations/bind.ts.
+// Поэтому модуль операции не импортирует реестр и ядро (нет цикла) и не содержит XML, адреса, поиска ссылок и ключей. Порядок полей запроса — порядок `xs:sequence` WSDL; минимум/максимум
+// и nillable — из WSDL, а не из удобства: сверяет test/operations-contract.test.ts независимым разбором строк WSDL.
+// ЕДИНЫЙ порядок ключей `declaration` (закреплён test/operations-declaration-shape.test.ts, та же таблица — в docs/adding-operations.md, шаг 3). Профиль (группа 3) всегда берётся из общих
+// констант ниже спредом и лишь точечно уточняется (`effect`, `changesData`, `refs`); литералы `risk`/`sessionClass`/`internalDeps` в модулях операций запрещены.
+//   № | группа        | ключи                                                          | как задаётся
+//   1 | имя           | name, titleStem, description                                   | литералы модуля
+//   2 | метки         | domain, data                                                   | литералы модуля (совпадают со строкой REVISION)
+//   3 | профиль       | risk, sessionClass, effect, changesData, refs, internalDeps    | `...S1_READ`/`S1_WRITE`/…/`S2_*`/`S3_*`, затем при необходимости `effect`, `changesData`, `refs`
+//   4 | провод        | request, response, projection                                  | `...wire(имя, поля, тип)` (при необходимости затем собственный `projection`) либо `record(…)` ×2 и `projection`
+//   5 | политика      | resultPolicy, paging                                           | литералы модуля
+//   6 | прочее        | lifecycle, check, warnings (именно в этом порядке)             | только где нужно
+// Внутри группы 3 порядок ключей не значим (его задают сами константы); `sessionOpen` возвращает группы 3, 4, 5, 6 уже в этом порядке.
+
+export const NS = 'http://parsec.ru/Parsec3IntergationService';
+const XS = 'http://www.w3.org/2001/XMLSchema';
+const MS = 'http://microsoft.com/wsdl/types/';
+
+const freeze = Object.freeze;
+/** QName: по умолчанию пространство службы; встроенные типы — `q('string', XS)` через константы ниже. */
+export const q = (local, uri = NS) => freeze({ uri, local });
+export const GUID = q('guid', MS);
+export const STRING = q('string', XS);
+export const BOOLEAN = q('boolean', XS);
+export const INT = q('int', XS);
+export const SHORT = q('short', XS);
+export const LONG = q('long', XS);
+export const DATETIME = q('dateTime', XS);
+/** Типы для записей по ключу редактирования: `xs:base64Binary` верхнего уровня (фото) и `xs:anyType` (элемент WSDL без `type`). */
+export const BASE64 = q('base64Binary', XS);
+export const ANY_TYPE = q('anyType', XS);
+
+/** Поле запроса или ответа: `min` — minOccurs (по умолчанию 1), `max` — 1, `nillable` — как в WSDL. */
+export const field = (name, type, { min = 1, nillable = false } = {}) => freeze({ name: q(name), type, min, max: 1, nillable });
+export const record = (local, fields) => freeze({ kind: 'record', name: q(local), base: null, fields: freeze(fields) });
+
+/** Первое поле каждого запроса S1: `sessionID` (публично заменяется ссылкой `sessionRef`, ядро подставляет ключ или выполняет внутренний вход). */
+export const SESSION_ID = field('sessionID', GUID);
+
+/**
+ * Обёртки запроса и ответа по правилу WSDL: элемент запроса `Имя`, элемент ответа `ИмяResponse` с единственным необязательным результатом `ИмяResult` типа `resultType`.
+ * `params` — ВСЕ поля запроса в порядке WSDL, включая `SESSION_ID` первым. Возвращает { request, response, projection } для вставки в декларацию.
+ */
+export function wire(name, params, resultType) {
+  const result = `${name}Result`;
+  return { request: record(name, params), response: record(`${name}Response`, [field(result, resultType, { min: 0 })]), projection: freeze({ result, replace: freeze([]) }) };
+}
+
+/** Общее S1-чтение: риск и эффект `read`, `changesData:false`, ссылка сеанса вместо `sessionID`, внутренний вход и закрытие при `--internal-session=allow`. */
+export const S1_READ = freeze({
+  risk: 'read', sessionClass: 'S1', effect: 'read', changesData: false,
+  refs: freeze([freeze({ arg: 'sessionRef', wire: 'sessionID', kind: 'session' })]),
+  internalDeps: freeze(['OpenSession', 'CloseSession']),
+});
+
+/** Общая S1-запись (риск и эффект `write`, `changesData:true`): ссылка и внутренний цикл — как у чтения. Результат — по `resultPolicy` операции; без квитанции исход неизвестен (ядро). */
+export const S1_WRITE = freeze({ ...S1_READ, risk: 'write', effect: 'write', changesData: true });
+/** S1-запись, класс риска и эффект `destructive` (удаление): остальное — как у `S1_WRITE`. */
+export const S1_DESTRUCTIVE = freeze({ ...S1_WRITE, risk: 'destructive', effect: 'destructive' });
+/** S1-запись, меняющая права доступа (риск `security`, эффект `security_write`): остальное — как у `S1_WRITE`, подсказка `destructiveHint` ядра остаётся `false`. */
+export const S1_SECURITY = freeze({ ...S1_WRITE, risk: 'security', effect: 'security_write' });
+/** S1-выдача или генерация реквизитов (риск `security`, эффект `credential_issue`, `changesData:null` — «изменение данных службы документацией не установлено», стандарт §13.3): ссылка и внутренний цикл — как у `S1_WRITE`; все три подсказки ядра (`readOnlyHint`, `idempotentHint`, `destructiveHint`) равны `false`. */
+export const S1_CREDENTIAL = freeze({ ...S1_WRITE, risk: 'security', effect: 'credential_issue', changesData: null });
+/** S1-команда оборудованию (риск и эффект `hardware`, `changesData:true`): остальное — как у `S1_WRITE`; подсказки ядра — `readOnlyHint:false`, `destructiveHint:true`, `openWorldHint:true`. */
+export const S1_HARDWARE = freeze({ ...S1_WRITE, risk: 'hardware', effect: 'hardware' });
+
+/** Бессессионное чтение: один вызов, без ссылок и внутренних операций. */
+export const S0_READ = freeze({ risk: 'read', sessionClass: 'S0', effect: 'read', changesData: false, refs: freeze([]), internalDeps: freeze([]) });
+
+/**
+ * Запись по ключу редактирования (S3): риск и эффект `write`, `changesData:true`, внутреннего цикла и ссылки сеанса нет — операторский сеанс не открывается и в запросе
+ * не передаётся. Ссылку редактирования задаёт операция (`PERSON_EDIT_REF`/`ORG_UNIT_EDIT_REF`); автозакрытие по подтверждённому `Result=0` — `consumeEdit` (только если его обещает PDF, иначе ссылка остаётся).
+ */
+export const S3_WRITE = freeze({ risk: 'write', sessionClass: 'S3', effect: 'write', changesData: true, internalDeps: freeze([]) });
+export const PERSON_EDIT_REF = freeze([freeze({ arg: 'personEditRef', wire: 'personEditSessionID', kind: 'personEdit' })]);
+export const ORG_UNIT_EDIT_REF = freeze([freeze({ arg: 'orgUnitEditRef', wire: 'orgUnitEditSessionID', kind: 'orgUnitEdit' })]);
+export const consumeEdit = (kind, arg) => freeze({ action: 'consume', kind, arg, when: 'Result=0' });
+/** Закрытие сеанса редактирования (S3): профиль `S3_WRITE`, эффект `resource_close`, `changesData:false`; ссылку (`PERSON_EDIT_REF`/`ORG_UNIT_EDIT_REF`) задаёт операция. */
+export const S3_CLOSE = freeze({ ...S3_WRITE, effect: 'resource_close', changesData: false });
+
+/** S3-запись, меняющая права доступа: риск `security`, эффект `security_write`. */
+export const S3_SECURITY = freeze({ ...S3_WRITE, risk: 'security', effect: 'security_write' });
+
+/**
+ * Единое предупреждение в описании четырёх лицензионных операций с необязательным аргументом `componentKey` (LicenseRegisterServer, LicenseRegisterFeatureObject, LicenseGetComponent, LicenseGetComponentInfo).
+ * Проектное решение: защиты отражения значения нет, ключ — обычный аргумент; MCP лишь предупреждает, что переданное значение остаётся вне его контроля.
+ */
+export const COMPONENT_KEY_HISTORY_WARNING = 'Переданный componentKey может сохраниться в истории клиента и журналах хоста.';
+
+/**
+ * Операторские сеансы (набор OpenSession, OpenSessionWithInLocale, ContinueSession, CloseSession). S2 над сеансом: явная ссылка `sessionRef` (без внутреннего цикла), риск `session`, `changesData:false` — как у внутренних
+ * шагов ядра (состояние сеанса — не бизнес-данные); эффект и `lifecycle` задаёт сама операция (`touch` у ContinueSession, `close` вида `session` у CloseSession).
+ */
+export const S2_SESSION = freeze({ risk: 'session', sessionClass: 'S2', changesData: false, refs: S1_READ.refs, internalDeps: freeze([]) });
+
+/** Чтение S2 с обязательным сеансом; у операций над отчётом REPORT_REF связывает отчёт с родителем. */
+export const S2_READ = freeze({ risk: 'read', sessionClass: 'S2', effect: 'read', changesData: false, refs: S1_READ.refs, internalDeps: freeze([]) });
+/** S2-запись по явной ссылке сеанса, подписки: риск `security`, эффект `security_write`, `changesData:true`; остальное — как у `S2_SESSION`. */
+export const S2_SECURITY = freeze({ ...S2_SESSION, risk: 'security', effect: 'security_write', changesData: true });
+/** S2-удаление по явной ссылке сеанса: риск и эффект `destructive`, `changesData:true`; остальное — как у `S2_SESSION`. */
+export const S2_DESTRUCTIVE = freeze({ ...S2_SESSION, risk: 'destructive', effect: 'destructive', changesData: true });
+/** Открыватель сеанса редактирования (S2): риск `write`, эффект `resource_open`, `changesData:false`; остальное — как у `S2_SESSION`. Вид ссылки задаёт `lifecycle` операции. */
+export const S2_OPEN_EDIT = freeze({ ...S2_SESSION, risk: 'write', effect: 'resource_open' });
+/** Открыватель сеанса отчёта по событиям (S2): риск `read`, эффект `resource_open`, `changesData:false`; остальное — как у `S2_SESSION`. */
+export const S2_OPEN_REPORT = freeze({ ...S2_SESSION, risk: 'read', effect: 'resource_open' });
+export const REPORT_ID = field('eventHistorySessionID', GUID);
+export const REPORT_REF = freeze({ arg: 'reportRef', wire: 'eventHistorySessionID', kind: 'report', parentArg: 'sessionRef' });
+/**
+ * Открытие операторского сеанса (S0; OpenSession и OpenSessionWithInLocale): `domain`/`locale` — аргументы вызова, `userName`/`password` ядро берёт из настроек запуска (в схеме входа их нет).
+ * Ключ `/Value/SessionID` ответа заменяется непрозрачной `/Value/sessionRef`; остальные поля `Session` (`RootOrgUnitID`, `RootTerritoryID`) выдаются как есть. Результат объявлен `SessionResult` (наследник `BaseResult`).
+ */
+export function sessionOpen(name, params) {
+  const result = `${name}Result`;
+  return {
+    risk: 'session', sessionClass: 'S0', effect: 'resource_open', changesData: false, refs: freeze([]), internalDeps: freeze([]),
+    request: record(name, params), response: record(`${name}Response`, [field(result, q('SessionResult'), { min: 0 })]),
+    projection: freeze({ result, replace: freeze([freeze({ from: '/Value/SessionID', to: '/Value/sessionRef' })]) }),
+    resultPolicy: 'baseResult', paging: 'none',
+    lifecycle: freeze({ action: 'open', kind: 'session', receiptPath: '/Value/SessionID' }),
+  };
+}

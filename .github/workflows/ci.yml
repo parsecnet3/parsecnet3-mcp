@@ -30,7 +30,7 @@ jobs:
           node-version: '26.14.0'
           package-manager-cache: false
       - name: Audit the tree, required files and generated pages
-        run: node scripts/release-check.mjs --skip-tests
+        run: node scripts/release-check.ts --skip-tests
       - name: DCO sign-off
         if: github.event_name == 'pull_request'
         env:

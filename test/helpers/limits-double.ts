@@ -1,0 +1,7 @@
+// Двойник src/kernel/limits.ts для тестов запуска/конфигурации, пока настоящий модуль остаётся заглушкой: только BUDGET_SPECS (по независимой таблице §5). Подставляется загрузчиком
+// (limits-hook.ts) ТОЛЬКО если настоящий limits.ts — заглушка; когда модуль реализован, тесты работают на нём.
+import { BUDGET_TABLE } from './launch-budget-table.ts';
+
+export const BUDGET_SPECS = Object.freeze(BUDGET_TABLE.map((row) => Object.freeze({ ...row, refusals: Object.freeze([]) })));
+export function resolveBudgets() { throw new Error('двойник limits: не используется в тестах запуска'); }
+export function createAdmission() { throw new Error('двойник limits: не используется в тестах запуска'); }

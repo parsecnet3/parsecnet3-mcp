@@ -1,4 +1,4 @@
-// Shared reading of the source tree for the hygiene gates (test/hygiene.test.mjs, test/kernel-hygiene.test.mjs, test/operations-graph.test.mjs) and the rules that need a
+// Shared reading of the source tree for the hygiene gates (test/hygiene.test.ts, test/kernel-hygiene.test.ts, test/operations-graph.test.ts) and the rules that need a
 // synthetic tree to be proven. The tree is read with the one discovery module (scripts/lib/source-files.ts): `.mjs` and `.ts` files are the same kind of source, a module that
 // exists in both is an error, and every rule is written over logical names (the path without its extension), so a renamed file stays under the same rule.
 import { readFileSync } from 'node:fs';

@@ -19,11 +19,11 @@ Rejected alternatives:
 - Compiling into a `dist` directory. It adds a second artifact to verify, to keep in step with the sources and to run, and the code that is tested is no longer the code that is run.
 - Third-party loaders or runners. They add a runtime dependency and another code-execution path to a server that runs next to a physical access control system.
 
-The change is applied in stages. The checks and the dependency policy come first and already read both `.mjs` and `.ts` files; a module may exist in one extension only. The sources are then renamed in steps. At the end the launch path becomes `src/server.ts`.
+The change is applied in stages. The checks and the dependency policy come first and already read both `.mjs` and `.ts` files; a module may exist in one extension only. All sources are then renamed to `.ts` in one mechanical change (the launch path becomes `src/server.ts`), with files that are not typed yet listed in the `exclude` of `tsconfig.json`; typing proceeds in slices that shrink that list, and at the end the list is empty.
 
 ## Consequences
 
-Command line options, the JSON settings, the protocol, the schemas and the approved pins do not change. The only change visible to an operator is the launch path in the host configuration (`node src/server.ts` instead of `node src/server.mjs`) when the last stage lands; it is announced in the changelog. Running the server needs no `node_modules` and no installation.
+Command line options, the JSON settings, the protocol, the schemas and the approved pins do not change. The only change visible to an operator is the launch path in the host configuration (`node src/server.ts` instead of `node src/server.mjs`) from the rename stage on; it is announced in the changelog. Running the server needs no `node_modules` and no installation.
 
 A type error does not stop the server, because Node.js does not check types; the gate is `npm run typecheck`. Only syntax that can be erased is allowed, which excludes the TypeScript features that need generated code.
 
@@ -33,4 +33,4 @@ To roll back, revert the pull request of the stage: the earlier files and the ea
 
 ## Status
 
-Accepted; applied in stages. Current stage: the type check, the dependency policy and the discovery of both extensions are in place; the sources of the server are still `.mjs` and it is started with `src/server.mjs`; new tests and the new scripts of the checks are already `.ts`.
+Accepted; applied in stages. Current stage: all sources are `.ts` and the server is started with `src/server.ts`; the files that are not typed yet are listed in the `exclude` of `tsconfig.json` and checked by a temporary type-check driver that does not report their diagnostics; typing slices shrink the list, and the final slice removes the driver, the list and the discovery of `.mjs`.
