@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
 import { dynamicLoads } from './helpers/module-syntax.ts';
-import { fileOf, loadSourceTree, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
+import { type CodeRule, codeRuleHits, fileOf, loadSourceTree, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
 
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
@@ -52,9 +52,11 @@ test('слой операций импортируют только registry (in
 });
 
 test('в слое операций нет сетевых вызовов, динамических импортов, eval, чтения окружения и вывода', async () => {
-  const banned = [/\.connect\s*\(/, /\bcreateConnection\b/, /\bfetch\s*\(/, /\beval\s*\(/, /new\s+Function\s*\(/, /\bprocess\.\w+/, /\bconsole\.\w+/, /\bnode:/];
+  // Вызовы, `new`, обращения к свойствам читаются по узлам синтаксического дерева (CODE_RULES в test/helpers/source-gates.ts); `node:` — слово в тексте кода, как и прежде.
+  const banned: CodeRule[] = ['.connect(', 'createConnection', 'fetch', 'eval', 'new Function', 'process.*', 'console.*'];
   for (const file of layer) {
-    for (const re of banned) assert.doesNotMatch(await code(file), re, `${file}: ${re}`);
+    assert.deepEqual(codeRuleHits(await text(file), banned), [], file);
+    assert.doesNotMatch(await code(file), /\bnode:/, `${file}: node:`);
     assert.deepEqual(dynamicLoads(await text(file)), [], `${file}: import(), require или createRequire`);
   }
 });

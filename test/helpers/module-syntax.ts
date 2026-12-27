@@ -1,6 +1,8 @@
 // The one reader of the syntax of a source file for every gate that looks at modules: which modules a file imports, re-exports or loads, and where its comments are. It is built on the
 // real TypeScript parser (the pinned `typescript` dev dependency): a reference is a NODE of the syntax tree, so a string, a template, a regular expression or a comment that merely contains
 // the text of an import neither is one nor hides one, and no text is cut out of the file before it is read. Gates never search the text for `import`, `from`, `require` or comment marks.
+// The same holds for the uses of names that the hygiene rules forbid (`eval(…)`, `new Function(…)`, `process.exit`, `fetch(…)`, `x.connect(…)`; see `codeUses`): they are calls, `new` expressions and
+// member accesses of the tree, so spaces, comments between tokens, `?.` and a literal `['key']` neither hide them nor, written in a string or a comment, create them.
 import ts from 'typescript';
 
 export type ModuleReferenceKind =
@@ -68,9 +70,29 @@ function exportDeclaration(node: ts.ExportDeclaration): ModuleReference | undefi
   return { kind: 'export-from', spec, typeOnly, shape: 'named', defaultName: null, named };
 }
 
+type Member = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+const isMember = (node: ts.Node): node is Member => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+
+/** The expression under the wrappers that change nothing at run time: parentheses, `!`, `as`, `satisfies`, `<T>x`, and a comma list (its last operand): `(eval as any)(s)`, `(0, eval)(s)`. */
+function unwrap(node: ts.Expression): ts.Expression {
+  let current = node;
+  for (;;) {
+    if (ts.isParenthesizedExpression(current) || ts.isNonNullExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isTypeAssertionExpression(current)) current = current.expression;
+    else if (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.CommaToken) current = current.right;
+    else return current;
+  }
+}
+
+/** The name a member access names: `a.b`, `a?.b`, `a['b']`, `a?.["b"]` and a template without substitutions give `b`; a computed key that is no literal gives `[]`. */
+function keyOf(node: Member): string {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  return literal(unwrap(node.argumentExpression)) ?? '[]';
+}
+
 /**
- * Every reference of a text to another module, in the order of the source: static imports and re-exports, `import x = require()`, dynamic `import()`, `import()` types, calls of `require`,
- * and the name `createRequire`. Syntax errors do not stop the reading: the parser recovers, and what it still recognises as a reference is reported.
+ * Every reference of a text to another module, in the order of the source: static imports and re-exports, `import x = require()`, dynamic `import()`, `import()` types, calls of `require`
+ * (`require(…)`, `x.require(…)`, `x['require'](…)`, optional or parenthesised), and the name `createRequire` (`createRequire`, `x.createRequire`, `x['createRequire']`). Syntax errors do not stop
+ * the reading: the parser recovers, and what it still recognises as a reference is reported.
  */
 export function moduleReferences(text: string): ModuleReference[] {
   const found: ModuleReference[] = [];
@@ -81,21 +103,27 @@ export function moduleReferences(text: string): ModuleReference[] {
       const target = node.moduleReference;
       if (ts.isExternalModuleReference(target)) found.push({ ...bare('import-equals', literal(target.expression)), typeOnly: node.isTypeOnly, shape: 'default', defaultName: node.name.text });
     } else if (ts.isCallExpression(node)) {
-      const callee = node.expression;
       const first = node.arguments[0];
-      if (callee.kind === ts.SyntaxKind.ImportKeyword) found.push(bare('dynamic-import', literal(first)));
-      else if ((ts.isIdentifier(callee) && callee.text === 'require') || (ts.isPropertyAccessExpression(callee) && callee.name.text === 'require')) found.push(bare('require', literal(first)));
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) found.push(bare('dynamic-import', literal(first)));
+      else {
+        const callee = unwrap(node.expression);
+        if ((ts.isIdentifier(callee) && callee.text === 'require') || (isMember(callee) && keyOf(callee) === 'require')) found.push(bare('require', literal(first)));
+      }
     } else if (ts.isImportTypeNode(node)) {
       found.push(bare('import-type', ts.isLiteralTypeNode(node.argument) ? literal(node.argument.literal) : null));
     } else if (ts.isIdentifier(node) && node.text === 'createRequire') found.push(bare('create-require', null));
+    else if (ts.isElementAccessExpression(node) && literal(unwrap(node.argumentExpression)) === 'createRequire') found.push(bare('create-require', null));
     ts.forEachChild(node, visit);
   };
   visit(parse(text));
   return found;
 }
 
-/** The references that load a module at run time other than by a static clause: `import()`, an `import()` type, `require`, `createRequire`. */
-export const dynamicLoads = (text: string): ModuleReference[] => moduleReferences(text).filter((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type' || reference.kind === 'require' || reference.kind === 'create-require');
+/**
+ * The references that load a module at run time other than by a plain static clause: `import()`, an `import()` type, `import x = require()`, `require`, `createRequire`. The `import x = require()`
+ * form is also a static clause (an edge of the graph, see `staticReferences`) and is forbidden as an alternative way of loading wherever the rule against `require` applies.
+ */
+export const dynamicLoads = (text: string): ModuleReference[] => moduleReferences(text).filter((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type' || reference.kind === 'import-equals' || reference.kind === 'require' || reference.kind === 'create-require');
 
 const isStatic = (reference: ModuleReference): boolean => reference.kind === 'import' || reference.kind === 'import-equals' || reference.kind === 'export-from';
 
@@ -107,6 +135,57 @@ export function staticReferences(text: string): ModuleReference[] {
 
 /** The specifiers of `staticReferences`. */
 export const staticSpecifiers = (text: string): string[] => staticReferences(text).flatMap((reference) => (reference.spec === null ? [] : [reference.spec]));
+
+// ───────────────────────────── uses of names ─────────────────────────────
+
+/**
+ * One use of a name in the code, read from a node of the syntax tree: a call (`f(x)`, `a.f(x)`, `a['f'](x)`, `f?.(x)`), a `new` expression, a member access (`a.b`, `a?.b`, `a['b']`) or an identifier.
+ * White space, comments between the tokens, `?.`, parentheses, `as` and `!` change nothing here, and a word inside a string, a template, a regular expression or a comment is no use at all.
+ */
+export interface CodeUse {
+  readonly kind: 'call' | 'new' | 'member' | 'name';
+  /** The called, constructed, accessed or written name; `[]` for a computed key that is no literal. */
+  readonly name: string;
+  /** Written through a member access (`a.f(x)`, `new a.F()`), not as a bare name. */
+  readonly member: boolean;
+  /** The names of the access path up to and including `name`, without what is not a name: `globalThis.process.exit` is `globalThis, process, exit`, `a().process.exit` is `process, exit`. */
+  readonly path: readonly string[];
+  /** A member access that is the target of an assignment (`process.env.X = 1`, `+=`, `||=`, …). */
+  readonly assigned: boolean;
+}
+
+function pathOf(node: ts.Expression): string[] {
+  const inner = unwrap(node);
+  if (ts.isIdentifier(inner)) return [inner.text];
+  if (inner.kind === ts.SyntaxKind.ThisKeyword) return ['this'];
+  if (isMember(inner)) return [...pathOf(inner.expression), keyOf(inner)];
+  return [];
+}
+
+const usesCache = new Map<string, readonly CodeUse[]>();
+
+/** Every use of a name in the text, in the order of the source (see `CodeUse`). The result is shared: do not change it. */
+export function codeUses(text: string): readonly CodeUse[] {
+  const known = usesCache.get(text);
+  if (known !== undefined) return known;
+  const found: CodeUse[] = [];
+  const targets = new Set<ts.Node>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) targets.add(unwrap(node.left));
+    if (ts.isIdentifier(node)) found.push({ kind: 'name', name: node.text, member: false, path: [node.text], assigned: false });
+    else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const kind = ts.isNewExpression(node) ? 'new' : 'call';
+      const callee = unwrap(node.expression);
+      if (ts.isIdentifier(callee)) found.push({ kind, name: callee.text, member: false, path: [callee.text], assigned: false });
+      else if (isMember(callee)) found.push({ kind, name: keyOf(callee), member: true, path: pathOf(callee), assigned: false });
+    } else if (isMember(node)) found.push({ kind: 'member', name: keyOf(node), member: true, path: pathOf(node), assigned: targets.has(node) });
+    ts.forEachChild(node, visit);
+  };
+  visit(parse(text));
+  if (usesCache.size >= CACHE_LIMIT) { const oldest = usesCache.keys().next(); if (oldest.done !== true) usesCache.delete(oldest.value); }
+  usesCache.set(text, found);
+  return found;
+}
 
 // ───────────────────────────── comments ─────────────────────────────
 

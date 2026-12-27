@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
 import { dynamicLoads } from './helpers/module-syntax.ts';
-import { KERNEL_DEPS, builtin, builtinImportProblems, fileOf, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, specifiers } from './helpers/source-gates.ts';
+import { type CodeRule, KERNEL_DEPS, builtin, codeRuleHits, builtinImportProblems, fileOf, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, specifiers } from './helpers/source-gates.ts';
 
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
@@ -46,11 +46,12 @@ test('встроенные модули: http/https/tls — только kernel/
 });
 
 test('модули ядра и реестр: нет прямых сокетов, DNS/TLS, fetch, eval, чтения окружения, записи в stdout и console.log', async () => {
-  const banned = [/\.connect\s*\(/, /\bcreateConnection\b/, /\bfetch\s*\(/, /\bXMLHttpRequest\b|\bWebSocket\b/, /\beval\s*\(/, /new\s+Function\s*\(/,
-    /\bprocess\.(?:env|stdout|stderr|stdin|binding|dlopen|kill|chdir|exit)\b/, /\bconsole\.\w+/, /\bdns\.|\btls\.|\bnet\.(?:Socket|connect|createConnection)/];
+  // Правила читают узлы синтаксического дерева (test/helpers/source-gates.ts, CODE_RULES): пробелы, комментарии между токенами, `?.` и литеральный `[]`-доступ не скрывают запрещённого, слова в строках — не нарушение.
+  const banned: CodeRule[] = ['.connect(', 'createConnection', 'fetch', 'XMLHttpRequest or WebSocket', 'eval', 'new Function', 'kernel process.*', 'console.*', 'dns., tls., net.*'];
   for (const f of files.filter((name) => name.startsWith('kernel/') || logicalName(name) === 'registry')) {
-    const text = await code(f);
-    for (const re of banned) assert.doesNotMatch(text, re, `${f}: ${re}`);
+    const found = fileOf(tree, logicalName(f));
+    if (found === undefined) throw new Error(`нет модуля ${f}`);
+    assert.deepEqual(codeRuleHits(tree.text(found), banned), [], f);
   }
 });
 

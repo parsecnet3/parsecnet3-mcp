@@ -7,7 +7,7 @@ import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
-import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
+import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, codeRuleHits, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, localImports, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, processEnvWrites, processUses, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
 
 /** Чистое дерево в расширении `.ts`: транспорт вправе брать http/https и getCACertificates, настройки файла — fs, модуль операции — только ./declare. */
 const CLEAN: Record<string, string> = {
@@ -505,8 +505,7 @@ test('правила графа и гигиены читают дерево ра
     });
   }
   // Ложных срабатываний нет и тут: те же слова в строках, шаблонах и комментариях.
-  // (Правила `eval` и `new Function` читают текст без комментариев: слово в строке они по-прежнему видят, поэтому в этой пробе его нет; слова в комментариях не считаются.)
-  withTree(tree({ 'kernel/session.ts': "const a = 'import(\"node:fs\") require(\"fs\") createRequire node:child_process';\nconst t = `import 'node:vm'`;\n// import 'node:net'\n/* eval( new Function( */\nexport const session = 1;\n" }), (root) => {
+  withTree(tree({ 'kernel/session.ts': "const a = 'import(\"node:fs\") require(\"fs\") createRequire node:child_process eval( new Function(';\nconst t = `import 'node:vm' process.exit(1) fetch(u)`;\n// import 'node:net'\n/* eval( new Function( */\nexport const session = 1;\n" }), (root) => {
     const loaded = loadSourceTree(root);
     assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
   });
@@ -547,4 +546,120 @@ test('вызов `import(`, `eval(` и `new Function(` ловится и с ко
   assert.doesNotMatch(calls['import // note']?.[0] ?? '', /\bimport\s*\(/);
   // Слова в комментариях и в строках по-прежнему не считаются вызовами; имя без скобки — не вызов.
   withTree(tree({ 'kernel/refs.ts': "// import // a\n// ('x')\nexport const a = 'import // note (';\nexport const b = 1; // eval\n" }), (root) => assert.deepEqual(forbiddenCodeProblems(loadSourceTree(root)), []));
+});
+
+test('альтернативная загрузка: import x = require(), require и createRequire, в том числе через литеральный [], запрещены правилом форм импорта, как и точечная запись', () => {
+  const forms: Record<string, string> = {
+    "import x = require('./shared.ts')": "import x = require('./shared.ts');\nexport const a = x;\n",
+    "import fs = require('node:fs')": "import fs = require('node:fs');\nexport const a = fs;\n",
+    "holder['createRequire']": "declare const holder: Record<string, unknown>;\nexport const a = holder['createRequire'];\n",
+    'holder["createRequire"](url)': 'declare const holder: Record<string, (url: string) => unknown>;\nexport const a = holder["createRequire"](import.meta.url);\n',
+    "holder?.['createRequire']": "declare const holder: Record<string, unknown> | undefined;\nexport const a = holder?.['createRequire'];\n",
+    "holder['require']('x')": "declare const holder: Record<string, (id: string) => unknown>;\nexport const a = holder['require']('x');\n",
+    'holder["require"]("x")': 'declare const holder: Record<string, (id: string) => unknown>;\nexport const a = holder["require"]("x");\n',
+    "holder?.['require']?.('x')": "declare const holder: Record<string, ((id: string) => unknown) | undefined>;\nexport const a = holder?.['require']?.('x');\n",
+    "(require)('x')": "declare const require: (id: string) => unknown;\nexport const a = (require)('x');\n",
+  };
+  for (const [name, text] of Object.entries(forms)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => {
+      const problems = builtinImportProblems(loadSourceTree(root));
+      assert.ok(problems.includes('kernel/refs.ts: dynamic import or require'), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Положительный контроль: те же слова в строках, шаблонах и комментариях, и обычные ключи.
+  withTree(tree({ 'kernel/refs.ts': "export const a = [\"holder['createRequire']\", `holder['require']('x')`, \"import x = require('y')\"];\n// import x = require('./shared.ts'); holder['createRequire']\nexport const b = { require: 1, createRequireAll: 2 }['require'];\n" }), (root) => {
+    assert.deepEqual(builtinImportProblems(loadSourceTree(root)), []);
+  });
+});
+
+test('node:tls и tls — один модуль: второй импорт из `tls` или `node:tls` рядом со штатным getCACertificates — отказ у обоих правил; штатный импорт один — чисто', () => {
+  const transport = CLEAN['kernel/transport.ts'] ?? '';
+  const message = /kernel\/transport(?:\.ts)?: node:tls is allowed only as the named import getCACertificates$/;
+  const extras: Record<string, string> = {
+    "второй именованный импорт из 'tls'": "import { connect } from 'tls';\nexport const c = connect;\n",
+    "пространство имён из 'tls'": "import * as tls from 'tls';\nexport const t = tls;\n",
+    "второй импорт из 'node:tls'": "import { connect } from 'node:tls';\nexport const c = connect;\n",
+    "реэкспорт из 'tls'": "export { connect } from 'tls';\n",
+    "import x = require('tls')": "import t = require('tls');\nexport const x = t;\n",
+    "побочный импорт 'tls'": "import 'tls';\n",
+    "типовой импорт из 'tls'": "import type { TLSSocket } from 'tls';\nexport type S = TLSSocket;\n",
+    "getCACertificates с псевдонимом из 'tls'": "import { getCACertificates as roots2 } from 'tls';\nexport const r = roots2;\n",
+  };
+  for (const [name, extra] of Object.entries(extras)) {
+    withTree(tree({ 'kernel/transport.ts': transport + extra }), (root) => {
+      const loaded = loadSourceTree(root);
+      assert.ok(forbiddenCodeProblems(loaded).some((line) => message.test(line)), `${name}: forbiddenCodeProblems: ${forbiddenCodeProblems(loaded).join(' | ') || 'нет замечаний'}`);
+      assert.ok(builtinImportProblems(loaded).some((line) => message.test(line)), `${name}: builtinImportProblems: ${builtinImportProblems(loaded).join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Штатный импорт один — чисто; тот же именованный getCACertificates под именем `tls` — тот же модуль и тоже допустим в транспорте; вне транспорта — отказ под обоими именами.
+  withTree(CLEAN, (root) => assert.deepEqual([...forbiddenCodeProblems(loadSourceTree(root)), ...builtinImportProblems(loadSourceTree(root))], []));
+  withTree(tree({ 'kernel/transport.ts': transport.replace("'node:tls'", "'tls'") }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual([...forbiddenCodeProblems(loaded), ...builtinImportProblems(loaded)], []);
+  });
+  for (const spec of ['tls', 'node:tls']) {
+    withTree(tree({ 'kernel/refs.ts': `import { getCACertificates } from '${spec}';\nexport const r = getCACertificates;\n` }), (root) => {
+      const loaded = loadSourceTree(root);
+      assert.ok(forbiddenCodeProblems(loaded).includes(`kernel/refs.ts: forbidden module ${spec}`), forbiddenCodeProblems(loaded).join(' | '));
+      assert.ok(builtinImportProblems(loaded).includes(`kernel/refs.ts: ${spec} is allowed only in kernel/transport`), builtinImportProblems(loaded).join(' | '));
+    });
+  }
+});
+
+test('eval, new Function, process.* и сетевые вызовы читаются по узлам: пробелы и комментарии между токенами, ?. и литеральный [] их не прячут; слова в строках, шаблонах и комментариях не срабатывают', () => {
+  const bad: Record<string, [string, string]> = {
+    'new/**/Function(…)': ["export const a = (): unknown => new/**/Function('return 1');\n", 'new Function'],
+    'new\\nFunction(…)': ["export const a = (): unknown => new\nFunction('return 1');\n", 'new Function'],
+    'new (Function)(…)': ["export const a = (): unknown => new (Function)('return 1');\n", 'new Function'],
+    'eval/**/(s)': ['export const a = (s: string): unknown => eval/**/(s);\n', 'eval'],
+    'eval?.(s)': ['export const a = (s: string): unknown => eval?.(s);\n', 'eval'],
+    '(0, eval)(s)': ['export const a = (s: string): unknown => (0, eval)(s);\n', 'eval'],
+    '(eval as any)(s)': ['export const a = (s: string): unknown => (eval as any)(s);\n', 'eval'],
+    'globalThis["eval"](s)': ['export const a = (s: string): unknown => globalThis["eval"](s);\n', 'eval'],
+    'globalThis?.eval(s)': ['export const a = (s: string): unknown => globalThis?.eval(s);\n', 'eval'],
+    'process . exit(1)': ['export const a = (): void => { process . exit(1); };\n', 'dangerous process.*'],
+    'process/**/.exit(1)': ['export const a = (): void => { process/**/.exit(1); };\n', 'dangerous process.*'],
+    'process?.exit(1)': ['export const a = (): void => { process?.exit(1); };\n', 'dangerous process.*'],
+    "process['exit'](1)": ["export const a = (): void => { process['exit'](1); };\n", 'dangerous process.*'],
+    'process?.["kill"](1, 2)': ['export const a = (): void => { process?.["kill"](1, 2); };\n', 'dangerous process.*'],
+    'globalThis.process.chdir(…)': ['export const a = (): void => { globalThis.process.chdir("/"); };\n', 'dangerous process.*'],
+    'process.binding(…)': ["export const a = process.binding('x');\n", 'dangerous process.*'],
+    'process.dlopen': ['export const a = process.dlopen;\n', 'dangerous process.*'],
+    'fetch?.(u)': ['export const a = (u: string): unknown => fetch?.(u);\n', 'a network call'],
+    'fetch/**/(u)': ['export const a = (u: string): unknown => fetch/**/(u);\n', 'a network call'],
+    'globalThis["fetch"](u)': ['export const a = (u: string): unknown => globalThis["fetch"](u);\n', 'a network call'],
+    'globalThis?.fetch(u)': ['export const a = (u: string): unknown => globalThis?.fetch(u);\n', 'a network call'],
+    'x?.connect(1)': ['export const a = (x: { connect(n: number): void }): void => x?.connect(1);\n', 'a network call'],
+    "x['connect'](1)": ["export const a = (x: { connect(n: number): void }): void => x['connect'](1);\n", 'a network call'],
+    'x . connect (1)': ['export const a = (x: { connect(n: number): void }): void => x . connect (1);\n', 'a network call'],
+    'new WebSocket(…)': ["export const a = new WebSocket('ws://127.0.0.1:9');\n", 'a network call'],
+    'new XMLHttpRequest()': ['export const a = new XMLHttpRequest();\n', 'a network call'],
+  };
+  for (const [name, [text, label]] of Object.entries(bad)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => {
+      const problems = forbiddenCodeProblems(loadSourceTree(root));
+      assert.ok(problems.includes(`kernel/refs.ts: ${label}`), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+    // Те же формы ловят и правила ядра, и правила слоя операций (CODE_RULES).
+    const rule = label === 'new Function' ? 'new Function' : label === 'eval' ? 'eval' : label === 'dangerous process.*' ? 'dangerous process.*' : null;
+    if (rule !== null) assert.deepEqual(codeRuleHits(text, [rule]), [rule], name);
+  }
+  const quiet: Record<string, string> = {
+    'слова в строках': "export const a = ['eval(s)', \"new Function('x')\", 'process.exit(1)', 'fetch(u)', 'x.connect(1)', 'process . exit', 'WebSocket'];\n",
+    'слова в шаблоне': 'export const a = `eval(s) new Function(1) process.exit(1) fetch(u) .connect(2) ${1}`;\n',
+    'слова в комментариях': "// eval(s) new Function('x') process.exit(1) fetch(u) x.connect(1)\n/* eval(s); process . exit(2); new Function(1) */\nexport const a = 1;\n",
+    'слова в регулярном выражении': 'export const a = /eval\\(|new\\s+Function\\(|process\\.exit|fetch\\(|\\.connect\\(/;\n',
+    'знак комментария в строке и слова в соседней': "const open = '/*';\nexport const a = 'process.exit(1) eval(x)';\nconst close = '*/';\n",
+    'похожие имена и безопасные свойства': 'export const a = { exitCode: 0, kill: 1, fetchAll: 2, connectTo: 3, evaluate: 4 };\nexport const b = process.argv;\nexport const c = (p: { exit: number }): number => p.exit;\n',
+  };
+  for (const [name, text] of Object.entries(quiet)) {
+    withTree(tree({ 'kernel/refs.ts': text }), (root) => assert.deepEqual(forbiddenCodeProblems(loadSourceTree(root)), [], name));
+    assert.deepEqual(codeRuleHits(text, ['eval', 'new Function', 'fetch', 'XMLHttpRequest or WebSocket', '.connect(', 'dangerous process.*']), [], name);
+  }
+  // Обращения к process для правил окружения и stdout: те же формы, что и для опасных свойств.
+  assert.deepEqual(processUses("run(process.argv, process . env, process?.['stdout'], globalThis.process.env);").map((use) => use.name), ['argv', 'env', 'stdout', 'env']);
+  assert.deepEqual(processUses("const a = 'process.env'; // process.env\n", ['env']), []);
+  assert.equal(processEnvWrites("process.env.X = '1'; process . env ['Y'] ||= '2'; process.env[key] = '3'; globalThis.process.env.Z += '4';"), 4);
+  assert.equal(processEnvWrites("if (process.env.X == '1') run(process.env); const s = 'process.env.X = 1';"), 0);
 });

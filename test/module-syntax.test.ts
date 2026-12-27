@@ -2,7 +2,7 @@
 // a template, a regular expression or a comment is none, and a real import is never cut out by a comment mark that sits in a string. Every case below was a way past the earlier text search.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commentsOf, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './helpers/module-syntax.ts';
+import { codeUses, commentsOf, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './helpers/module-syntax.ts';
 import { referenceProblems } from './helpers/source-gates.ts';
 
 const CONTRACT = '../../contracts/kernel.d.mts';
@@ -106,4 +106,64 @@ test('точный перечень ссылок файла (правило shar
   assert.deepEqual(referenceProblems('kernel/shared.ts', `${shared}${harmless}`, [], 1), []);
   assert.notDeepEqual(referenceProblems('kernel/shared.ts', harmless, [], 1), [], 'нет разрешённого импорта контракта');
   assert.notDeepEqual(referenceProblems('kernel/shared.ts', `// ${shared}`, [], 1), [], 'импорт контракта в комментарии — не импорт');
+});
+
+test('загрузка не через статический импорт: import x = require(), require и createRequire через точку и через литеральный [], с ?. и скобками — все читаются; слова в строках — нет', () => {
+  const loads: Record<string, [string, string[]]> = {
+    'import x = require()': ["import x = require('./shared.ts');", ['import-equals:./shared.ts']],
+    'import type x = require()': ["import type x = require('./shared.ts');", ['import-equals:./shared.ts']],
+    "createRequire через ['…']": ["export const a = holder['createRequire'];", ['create-require:null']],
+    'createRequire через ["…"] и вызов': ['export const a = holder["createRequire"](import.meta.url);', ['create-require:null']],
+    "createRequire через ?.['…']": ["export const a = holder?.['createRequire'];", ['create-require:null']],
+    'createRequire через шаблон без подстановок': ['export const a = holder[`createRequire`];', ['create-require:null']],
+    'createRequire через точку': ['export const a = holder.createRequire;', ['create-require:null']],
+    "require через ['…']": ["export const a = holder['require']('x');", ['require:x']],
+    'require через ["…"]': ['export const a = holder["require"]("x");', ['require:x']],
+    "require через ?.['…']?.()": ["export const a = holder?.['require']?.('x');", ['require:x']],
+    'require через ?.': ["export const a = holder?.require('x');", ['require:x']],
+    'require в скобках': ["export const a = (require)('x');", ['require:x']],
+    'require с as': ["export const a = (require as any)('x');", ['require:x']],
+    'require с комментарием перед скобкой': ["export const a = holder.require /* c */ ('x');", ['require:x']],
+  };
+  for (const [name, [text, expected]] of Object.entries(loads)) {
+    assert.deepEqual(kinds(text), expected, name);
+    assert.ok(dynamicLoads(text).length > 0, `${name}: запрет альтернативной загрузки`);
+  }
+  // Слово в строке, шаблоне, комментарии или имени без вызова — не загрузка; `holder['other']` — не она же.
+  for (const text of ["export const a = \"holder['createRequire'] holder['require']('x')\";", "export const a = `holder['createRequire']`;", "// holder['require']('x')\nexport const a = 1;", "export const a = holder['other'];", "export const a = holder['requireAll']('x');", 'export const a = holder[key];']) assert.deepEqual(dynamicLoads(text), [], text);
+});
+
+test('обращения к именам читаются по узлам: вызовы, new, свойства с ?. и литеральным [], пробелы и комментарии между токенами; слова в строках, шаблонах, комментариях и регулярных выражениях — нет', () => {
+  const uses = (text: string): string[] => codeUses(text).filter((use) => use.kind !== 'name').map((use) => `${use.kind}:${use.path.join('.')}${use.assigned ? ' =' : ''}`);
+  const same: Record<string, [string, string[]]> = {
+    'вызов с пробелами': ['eval   (s);', ['call:eval']],
+    'вызов с комментарием до скобки': ['eval/**/(s);', ['call:eval']],
+    'вызов с ?.': ['eval?.(s);', ['call:eval']],
+    'вызов через запятую (0, eval)': ['(0, eval)(s);', ['call:eval']],
+    'вызов через as': ['(eval as any)(s);', ['call:eval']],
+    'вызов через литеральный []': ['globalThis["eval"](s);', ['call:globalThis.eval', 'member:globalThis.eval']],
+    'new с комментарием вместо пробела': ["new/**/Function('x');", ['new:Function']],
+    'new в скобках': ["new (Function)('x');", ['new:Function']],
+    'свойство с пробелами': ['process . exit(1);', ['call:process.exit', 'member:process.exit']],
+    'свойство с комментарием': ['process/**/.exit(1);', ['call:process.exit', 'member:process.exit']],
+    'свойство с ?.': ['process?.exit(1);', ['call:process.exit', 'member:process.exit']],
+    "свойство через ['…']": ["process['exit'](1);", ['call:process.exit', 'member:process.exit']],
+    'цепочка через globalThis': ['globalThis.process.chdir("/");', ['call:globalThis.process.chdir', 'member:globalThis.process.chdir', 'member:globalThis.process']],
+    'цепочка после вызова': ['load().process.kill(1);', ['call:process.kill', 'member:process.kill', 'member:process', 'call:load']],
+    'вычисляемый ключ — не имя': ['process[key](1);', ['call:process.[]', 'member:process.[]']],
+    'запись в process.env': ["process.env.X = '1';", ['member:process.env.X =', 'member:process.env']],
+    'запись через []': ['process.env[key] ||= "1";', ['member:process.env.[] =', 'member:process.env']],
+    'чтение process.env': ['run(process.argv, process.env);', ['call:run', 'member:process.argv', 'member:process.env']],
+    'равенство — не запись': ["if (process.env.X == '1') run();", ['member:process.env.X', 'member:process.env', 'call:run']],
+  };
+  for (const [name, [text, expected]] of Object.entries(same)) assert.deepEqual(uses(text), expected, name);
+  const none: Record<string, string> = {
+    'строка': "export const a = ['eval(s)', \"new Function('x')\", 'process.exit(1)', 'fetch(u)', 'x.connect(1)', 'process . exit'];",
+    'шаблон': 'export const a = `eval(s) new Function(1) process.exit(1) ${1} fetch(u)`;',
+    'строчный комментарий': "// eval(s); new Function('x'); process.exit(1); fetch(u)\nexport const a = 1;",
+    'блочный комментарий': "/* eval(s); process . exit(2); x.connect(1) */\nexport const a = 1;",
+    'регулярное выражение': 'export const a = /eval\\(|new\\s+Function\\(|process\\.exit|fetch\\(|\\.connect\\(/;',
+    'знак комментария в строке и слова в другой строке': "const open = '/*';\nexport const a = 'process.exit(1) eval(x)';\nconst close = '*/';",
+  };
+  for (const [name, text] of Object.entries(none)) assert.deepEqual(uses(text), [], name);
 });

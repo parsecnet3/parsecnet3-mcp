@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { listSourceFiles, logicalName } from '../../scripts/lib/source-files.ts';
-import { type ModuleReference, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './module-syntax.ts';
+import { type CodeUse, type ModuleReference, codeUses, dynamicLoads, moduleReferences, staticReferences, staticSpecifiers, stripComments } from './module-syntax.ts';
 
 /** A source directory: its files (with their real extensions, `/`-separated, sorted) and the readers of a file: the whole text, and the text without comments in two grades. */
 export interface SourceTree {
@@ -44,10 +44,45 @@ export function builtin(spec: string): string | null {
   return spec.replace(/^node:/, '').split('/')[0] ?? null;
 }
 
-/** Between a callee and its `(`: white space and `// comments` that run to the end of the line (block comments are removed before the text is checked), so `eval // note` + newline + `(s)` is still a call. */
-const GAP = String.raw`(?:\s|//[^\n]*(?:\n|$))*`;
-const CALL_EVAL = new RegExp(String.raw`\beval${GAP}\(`);
-const CALL_NEW_FUNCTION = new RegExp(String.raw`new\s+Function${GAP}\(`);
+const DANGEROUS_PROCESS = ['binding', 'dlopen', 'kill', 'chdir', 'exit'];
+const KERNEL_PROCESS = ['env', 'stdout', 'stderr', 'stdin', ...DANGEROUS_PROCESS];
+
+/** The name of the object a member use reads from: `process` of `process.exit`, `globalThis.process.exit` and `a().process['exit']`. */
+const ownerOf = (use: CodeUse): string | undefined => use.path[use.path.length - 2];
+const isMemberOf = (use: CodeUse, owner: string, names: readonly string[] | null): boolean => use.kind === 'member' && use.name !== '[]' && ownerOf(use) === owner && (names === null || names.includes(use.name));
+
+/**
+ * What the hygiene rules forbid in code, as a test of one use of a name (`CodeUse`, read from the syntax tree by test/helpers/module-syntax.ts). A rule is no text search: spaces, comments
+ * between the tokens (`new/**\/Function(…)`, `process . exit(…)`), `?.` (`fetch?.(…)`, `process?.exit`) and a literal key (`process['exit']`, `x['connect'](…)`) change nothing, and a word in a string,
+ * a template, a regular expression or a comment is no use.
+ */
+export const CODE_RULES = {
+  'eval': (use) => use.kind === 'call' && use.name === 'eval',
+  'new Function': (use) => use.kind === 'new' && use.name === 'Function' && !use.member,
+  'fetch': (use) => use.kind === 'call' && use.name === 'fetch',
+  'XMLHttpRequest or WebSocket': (use) => use.kind === 'name' && (use.name === 'XMLHttpRequest' || use.name === 'WebSocket'),
+  '.connect(': (use) => use.kind === 'call' && use.member && use.name === 'connect',
+  'createConnection': (use) => use.kind === 'name' && use.name === 'createConnection',
+  'dangerous process.*': (use) => isMemberOf(use, 'process', DANGEROUS_PROCESS),
+  'kernel process.*': (use) => isMemberOf(use, 'process', KERNEL_PROCESS),
+  'process.*': (use) => isMemberOf(use, 'process', null),
+  'console.*': (use) => isMemberOf(use, 'console', null),
+  'dns., tls., net.*': (use) => isMemberOf(use, 'dns', null) || isMemberOf(use, 'tls', null) || isMemberOf(use, 'net', ['Socket', 'connect', 'createConnection']),
+} satisfies Record<string, (use: CodeUse) => boolean>;
+
+export type CodeRule = keyof typeof CODE_RULES;
+
+/** The rules of `rules` that the text breaks, in the order given. */
+export const codeRuleHits = (text: string, rules: readonly CodeRule[]): CodeRule[] => {
+  const uses = codeUses(text);
+  return rules.filter((rule) => uses.some(CODE_RULES[rule]));
+};
+
+/** The members of `process` the text uses (`process.env`, `process['exit']`, `globalThis.process.stdout`), one entry per use: its name and whether it is written to. `names` narrows to some names. */
+export const processUses = (text: string, names: readonly string[] | null = null): { readonly name: string; readonly assigned: boolean }[] => codeUses(text).filter((use) => isMemberOf(use, 'process', names)).map((use) => ({ name: use.name, assigned: use.assigned }));
+
+/** The writes to a member of `process.env` (`process.env.X = 1`, `process.env['X'] ||= 1`, `process.env[key] = 1`). */
+export const processEnvWrites = (text: string): number => codeUses(text).filter((use) => use.kind === 'member' && use.assigned && use.path[use.path.length - 3] === 'process' && use.path[use.path.length - 2] === 'env').length;
 
 const FORBIDDEN_MODULES = ['node:child_process', 'child_process', 'node:vm', 'node:worker_threads', 'node:cluster', 'node:net', 'node:http', 'node:http2', 'node:dgram', 'node:dns', 'node:tls', 'node:inspector', 'node:repl', 'node:module', 'node:os'];
 
@@ -55,19 +90,20 @@ const FORBIDDEN_MODULES = ['node:child_process', 'child_process', 'node:vm', 'no
 export function forbiddenCodeProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   for (const file of tree.files) {
-    const text = tree.read(file);
-    const references = moduleReferences(tree.text(file));
-    const imports = staticSpecifiers(tree.text(file));
+    const text = tree.text(file);
+    const references = moduleReferences(text);
+    const imports = staticSpecifiers(text);
     const isTransport = logicalName(file) === 'kernel/transport';
     // The explicitly allowed outgoing HTTP is in kernel/transport only; there too is the one narrow exception for node:tls, the named import getCACertificates
-    // (trust of an instance = the roots of the process + the certificates of tls-ca-file); it opens no TLS connection itself.
-    for (const spec of imports) if (FORBIDDEN_MODULES.includes(spec) && !(isTransport && (spec === 'node:http' || spec === 'node:tls'))) problems.push(`${file}: forbidden module ${spec}`);
-    if (staticReferences(tree.text(file)).some((reference) => reference.spec === 'node:tls' && !isGetCACertificatesImport(reference))) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
-    if (CALL_EVAL.test(text)) problems.push(`${file}: eval`);
-    if (CALL_NEW_FUNCTION.test(text)) problems.push(`${file}: new Function`);
+    // (trust of an instance = the roots of the process + the certificates of tls-ca-file); it opens no TLS connection itself. `tls` and `node:tls` are the same module.
+    for (const spec of imports) if ((FORBIDDEN_MODULES.includes(spec) || isTlsModule(spec)) && !(isTransport && (spec === 'node:http' || isTlsModule(spec)))) problems.push(`${file}: forbidden module ${spec}`);
+    if (staticReferences(text).some((reference) => reference.spec !== null && isTlsModule(reference.spec) && !isGetCACertificatesImport(reference))) problems.push(`${file}: node:tls is allowed only as the named import getCACertificates`);
+    const hits = codeRuleHits(text, ['eval', 'new Function', 'dangerous process.*', 'fetch', 'XMLHttpRequest or WebSocket', '.connect(']);
+    if (hits.includes('eval')) problems.push(`${file}: eval`);
+    if (hits.includes('new Function')) problems.push(`${file}: new Function`);
     if (references.some((reference) => reference.kind === 'dynamic-import' || reference.kind === 'import-type')) problems.push(`${file}: dynamic import`);
-    if (/\bprocess\.(binding|dlopen|kill|chdir|exit)\b/.test(text)) problems.push(`${file}: dangerous process.*`);
-    if (/\bfetch\s*\(|XMLHttpRequest|WebSocket|\.connect\s*\(/.test(text)) problems.push(`${file}: a network call`);
+    if (hits.includes('dangerous process.*')) problems.push(`${file}: dangerous process.*`);
+    if (hits.includes('fetch') || hits.includes('XMLHttpRequest or WebSocket') || hits.includes('.connect(')) problems.push(`${file}: a network call`);
   }
   return problems;
 }
@@ -75,7 +111,10 @@ export function forbiddenCodeProblems(tree: SourceTree): string[] {
 const EVERYWHERE_BANNED = new Set(['child_process', 'vm', 'worker_threads', 'cluster', 'net', 'dns', 'dgram', 'os', 'module', 'inspector', 'repl', 'http2', 'wasi', 'v8', 'perf_hooks']);
 const ALLOWED_BUILTIN_OWNERS: Readonly<Record<string, readonly string[]>> = { http: ['kernel/transport'], https: ['kernel/transport'], tls: ['kernel/transport'], fs: ['kernel/config-file'] };
 
-/** The one import of `node:tls` that is allowed (in kernel/transport only): `import { getCACertificates } from 'node:tls'`, a value import with that single name and no alias. */
+/** Whether a specifier names the module `tls`: `node:tls` and `tls` are the same module, so every rule about it reads the name without the `node:` prefix. */
+const isTlsModule = (spec: string): boolean => spec.replace(/^node:/, '') === 'tls';
+
+/** The one import of `node:tls` (or `tls`) that is allowed, in kernel/transport only: `import { getCACertificates } from 'node:tls'`, a value import with that single name and no alias. */
 const isGetCACertificatesImport = (reference: ModuleReference): boolean => reference.kind === 'import' && !reference.typeOnly && reference.shape === 'named' && reference.named.length === 1 && reference.named[0] === 'getCACertificates';
 
 /** Problems of the strict import rule: http/https/tls only in kernel/transport, fs only in kernel/config-file, sockets and DNS nowhere, no dynamic import or require. */
@@ -83,7 +122,10 @@ export function builtinImportProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
   const transport = fileOf(tree, 'kernel/transport');
   if (transport === undefined) problems.push('kernel/transport: the module is missing');
-  else if (!staticReferences(tree.text(transport)).some((reference) => reference.spec === 'node:tls' && isGetCACertificatesImport(reference))) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
+  else {
+    const tlsReferences = staticReferences(tree.text(transport)).filter((reference) => reference.spec !== null && isTlsModule(reference.spec));
+    if (!tlsReferences.some(isGetCACertificatesImport) || !tlsReferences.every(isGetCACertificatesImport)) problems.push('kernel/transport: node:tls is allowed only as the named import getCACertificates');
+  }
   for (const file of tree.files) {
     const text = tree.text(file);
     if (dynamicLoads(text).length > 0) problems.push(`${file}: dynamic import or require`);
