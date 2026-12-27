@@ -43,18 +43,6 @@ type DeclaredSimple = SimpleEntry & { readonly decl: SimpleTypeDecl };
 type DeclaredAny = AnyEntry & { readonly decl: SimpleTypeDecl };
 type Slot = RecordSlot | ArrayEntry | DeclaredSimple | DeclaredAny;
 
-/**
- * Таблица кодеков, как её отдаёт `createTable`: то же, что `CodecTable` контракта, но `bind` возвращает каноническую привязанную декларацию того же `kind`, а не произвольный подтип
- * `T` (привязанная копия содержит только поля декларации, лишние поля подтипа в неё не попадают). РАСХОЖДЕНИЕ С КОНТРАКТОМ: `bind<T extends XsdTypeDecl>(decl: T): T` обещает `T`,
- * и честно реализовать это обещание без утверждения типа нельзя; контракт здесь не правится (см. test/helpers/kernel-contract-conformance.ts).
- */
-export interface BoundTable extends Omit<CodecTable, 'bind'> {
-  bind(decl: RecordType): RecordType;
-  bind(decl: ArrayTypeDecl): ArrayTypeDecl;
-  bind(decl: SimpleTypeDecl): SimpleTypeDecl;
-  bind(decl: XsdTypeDecl): XsdTypeDecl;
-}
-
 /** Внутренняя модель одной таблицы: разрешение имён, тип поля, происхождение типа. */
 export interface TableModel {
   resolve(name: QName): Entry | undefined;
@@ -127,7 +115,7 @@ function buildBound(decl: XsdTypeDecl, model: TableModel): XsdTypeDecl {
 }
 
 /** Создаёт таблицу и её модель типов. Модель мутируется только при `bind` нового типа (новые обёртки операций). */
-export function createTable(decls: readonly XsdTypeDecl[]): BoundTable {
+export function createTable(decls: readonly XsdTypeDecl[]): CodecTable {
   if (!Array.isArray(decls)) throw bad('ожидается массив деклараций');
   const entries = new Map<string, Slot>();
   const declOf = (name: QName): XsdTypeDecl | undefined => entries.get(keyOf(name))?.decl;

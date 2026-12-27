@@ -98,7 +98,10 @@ export type RootKind = "string_result" | "guid_result" | "record" | "array" | "s
  *  `OpenEventHistorySessionResponse.OpenEventHistorySessionResult` → `GuidResult` → `guid_result`. Если передать QName обёртки (`op.response`), корень
  *  считается `record` — так делать НЕЛЬЗЯ. Результат определяет `paging` и режимы страниц. */
 export interface CodecTable {
-  bind<T extends XsdTypeDecl>(decl: T): T;
+  bind(decl: RecordType): RecordType;
+  bind(decl: ArrayTypeDecl): ArrayTypeDecl;
+  bind(decl: SimpleTypeDecl): SimpleTypeDecl;
+  bind(decl: XsdTypeDecl): XsdTypeDecl;
   rootKind(type: QName): RootKind;
 }
 

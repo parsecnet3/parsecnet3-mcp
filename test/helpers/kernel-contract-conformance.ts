@@ -9,7 +9,7 @@ import type * as Schema from '../../src/kernel/schema.ts';
 import type * as Shared from '../../src/kernel/shared.ts';
 import type * as Soap from '../../src/kernel/soap.ts';
 import type * as Types from '../../src/kernel/types.ts';
-import type * as TypesTable from '../../src/kernel/types-table.ts';
+import type { EncodeOptions } from '../../src/kernel/types-encode.ts';
 import type { Sink } from '../../src/kernel/types-sink.ts';
 import type * as WsdlTypes from '../../src/kernel/wsdl-types.ts';
 import type * as Xml from '../../src/kernel/xml.ts';
@@ -36,22 +36,27 @@ export type TypesConforms = Conforms<typeof Types, Pick<typeof Contract, 'encode
 export type SchemaConforms = Conforms<typeof Schema, Pick<typeof Contract, 'schemaFor' | 'assertSchema' | 'validateJson'>>;
 export type WsdlTypesConforms = Conforms<typeof WsdlTypes, Pick<typeof Contract, 'WSDL_TYPES' | 'KEY_FIELD_RULES'>>;
 
-// FINDING (contract not changed): `CodecTable.bind<T extends XsdTypeDecl>(decl: T): T` promises the very subtype `T`, but the bound copy holds only the fields of the declaration of its `kind`
-// (a field of a subtype is dropped). The table of the implementation (`BoundTable`) therefore returns the canonical declaration of the kind. The compiler still accepts it as a `CodecTable`
-// (overloads are compared loosely against a generic signature), so assignability proves nothing here: the probes below pin what a CALL returns.
+// `CodecTable.bind` of the contract has overloads by the kind of the declaration: the bound copy holds only the fields of the declaration of its `kind` (a field of a subtype is dropped),
+// so a call returns the canonical declaration of the kind, never an arbitrary subtype `T`. The compiler compares overloads loosely against a generic signature, so assignability proves
+// nothing here: the probes below pin what a CALL through the PUBLIC type returns (restoring `bind<T extends XsdTypeDecl>(decl: T): T` in the contract makes the first probe fail).
 export type CompileTypesConforms = Conforms<ReturnType<typeof Types.compileTypes>, Contract.CodecTable>;
+export type CompileTypesReturnsThePublicTable = MustBeTrue<Equal<ReturnType<typeof Types.compileTypes>, Contract.CodecTable>>;
 type Extends<A, B> = [A] extends [B] ? true : false;
 
-/** A declaration with a field its `kind` does not know: the bound copy must not claim to carry it (the old `bind<T>(decl: T): T` returned the subtype). */
+/** A declaration with a field its `kind` does not know: the bound copy must not claim to carry it. */
 type ExtendedSimple = Contract.SimpleTypeDecl & { readonly extra: 1 };
-export function bindProbe(table: TypesTable.BoundTable, decl: ExtendedSimple) { return table.bind(decl); }
-export type BindReturnsCanonicalDeclaration = MustBeTrue<Equal<ReturnType<typeof bindProbe>, Contract.SimpleTypeDecl>>;
-
-/** Without `sink` the encoder returns the nodes (also with limits only or `null`); with `sink` it returns nothing. */
-export function encodeProbe(encode: typeof Types.encodeFields, type: Contract.RecordType, fields: readonly Contract.ResolvedField[], sink: Sink) {
-  return [encode(type, fields), encode(type, fields, null), encode(type, fields, { sink })] as const;
+export function bindProbe(table: Contract.CodecTable, simple: ExtendedSimple, record: Contract.RecordType, array: Contract.ArrayTypeDecl, any: Contract.XsdTypeDecl) {
+  return [table.bind(simple), table.bind(record), table.bind(array), table.bind(any)] as const;
 }
-export type EncodeFieldsReturnsByMode = MustBeTrue<Equal<ReturnType<typeof encodeProbe>, readonly [readonly Contract.WireNode[], readonly Contract.WireNode[], undefined]>>;
+export type BindReturnsCanonicalDeclaration = MustBeTrue<Equal<ReturnType<typeof bindProbe>,
+  readonly [Contract.SimpleTypeDecl, Contract.RecordType, Contract.ArrayTypeDecl, Contract.XsdTypeDecl]>>;
+
+/** Without `sink` the encoder returns the nodes (also with limits only or `null`); with `sink` it returns nothing; a value of the union type gets the union of the results. */
+export function encodeProbe(encode: typeof Types.encodeFields, type: Contract.RecordType, fields: readonly Contract.ResolvedField[], sink: Sink, options: EncodeOptions) {
+  return [encode(type, fields), encode(type, fields, null), encode(type, fields, { sink }), encode(type, fields, options)] as const;
+}
+export type EncodeFieldsReturnsByMode = MustBeTrue<Equal<ReturnType<typeof encodeProbe>,
+  readonly [readonly Contract.WireNode[], readonly Contract.WireNode[], undefined, readonly Contract.WireNode[] | undefined]>>;
 
 /** Built-in simple and any entries carry the key `decl` with the value `undefined`; `decl` must be readable as possibly undefined. */
 export type BuiltInAnyEntryIsAllowed = MustBeTrue<Extends<{ readonly kind: 'any'; readonly name: Contract.QName; readonly decl: undefined }, Contract.TypeModelEntry>>;
