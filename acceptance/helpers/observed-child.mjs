@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { resolveSourcePath } from '../../scripts/lib/source-files.ts';
 
 // Наблюдатель — `.mjs` или `.ts` (ровно один файл); ребёнку выдаётся право чтения именно на найденный файл.
-export const OBSERVER_FILE = resolveSourcePath(new URL('./', import.meta.url), 'tcp-attempt-observer');
+export const OBSERVER_FILE = resolveSourcePath(new URL('../../', import.meta.url), 'acceptance/helpers/tcp-attempt-observer');
 // Фиксированный признак отказа начальной записи в канал отчёта (наблюдатель завершается этим кодом и этой строкой stderr).
 export const CHANNEL_UNAVAILABLE = Object.freeze({ code: 71, stderr: 'tcp-attempt-observer: channel-unavailable\n' });
 

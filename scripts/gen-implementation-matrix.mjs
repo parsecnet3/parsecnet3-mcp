@@ -86,7 +86,8 @@ export const DICTIONARY = Object.freeze({
 export function listTestFiles(root = ROOT) {
   const files = [];
   for (const dir of ['test', 'acceptance']) {
-    for (const name of listSourceFiles(new URL(`${dir}/`, root))) {
+    // The repository root and the area below it: `test/` and `acceptance/` are checked as folders too (a junction in their place is refused, like in the contours of the release check).
+    for (const name of listSourceFiles(root, { area: dir })) {
       const path = `${dir}/${name}`;
       if (/\.test\.(?:mjs|ts)$/.test(path) && logicalName(path) !== SELF_TEST) files.push(path);
     }

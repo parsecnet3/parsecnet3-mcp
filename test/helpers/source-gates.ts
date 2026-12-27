@@ -18,11 +18,15 @@ export interface SourceTree {
 const stripHead = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const stripAll = (text: string): string => stripHead(text).replace(/(?<=[;{}),])\s+\/\/.*$/gm, '');
 
-/** The sources below `root` (refuses a module that exists in two extensions). */
-export function loadSourceTree(root: string): SourceTree {
-  const files = listSourceFiles(root);
-  const text = (file: string): string => readFileSync(join(root, ...file.split('/')), 'utf8');
-  return { root, files, read: (file) => stripHead(text(file)), code: (file) => stripAll(text(file)) };
+/**
+ * The sources below `root` (refuses a module that exists in two extensions). A tree of the project is read as `loadSourceTree(<repository root>, 'src')`: `area` is the path below the
+ * trusted root, and every folder of it (`src` itself included) is checked, so a link or a junction in the place of `src/` is refused. A synthetic tree is the root itself.
+ */
+export function loadSourceTree(root: string, area = ''): SourceTree {
+  const files = listSourceFiles(root, { area });
+  const base = area === '' ? root : join(root, ...area.split('/'));
+  const text = (file: string): string => readFileSync(join(base, ...file.split('/')), 'utf8');
+  return { root: base, files, read: (file) => stripHead(text(file)), code: (file) => stripAll(text(file)) };
 }
 
 /** The file of a logical name (`kernel/transport`), or undefined. */
@@ -172,24 +176,56 @@ export function operationModuleProblems(tree: SourceTree): string[] {
   return problems;
 }
 
-/** A relative import of a file: the specifier as written and the logical name (path without extension, from the root of the tree) of the file it names, or null when no such file exists. */
-export interface Edge { readonly spec: string; readonly target: string | null }
+/** A local import of a file: the specifier as written and the logical name (path without extension, from the root of the tree) of the file it names, or null when no such file exists (`why` tells the reason). */
+export interface Edge { readonly spec: string; readonly target: string | null; readonly why?: string }
+
+/** A specifier that names a file by an address and not by a package or built-in name: `file:`, `/…`, `\…`, `C:\…` or any backslash. Such an import can load a module the tree does not show. */
+const ABSOLUTE_FILE = /^(?:file:|[\\/]|[A-Za-z]:[\\/])|\\/i;
+
+/** Whether the folder `path` (`/`-separated, from the root of the tree) exists: some file of the tree lies below it. */
+const folderExists = (tree: SourceTree, path: string): boolean => path === '' || tree.files.some((file) => file.startsWith(`${path}/`));
 
 /**
- * The relative imports and re-exports of a file, resolved against the files that really exist: the specifier is joined to the folder of the importing file and must be the exact
- * path of a file of the tree, extension included (case too). A specifier that names a missing file, or the other extension of an existing module (`./errors.ts` when the tree has
- * `errors.mjs`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
+ * The file a relative specifier names, resolved the way a file system resolves it and not by text alone: every folder named before a `..` must exist in the tree (`./absent/../x.ts`
+ * is not `./x.ts`), the result must be the exact path of a file of the tree, extension and case included, and the path never leaves the tree. A query (`?`), a fragment (`#`), a
+ * percent sign (an encoded dot or slash) or a backslash is refused: the loader would read it as something other than the path it looks like.
  */
-export function edgesOf(tree: SourceTree, file: string): Edge[] {
-  return specifiers(tree.code(file)).filter((spec) => spec.startsWith('.')).map((spec) => {
-    const path = posix.normalize(posix.join(posix.dirname(file), spec));
-    return { spec, target: !path.startsWith('..') && tree.files.includes(path) ? logicalName(path) : null };
-  });
+function resolveRelative(tree: SourceTree, file: string, spec: string): Edge {
+  const refuse = (why: string): Edge => ({ spec, target: null, why });
+  if (!/^\.\.?(?:\/|$)/.test(spec)) return refuse('not a relative path');
+  if (/[?#%]/.test(spec)) return refuse('a query, a fragment or a percent-encoding in the specifier');
+  const folder = posix.dirname(file);
+  const stack = folder === '.' ? [] : folder.split('/');
+  const parts = spec.split('/');
+  for (const [index, part] of parts.entries()) {
+    const last = index === parts.length - 1;
+    if (part === '.') continue;
+    if (part === '') { if (last) return refuse('names a folder'); return refuse('an empty segment'); }
+    if (part === '..') {
+      if (stack.length === 0) return refuse('leaves the tree');
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+    if (!last && !folderExists(tree, stack.join('/'))) return refuse(`the folder ${stack.join('/')}/ does not exist`);
+  }
+  const path = stack.join('/');
+  return tree.files.includes(path) ? { spec, target: logicalName(path) } : refuse('no such file, or the other extension of an existing module');
 }
 
-/** Every relative import of the tree that names no existing file (see `edgesOf`). */
+/**
+ * The local imports and re-exports of a file, resolved against the files that really exist (see `resolveRelative`). A specifier that names a missing file, or the other extension of an
+ * existing module (`./errors.ts` when the tree has `errors.mjs`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
+ * An absolute file address is an edge without a target as well, so that it cannot be an import that every rule overlooks. Built-in and package specifiers (`node:fs`, `undici`) are no
+ * local edges and are handled by the rules about built-in modules, as before.
+ */
+export function edgesOf(tree: SourceTree, file: string): Edge[] {
+  return specifiers(tree.code(file)).filter((spec) => spec.startsWith('.') || ABSOLUTE_FILE.test(spec)).map((spec) => (spec.startsWith('.') ? resolveRelative(tree, file, spec) : { spec, target: null, why: 'an absolute file address' }));
+}
+
+/** Every local import of the tree that names no existing file, with the reason (see `edgesOf`). */
 export function unresolvedEdgeProblems(tree: SourceTree): string[] {
-  return tree.files.flatMap((file) => edgesOf(tree, file).filter((edge) => edge.target === null).map((edge) => `${file}: ${edge.spec} names no file of the tree (a missing file or the other extension of an existing module)`));
+  return tree.files.flatMap((file) => edgesOf(tree, file).filter((edge) => edge.target === null).map((edge) => `${file}: ${edge.spec} names no file of the tree (${edge.why ?? 'no such file'})`));
 }
 
 const SHARED = ['shared', 'errors'];
@@ -286,7 +322,7 @@ export function operationsUserProblems(tree: SourceTree): string[] {
   const users: string[] = [];
   for (const file of tree.files.filter((item) => !item.startsWith('operations/'))) {
     for (const edge of edgesOf(tree, file)) {
-      if (edge.target === null ? /(?:^|\/)operations\//.test(edge.spec) : edge.target.startsWith('operations/')) users.push(`${logicalName(file)} → ${edge.target ?? `unresolved ${edge.spec}`}`);
+      if (edge.target === null ? /(?:^|[\\/])operations[\\/]/.test(edge.spec) : edge.target.startsWith('operations/')) users.push(`${logicalName(file)} → ${edge.target ?? `unresolved ${edge.spec}`}`);
     }
   }
   const expected = ['kernel/bootstrap-internal → operations/bind', 'registry → operations/bind', 'registry → operations/index'];

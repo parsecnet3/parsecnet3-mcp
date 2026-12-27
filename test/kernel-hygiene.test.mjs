@@ -12,8 +12,7 @@ import { logicalName } from '../scripts/lib/source-files.ts';
 import { KERNEL_DEPS, builtin, builtinImportProblems, fileOf, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, specifiers } from './helpers/source-gates.ts';
 
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-const tree = loadSourceTree(SRC);
+const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
 /** Код модуля без комментариев; `f` — путь с любым расширением или логическое имя с расширением, которое нужно сопоставить. */
 const code = async (f) => {

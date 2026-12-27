@@ -10,8 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
 import { fileOf, loadSourceTree, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
 
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-const tree = loadSourceTree(SRC);
+const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
 const code = async (file) => {
   const found = fileOf(tree, logicalName(file));

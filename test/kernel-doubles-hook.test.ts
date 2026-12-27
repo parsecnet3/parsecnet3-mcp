@@ -2,28 +2,18 @@
 // расширений и ведёт на двойник с тем расширением, которое у двойника есть. Контрольная часть различает режимы на настоящих загрузках: при двойнике реальный модуль НЕ выполняется
 // (его побочный эффект не наступает), без двойника — выполняется. Деревья синтетические, во временном каталоге теста.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createResolveHook } from './helpers/kernel-doubles-env.mjs';
+import { linkInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
 
 const MARK = 'pn3DoublesHookRealModuleRan';
 
-function withTree<T>(files: Record<string, string>, run: (root: string) => Promise<T> | T): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), 'pn3-doubles-'));
-  for (const [path, text] of Object.entries(files)) {
-    const file = join(root, ...path.split('/'));
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
-  }
-  return Promise.resolve(run(root)).finally(() => rmSync(root, { recursive: true, force: true }));
-}
 /** Адрес каталога со слешем в конце (так хук отличает каталог от файла). */
 const dirUrl = (root: string, name: string): URL => pathToFileURL(`${join(root, name)}/`);
-const hookFor = (root: string) => createResolveHook({ kernelRoot: dirUrl(root, 'kernel').href, shimsRoot: dirUrl(root, 'shims'), replaced: new Set(['xml', 'types']) });
+const hookFor = (root: string) => createResolveHook({ kernelRoot: dirUrl(root, 'kernel').href, shimsRoot: dirUrl(root, 'shims'), replaced: new Set(['xml', 'types']), trustedRoot: dirUrl(root, '') });
 const asResolved = (url: string) => ({ url, format: 'module' });
 
 test('хук подмены: `kernel/xml` и `kernel/types` в расширении `.ts` и `.mjs` ведут на двойник с его расширением; остальное не меняется', () => {
@@ -46,8 +36,8 @@ test('хук подмены: нет двойника или двойник в д
   return withTree({ 'shims/types.mjs': '', 'shims/types.ts': '' }, (root) => {
     const resolve = hookFor(root);
     const next = (specifier: string): { url: string; format: string } => asResolved(specifier);
-    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'xml.ts')).href, {}, next), /No module xml\.\(mjs\|ts\)/);
-    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'types.ts')).href, {}, next), /The module types exists in two extensions: types\.mjs \+ types\.ts/);
+    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'xml.ts')).href, {}, next), /No module shims\/xml\.\(mjs\|ts\)/);
+    assert.throws(() => resolve(pathToFileURL(join(root, 'kernel', 'types.ts')).href, {}, next), /The module shims\/types exists in two extensions: shims\/types\.mjs \+ shims\/types\.ts/);
   });
 });
 
@@ -117,6 +107,17 @@ for (const extension of ['mjs', 'ts'] as const) {
     });
   }
 }
+
+test('хук подмены: папка двойников — ссылка или junction за пределы доверенного корня — отказ, чужой файл не подставляется', async (t) => {
+  await withTree({ 'kernel/keep.txt': '' }, async (root) => {
+    await withTree({ 'xml.ts': "export const kind: string = 'outside';\n" }, async (outside) => {
+      if (!linkInside(root, 'shims', outside, 'dir', t)) return;
+      const resolve = hookFor(root);
+      const real = pathToFileURL(join(root, 'kernel', 'xml.ts')).href;
+      assert.throws(() => resolve(real, {}, (specifier: string) => asResolved(specifier)), /shims is not a regular folder/);
+    });
+  });
+});
 
 test('хук подмены: тот же путь на другом узле (`file://example-host/…`, UNC) не заменяется двойником; пустой хост и `localhost` — заменяются; чужой модуль двойник не получает', () => {
   return withTree({ 'shims/xml.ts': '', 'shims/types.mjs': '' }, (root) => {

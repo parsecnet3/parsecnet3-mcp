@@ -16,7 +16,7 @@ const SERVICE = new Set(['declare', 'bind', 'index']);
 const EXPORTS_LINE = '// Exports: declaration (frozen declaration data; the registry binds it through operations/bind.mjs).';
 
 // A module of an operation is a `.mjs` or a `.ts` file (one logical name, one file); the service modules do not follow the template.
-const modules = listSourceFiles(OPERATIONS, { recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
+const modules = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
 
 /** Violations of the header template for one module (an empty array means the header is correct). `name` is the file name without `.mjs`; `declaration` supplies the labels. */
 function headerProblems(name, text, declaration) {
@@ -62,7 +62,7 @@ test('имя файла = declaration.name', async () => {
 
 test('проверка шапки чувствительна: испорченные копии эталонной шапки отвергаются', async () => {
   const name = 'GetCardCodeFromUID';
-  const goodFile = resolveSourcePath(new URL('../src/operations/', import.meta.url), name);
+  const goodFile = resolveSourcePath(new URL('../', import.meta.url), `src/operations/${name}`);
   const good = await readFile(goodFile, 'utf8');
   const declaration = await declarationOf(goodFile.slice(OPERATIONS.length));
   assert.deepEqual(headerProblems(name, good, declaration), [], 'эталон должен проходить');

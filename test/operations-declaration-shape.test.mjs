@@ -10,7 +10,7 @@ import * as declare from '../src/operations/declare.mjs';
 
 const OPERATIONS = fileURLToPath(new URL('../src/operations/', import.meta.url));
 const SERVICE = new Set(['declare', 'bind', 'index']);
-const modules = listSourceFiles(OPERATIONS, { recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
+const modules = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
 const declarations = new Map();
 for (const file of modules) declarations.set(logicalName(file), (await import(pathToFileURL(`${OPERATIONS}${file}`).href)).declaration);
 

@@ -82,8 +82,13 @@ function exactDirectory(root: string, segments: readonly string[], what: string)
  * Regular files below `root` that are sources, as `/`-separated paths relative to `root`, sorted; refuses a logical name that exists in two extensions (or in names that differ
  * only in case). The walk never enters a link or a junction and never skips one quietly: a link in the tree is an error naming it.
  */
-export function listSourceFiles(root: string | URL, { recursive = true }: { recursive?: boolean } = {}): string[] {
-  const base = asPath(root);
+export function listSourceFiles(root: string | URL, { recursive = true, area = '' }: { recursive?: boolean; area?: string } = {}): string[] {
+  // `root` is the folder the checks trust (the repository root) and `area` the `/`-separated path below it (`src`, `src/operations`, `test`, `acceptance`): every segment of the area
+  // is checked like a segment of a module path, the area folder itself included, so a junction in the place of `test/` or `src/` is refused the same way everywhere.
+  const top = asPath(root);
+  const segments = area === '' ? [] : area.split('/');
+  const base = segments.length === 0 ? top : exactDirectory(top, segments, `The source area ${area}/`);
+  if (base === null) throw new Error(`The source area ${area}/ does not exist.`);
   const realBase = realpathSync.native(base);
   const found: string[] = [];
   const walk = (directory: string, segments: readonly string[]): void => {
@@ -128,7 +133,10 @@ export function resolveSourceModule(root: string | URL, base: string): string {
   return exact[0] as string;
 }
 
-/** The absolute path of the module `<name>.mjs|ts` in a directory given as a `file:` URL (a child process is started with this path and granted read access to exactly it). */
+/**
+ * The absolute path of the module `<name>.mjs|ts` below `directory`, a `file:` URL of the trusted root (the repository root; `name` is the `/`-separated path from it, like `src/server`,
+ * so that every folder of the path is checked). A child process is started with this path and granted read access to exactly it.
+ */
 export function resolveSourcePath(directory: URL, name: string): string {
   return fileURLToPath(new URL(resolveSourceModule(directory, name), directory));
 }

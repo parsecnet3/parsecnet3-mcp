@@ -3,12 +3,12 @@
 // перечисляет файлы массивом аргументов и отказывает при пустом списке, пропавшем каталоге, дубликате и чужой маске. Деревья синтетические, во временном каталоге теста.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CONTOUR_MASKS } from '../scripts/lib/source-files.ts';
+import { copyRegularFiles, makeTempDir, removeTempDir, withTempTreeAsync, writeFilesInside, writeInside } from './helpers/temp-tree.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 /** Вложенный `node --test` наследует маркер раннера этого файла и тогда сообщает об успехе при любом исходе: он должен стартовать как самостоятельный раннер. */
@@ -16,17 +16,7 @@ const freshEnv = (): NodeJS.ProcessEnv => { const env: NodeJS.ProcessEnv = { ...
 const PASSING = "import test from 'node:test';\ntest('passes', () => {});\n";
 const failing = (name: string): string => `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('${name}', () => { assert.equal(1, 2); });\n`;
 
-async function withDirectory<T>(files: Record<string, string>, run: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-contours-'));
-  try {
-    for (const [path, text] of Object.entries(files)) {
-      const file = join(dir, ...path.split('/'));
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, text);
-    }
-    return await run(dir);
-  } finally { await rm(dir, { recursive: true, force: true }); }
-}
+const withDirectory = <T>(files: Record<string, string>, run: (dir: string) => Promise<T>): Promise<T> => withTempTreeAsync(files, run, 'pn3-contours-');
 
 test('сценарии package.json: каждый контур запускает ровно одну маску на оба расширения, остальные флаги прежние', async () => {
   const scripts: Record<string, string> = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')).scripts;
@@ -61,20 +51,22 @@ test('раннер Node на закреплённой версии: маска �
   });
 });
 
-/** Минимальная копия проекта для проверки выпуска: сценарии проверки, метаданные пакета и сами файлы тестов контуров; без исходников и без установленных пакетов. */
+/** Явный перечень файлов проекта, которые читает проверка выпуска: сама проверка, её модули, закреплённая версия Node и файлы метаданных. Каталог `scripts/` целиком не копируется. */
+const RELEASE_FILES = [
+  'scripts/release-check.mjs', 'scripts/lib/publication-links.mjs', 'scripts/lib/public-audit.mjs', 'scripts/lib/dependency-policy.ts', 'scripts/lib/source-files.ts',
+  'src/meta.mjs', 'package-lock.json', '.node-version', '.gitignore',
+] as const;
+
+/** Минимальная копия проекта для проверки выпуска: перечисленные файлы, метаданные пакета и сами файлы тестов контуров; без остальных исходников и без установленных пакетов. */
 async function releaseRoot(files: Record<string, string>, mutatePackage: (scripts: Record<string, string>) => void = () => {}): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-release-'));
-  await cp(join(repository, 'scripts'), join(dir, 'scripts'), { recursive: true });
-  await mkdir(join(dir, 'src'));
-  await cp(join(repository, 'src', 'meta.mjs'), join(dir, 'src', 'meta.mjs'));
-  for (const name of ['package-lock.json', '.node-version', '.gitignore']) await cp(join(repository, name), join(dir, name));
-  const manifest = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
-  mutatePackage(manifest.scripts);
-  await writeFile(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  for (const [path, text] of Object.entries(files)) {
-    await mkdir(dirname(join(dir, ...path.split('/'))), { recursive: true });
-    await writeFile(join(dir, ...path.split('/')), text);
-  }
+  const dir = makeTempDir('pn3-release-');
+  try {
+    copyRegularFiles(dir, repository, RELEASE_FILES);
+    const manifest = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
+    mutatePackage(manifest.scripts);
+    writeInside(dir, 'package.json', `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFilesInside(dir, files);
+  } catch (error) { removeTempDir(dir); throw error; }
   return dir;
 }
 const release = (dir: string) => spawnSync(process.execPath, ['scripts/release-check.mjs'], { cwd: dir, encoding: 'utf8', env: freshEnv(), timeout: 600_000 });
@@ -93,7 +85,7 @@ test('проверка выпуска запускает файлы `.ts` и `.m
     assert.match(contourLine(result.stdout, 'documentation contour'), /^PASS /, result.stdout);
     assert.match(contourLine(result.stdout, 'acceptance contour'), /^FAIL /, result.stdout);
     assert.match(result.stdout, /acceptance fails only in a ts file/, 'названо имя упавшего теста из файла .ts');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('проверка выпуска отказывает, а не молчит: нет каталога, пустой список, тест в двух расширениях, чужая маска и маска вместе с ещё одной — по FAIL с причиной на контур', async () => {
@@ -107,7 +99,7 @@ test('проверка выпуска отказывает, а не молчит
         assert.ok(at >= 0, `${contour}: ${result.stdout}`);
         assert.match(result.stdout.slice(at, at + 400), new RegExp(`^FAIL {2}${contour}[^\\n]*\\n {8}${message.source}`), `${contour}: ${result.stdout.slice(at, at + 400)}`);
       }
-    } finally { await rm(dir, { recursive: true, force: true }); }
+    } finally { removeTempDir(dir); }
   };
   await fail({}, { 'main contour': /The test directory test\/ does not exist/, 'acceptance contour': /The test directory acceptance\/ does not exist/, 'documentation contour': /The test directory test\/docs\/ does not exist/ });
   await fail({ 'test/helper.mjs': '', 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.mjs': PASSING }, { 'main contour': /The mask test\/\*\.test\.\{mjs,ts\} matches no test file/ });

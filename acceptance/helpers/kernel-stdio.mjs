@@ -18,12 +18,12 @@ import { launchArgv } from '../../test/helpers/launch-file.mjs';
 import { OBSERVER_FILE, parseObserverReport, runObserved } from './observed-child.mjs';
 
 // Штатный вход и тестовый вход — `.mjs` или `.ts` (ровно один файл с логическим именем, иначе ошибка); право чтения ребёнку — на каталог src/ и на найденные файлы, как и раньше.
-export const SERVER_FILE = resolveSourcePath(new URL('../../src/', import.meta.url), 'server');
+export const SERVER_FILE = resolveSourcePath(new URL('../../', import.meta.url), 'src/server');
 export const SOURCE_DIR = fileURLToPath(new URL('../../src/', import.meta.url));
 export const PROTOCOL_VERSION = '2025-11-25';
 export const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 /** Тестовый вход (вне src/): склеивает parseLaunch, compilePolicy, транспорт и RPC-инструменты слоя запуска с двойником исполнителя; для ворот границы процесса. */
-export const KERNEL_ENTRY = resolveSourcePath(new URL('./', import.meta.url), 'kernel-bench-entry');
+export const KERNEL_ENTRY = resolveSourcePath(new URL('../../', import.meta.url), 'acceptance/helpers/kernel-bench-entry');
 export const KERNEL_FLAGS = Object.freeze([`--allow-fs-read=${KERNEL_ENTRY}`, `--allow-fs-read=${fileURLToPath(new URL('../../test/helpers/', import.meta.url))}`]);
 
 export const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });

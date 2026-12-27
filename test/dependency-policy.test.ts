@@ -4,11 +4,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { copyRegularFiles, makeTempDir, mkdirInside, removeInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { ALLOWED_PACKAGE_FIELDS, APPROVED_DEV_DEPENDENCIES, APPROVED_PACKAGES, dependencyProblems, LIFECYCLE_SCRIPTS, lockProblems, manifestProblems, rootFileProblems } from '../scripts/lib/dependency-policy.ts';
 
 type Json = Record<string, unknown>;
@@ -222,13 +222,9 @@ test('в job `checks` проверка политики идёт до устан
 const POLICY_FILES = ['package.json', 'package-lock.json', 'tsconfig.json', 'scripts/check-dependency-policy.ts', 'scripts/lib/dependency-policy.ts'] as const;
 
 test('сценарий политики в минимальном дереве без установленных пакетов (как перед `npm ci` в CI): чистое дерево проходит; каждая порча — FAIL с причиной и кодом 1', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-policy-'));
+  const tree = makeTempDir('pn3-policy-');
   try {
-    const tree = join(dir, 'tree');
-    for (const file of POLICY_FILES) {
-      await mkdir(dirname(join(tree, file)), { recursive: true });
-      await copyFile(join(root, file), join(tree, file));
-    }
+    copyRegularFiles(tree, root, POLICY_FILES);
     assert.deepEqual(readdirSync(tree).sort(), ['package-lock.json', 'package.json', 'scripts', 'tsconfig.json'], 'в дереве только перечисленное, без node_modules, .git и локальных данных');
     const run = () => spawnSync(process.execPath, ['scripts/check-dependency-policy.ts'], { cwd: tree, encoding: 'utf8', timeout: 120_000 });
     const packagePath = join(tree, 'package.json');
@@ -238,9 +234,9 @@ test('сценарий политики в минимальном дереве �
     const reset = async (change: (copy: { pkg: Json; lock: Json }) => void = () => {}): Promise<void> => {
       const copy = { pkg: JSON.parse(originalPackage) as Json, lock: JSON.parse(originalLock) as Json };
       change(copy);
-      await rm(lockPath, { recursive: true, force: true });
-      await writeFile(packagePath, `${JSON.stringify(copy.pkg, null, 2)}\n`);
-      await writeFile(lockPath, `${JSON.stringify(copy.lock, null, 2)}\n`);
+      removeInside(tree, 'package-lock.json');
+      writeInside(tree, 'package.json', `${JSON.stringify(copy.pkg, null, 2)}\n`);
+      writeInside(tree, 'package-lock.json', `${JSON.stringify(copy.lock, null, 2)}\n`);
     };
     const expectFailure = (message: RegExp, label: string): void => {
       const result = run();
@@ -255,20 +251,20 @@ test('сценарий политики в минимальном дереве �
     // Второй lock-файл: npm ci возьмёт его, а не package-lock.json.
     for (const name of ['npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', '.npmrc']) {
       await reset();
-      await writeFile(join(tree, name), name.endsWith('.json') ? originalLock : '');
+      writeInside(tree, name, name.endsWith('.json') ? originalLock : '');
       expectFailure(new RegExp(`${name.replaceAll('.', '\\.')}: not allowed in the root`), name);
-      await rm(join(tree, name));
+      removeInside(tree, name);
     }
     await reset();
-    await rm(lockPath);
+    removeInside(tree, 'package-lock.json');
     expectFailure(/package-lock\.json: missing/, 'нет lock-файла');
     await reset();
-    await rm(lockPath);
-    await mkdir(lockPath);
+    removeInside(tree, 'package-lock.json');
+    mkdirInside(tree, 'package-lock.json');
     expectFailure(/package-lock\.json: must be a regular file/, 'lock-файл — каталог');
-    await rm(lockPath, { recursive: true });
+    removeInside(tree, 'package-lock.json');
     await reset();
-    await writeFile(lockPath, '{ not json');
+    writeInside(tree, 'package-lock.json', '{ not json');
     expectFailure(/package-lock\.json: not valid JSON/, 'lock-файл не JSON');
     await reset(({ lock: l }) => { at(l, 'packages', 'node_modules/typescript')['integrity'] = 'sha512-AAAA'; });
     expectFailure(/node_modules\/typescript integrity differs/, 'другая целостность');
@@ -288,5 +284,5 @@ test('сценарий политики в минимальном дереве �
     expectFailure(/node_modules\/typescript has other executables \("bin"\)/, 'bin у typescript');
     await reset();
     assert.equal(run().status, 0, 'после восстановления снова проходит');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(tree); }
 });

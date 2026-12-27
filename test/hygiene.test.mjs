@@ -6,8 +6,7 @@ import { logicalName } from '../scripts/lib/source-files.ts';
 import { fileOf, forbiddenCodeProblems, loadSourceTree, specifiers } from './helpers/source-gates.ts';
 
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
-const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-const tree = loadSourceTree(SRC);
+const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = tree.files;
 const read = (f) => {
   const file = fileOf(tree, logicalName(f));

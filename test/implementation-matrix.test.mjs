@@ -47,7 +47,7 @@ test('зависимости вызова: обязательные входны
 test('сводка чисел равна независимому подсчёту по src/operations/*.mjs и редакции; риск по редакции; классы сеансов — по декларациям', () => {
   // Модули операций — `.mjs` или `.ts` (одно логическое имя — один файл); независимый подсчёт видит оба расширения.
   const service = new Set(['bind', 'declare', 'index']);
-  const files = listSourceFiles(new URL('../src/operations/', import.meta.url), { recursive: false }).map(logicalName).filter((name) => !service.has(name));
+  const files = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).map(logicalName).filter((name) => !service.has(name));
   for (const lang of LANGS) {
     const t = DICTIONARY[lang];
     assert.equal(summary(lang, t.total), 156);

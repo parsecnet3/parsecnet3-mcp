@@ -98,7 +98,7 @@ for (const version of ['1.1', '1.2']) {
 test('полное tools/list в нескольких кадрах по 32000 байт без сети', async () => {
   // Опорный выбор all: имена файлов деклараций в src/operations (по алфавиту). В профиле с полным набором операторских сеансов все они исполнимы.
   // Ни текущий REGISTRY, ни компилятор выбора не строят ожидание.
-  const modern = listSourceFiles(new URL('../src/operations/', import.meta.url), { recursive: false })
+  const modern = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false })
     .filter((file) => /^[A-Z]\w*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
   const modernSet = new Set(modern);
   assert.ok(NAMES.every((name) => modernSet.has(name)));

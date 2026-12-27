@@ -2,22 +2,11 @@
 // ровно один существующий файл на имя; путь модуля операции — путь файла, который существует (`.mjs` или `.ts`), несуществующий путь не печатается.
 // Деревья синтетические, во временном каталоге теста; имена операций берутся из реестра, в тексте теста не перечисляются.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.mjs';
 import { collect, DICTIONARY, listTestFiles, render } from '../scripts/gen-implementation-matrix.mjs';
-
-function withTree<T>(files: Record<string, string>, run: (root: string) => Promise<T> | T): Promise<T> {
-  const root = mkdtempSync(join(tmpdir(), 'pn3-matrix-'));
-  for (const [path, text] of Object.entries(files)) {
-    const file = join(root, ...path.split('/'));
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
-  }
-  return Promise.resolve(run(root)).finally(() => rmSync(root, { recursive: true, force: true }));
-}
+import { contourFiles, listSourceFiles } from '../scripts/lib/source-files.ts';
+import { linkInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
 const rootUrl = (root: string): URL => new URL(`file:///${root.replaceAll('\\', '/')}/`);
 const [first, second] = REGISTRY;
 assert.ok(first !== undefined && second !== undefined);
@@ -61,6 +50,24 @@ test('матрица на синтетическом корне: упомина�
 test('матрица: модуль операции отсутствует или есть в двух расширениях — ошибка с именем, страница не строится', async () => {
   await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '' }, (root) => assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`No module src/operations/${b}\\.\\(mjs\\|ts\\)`)));
   await withTree({ ...KEEP, [`src/operations/${a}.ts`]: '', [`src/operations/${a}.mjs`]: '', [`src/operations/${b}.ts`]: '' }, (root) => assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true }), new RegExp(`The module src/operations/${a} exists in two extensions: src/operations/${a}\\.mjs \\+ src/operations/${a}\\.ts`)));
+});
+
+test('область (`test`, `acceptance`, `src`) — ссылка или junction за пределы проекта: матрица, перечислитель и маска контура отказывают одинаково, внешние файлы не учитываются', async (t) => {
+  const outside = { 'fake.test.ts': '', 'fake.test.mjs': '', [`operations/${a}.ts`]: '', [`operations/${b}.ts`]: '' };
+  for (const area of ['test', 'acceptance', 'src']) {
+    // Корень проекта: настоящие каталоги, кроме одного — он ссылка на каталог вне корня (другой временный каталог с чужими файлами).
+    const rest = Object.fromEntries(['test', 'acceptance', 'src'].filter((name) => name !== area).map((name) => [`${name}/keep.txt`, '']));
+    await withTree(outside, async (target) => {
+      await withTree(rest, async (root) => {
+        if (!linkInside(root, area, target, 'dir', t)) return;
+        const message = new RegExp(`${area} is not a regular folder`);
+        assert.throws(() => listSourceFiles(root, { area }), message, `перечислитель: ${area}`);
+        assert.throws(() => contourFiles(root, `${area}/*.test.{mjs,ts}`), message, `маска контура: ${area}`);
+        if (area !== 'src') assert.throws(() => listTestFiles(rootUrl(root)), message, `матрица, учёт тестов: ${area}`);
+        else await assert.rejects(collect({ lang: 'en', registry, root: rootUrl(root), referenceExists: async () => true, tests: [] }), message, 'матрица, путь модуля операции');
+      });
+    });
+  }
 });
 
 test('текст страницы называет оба вида тестов в двух языках', () => {

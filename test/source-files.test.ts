@@ -2,26 +2,13 @@
 // Все деревья синтетические и лежат во временном каталоге теста.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { globSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
 import { assertNoCollisions, collisions, CONTOUR_MASKS, contourFiles, listSourceFiles, logicalName, resolveSourceModule, resolveSourcePath, sourceExtension, STRICT_TEST_FILE } from '../scripts/lib/source-files.ts';
 
 const repository = new URL('../', import.meta.url);
-
-/** Временное дерево из файлов `путь → текст`; убирается после обратного вызова. */
-function withTree<T>(files: Record<string, string>, run: (root: string) => T): T {
-  const root = mkdtempSync(join(tmpdir(), 'pn3-sources-'));
-  try {
-    for (const [path, text] of Object.entries(files)) {
-      const file = join(root, ...path.split('/'));
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, text);
-    }
-    return run(root);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}
 
 test('исходник — ровно `.mjs` или `.ts`: другие расширения и файлы деклараций исходниками не считаются', () => {
   assert.equal(sourceExtension('src/a.mjs'), '.mjs');
@@ -128,10 +115,7 @@ test('поиск модуля и перечисление: имена, разл�
 
 test('ссылка с именем исходника не принимается молча: перечисление и поиск отказывают (если файловая система разрешает создать ссылку)', (t) => {
   withTree({ 'src/real.mjs': '' }, (root) => {
-    try { symlinkSync(join(root, 'src', 'real.mjs'), join(root, 'src', 'alias.ts')); } catch (error) {
-      t.diagnostic(`ссылку создать нельзя (${(error as NodeJS.ErrnoException).code ?? 'ошибка'}): проверка ссылок пропущена на этой файловой системе`);
-      return;
-    }
+    if (!linkInside(root, 'src/alias.ts', join(root, 'src', 'real.mjs'), 'file', t)) return;
     assert.throws(() => listSourceFiles(root), /src\/alias\.ts: a link or a junction in the source tree is not allowed/);
     assert.throws(() => resolveSourceModule(root, 'src/alias'), /alias\.ts is not a regular file/);
   });
@@ -177,13 +161,8 @@ test('список release-check и набор, который запускае�
   }
 });
 
-/** Ссылка на каталог: `junction` на Windows (права администратора не нужны), обычная символическая ссылка в других системах. Возвращает false, если файловая система ссылку создать не дала. */
-function linkDirectory(target: string, link: string, t: { diagnostic(message: string): void }): boolean {
-  try { symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir'); return true; } catch (error) {
-    t.diagnostic(`ссылку на каталог создать нельзя (${(error as NodeJS.ErrnoException).code ?? 'ошибка'}): проверка пропущена на этой файловой системе`);
-    return false;
-  }
-}
+/** Ссылка на каталог внутри временного дерева: `junction` на Windows (права администратора не нужны), обычная символическая ссылка в других системах; false, если файловая система ссылку не дала. */
+const linkDirectory = (root: string, path: string, target: string, t: { diagnostic(message: string): void }): boolean => linkInside(root, path, target, 'dir', t);
 
 test('поиск модуля: каждая папка пути проверяется по точному имени из листинга — регистр промежуточной папки отвергается, а не принимается файловой системой', () => {
   withTree({ 'src/actual/x.ts': '', 'src/actual/deep/y.mjs': '', 'src/plain': '' }, (root) => {
@@ -200,19 +179,34 @@ test('поиск модуля: каждая папка пути проверяе
 
 test('поиск модуля: путь через каталог-ссылку (junction на Windows, символическая ссылка в других системах) — отказ; настоящие вложенные папки проходят', (t) => {
   withTree({ 'outside/x.ts': '', 'src/real/x.ts': '' }, (root) => {
-    if (!linkDirectory(join(root, 'outside'), join(root, 'src', 'link'), t)) return;
+    if (!linkDirectory(root, 'src/link', join(root, 'outside'), t)) return;
     assert.throws(() => resolveSourceModule(root, 'src/link/x'), /The module src\/link\/x: link is not a regular folder/);
     assert.equal(resolveSourceModule(root, 'src/real/x'), 'src/real/x.ts');
     assert.throws(() => resolveSourcePath(new URL(`file:///${root.replaceAll('\\', '/')}/`), 'src/link/x'), /not a regular folder/);
     // Каталог-ссылка на сам корень поиска и ссылка вглубь собственной папки — тоже ссылки.
-    if (linkDirectory(join(root, 'src', 'real'), join(root, 'src', 'again'), t)) assert.throws(() => resolveSourceModule(root, 'src/again/x'), /not a regular folder/);
+    if (linkDirectory(root, 'src/again', join(root, 'src', 'real'), t)) assert.throws(() => resolveSourceModule(root, 'src/again/x'), /not a regular folder/);
+  });
+});
+
+test('область от корня репозитория: каждая папка пути области проверяется (в том числе первая), отсутствующая область — отказ, вложенная область перечисляется как прежде', (t) => {
+  withTree({ 'outside/x.ts': '', 'src/operations/A.ts': '', 'src/operations/B.mjs': '', 'src/kernel/k.mjs': '', 'test/a.test.ts': '' }, (root) => {
+    assert.deepEqual(listSourceFiles(root, { area: 'src/operations', recursive: false }), ['A.ts', 'B.mjs']);
+    assert.deepEqual(listSourceFiles(root, { area: 'src' }), ['kernel/k.mjs', 'operations/A.ts', 'operations/B.mjs']);
+    assert.deepEqual(listSourceFiles(root), ['outside/x.ts', 'src/kernel/k.mjs', 'src/operations/A.ts', 'src/operations/B.mjs', 'test/a.test.ts']);
+    assert.throws(() => listSourceFiles(root, { area: 'acceptance' }), /The source area acceptance\/ does not exist/);
+    assert.throws(() => listSourceFiles(root, { area: 'SRC' }), /The source area SRC\/: the folder SRC differs only in case from src/);
+    assert.match(resolveSourcePath(new URL(`file:///${root.replaceAll('\\', '/')}/`), 'src/operations/A'), /operations[\\/]A\.ts$/);
+    // Ссылка на первую папку области (`test/`, `src/`) — отказ с её именем, как у маски контура.
+    if (!linkDirectory(root, 'acceptance', join(root, 'outside'), t)) return;
+    assert.throws(() => listSourceFiles(root, { area: 'acceptance' }), /acceptance is not a regular folder/);
+    assert.throws(() => contourFiles(root, 'acceptance/*.test.{mjs,ts}'), /acceptance is not a regular folder/);
   });
 });
 
 test('перечисление: каталог-ссылка внутри дерева (junction или символическая ссылка) не обходится и не пропускается молча — отказ с её именем; без ссылок дерево перечисляется', (t) => {
   withTree({ 'outside/x.ts': '', 'src/a.mjs': '', 'src/real/b.ts': '' }, (root) => {
     assert.deepEqual(listSourceFiles(join(root, 'src')), ['a.mjs', 'real/b.ts']);
-    if (!linkDirectory(join(root, 'outside'), join(root, 'src', 'link'), t)) return;
+    if (!linkDirectory(root, 'src/link', join(root, 'outside'), t)) return;
     assert.throws(() => listSourceFiles(join(root, 'src')), /link: a link or a junction in the source tree is not allowed/);
     assert.deepEqual(listSourceFiles(join(root, 'src'), { recursive: false }), ['a.mjs'], 'без обхода вглубь ссылка на каталог не мешает, но и не входит в перечень');
   });
@@ -223,7 +217,7 @@ test('контур тестов: промежуточная папка маск�
     assert.deepEqual(contourFiles(root, 'test/docs/*.test.{mjs,ts}'), ['test/docs/a.test.ts']);
     assert.throws(() => contourFiles(root, 'TEST/docs/*.test.{mjs,ts}'), /the folder TEST differs only in case from test/);
     assert.throws(() => contourFiles(root, 'test/DOCS/*.test.{mjs,ts}'), /the folder DOCS differs only in case from docs/);
-    if (!linkDirectory(join(root, 'real'), join(root, 'test', 'linked'), t)) return;
+    if (!linkDirectory(root, 'test/linked', join(root, 'real'), t)) return;
     assert.throws(() => contourFiles(root, 'test/linked/*.test.{mjs,ts}'), /linked is not a regular folder/);
   });
 });

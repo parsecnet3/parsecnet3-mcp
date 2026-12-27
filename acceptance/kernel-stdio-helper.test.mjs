@@ -131,7 +131,7 @@ test('предел вывода и срок уборки: процесс, не �
 
 test('все страницы списка: listAllTools объединяет страницы по nextCursor (156 инструментов), курсоры не сравниваются', async () => {
   // ожидание — имена файлов деклараций (по алфавиту), а не испытуемый реестр; два правила по имени, чтобы аргумент не превышал предел длины
-  const names = listSourceFiles(new URL('../src/operations/', import.meta.url), { recursive: false }).filter((file) => /^[A-Z]\w*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
+  const names = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => /^[A-Z]\w*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
   assert.equal(names.length, 156);
   const half = Math.ceil(names.length / 2);
   const args = [`--allow-rule=name:${names.slice(0, half).join(',')}`, `--allow-rule=name:${names.slice(half).join(',')}`, '--endpoint=https://127.0.0.1:9/IntegrationService.asmx', '--internal-session=allow', '--username=synthetic-user', '--password=synthetic-pass'];

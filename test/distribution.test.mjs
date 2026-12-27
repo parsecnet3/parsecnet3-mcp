@@ -15,7 +15,7 @@ const read = p => readFile(new URL(p, root), 'utf8');
 
 test('в поставке нет альтернативных входов, все модули src достижимы из штатного входа', async () => {
   // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл); штатный вход — тот из двух файлов `src/server`, который существует.
-  const files = listSourceFiles(new URL('src/', root)).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
+  const files = listSourceFiles(root, { area: 'src' }).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
   assert.ok(files.length > 0);
   const visited = new Set();
   async function visit(url) {
@@ -786,31 +786,32 @@ test('адреса репозитория: приватный канал в ан
 });
 
 test('release:check --skip-tests (задача hygiene) находит подмену русской ссылки на приватный приём и правку config.yml в копии дерева', async () => {
-  const { cp } = await import('node:fs/promises');
   const { spawnSync } = await import('node:child_process');
   const { ADVISORY_URL } = await import(new URL('scripts/lib/publication-links.mjs', root));
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-links-'));
+  const { copyRegularFiles, listWorkTreeFiles, makeTempDir, removeTempDir, writeInside } = await import('./helpers/temp-tree.ts');
+  const dir = makeTempDir('pn3-links-');
   try {
-    const tree = join(dir, 'tree');
-    await cp(fileURLToPath(root), tree, { recursive: true, filter: (source) => !/[\\/](?:\.git|node_modules)$/.test(source) });
+    const tree = dir;
+    // Копия — только обычные файлы, перечисленные Git (отслеживаемые и не игнорируемые), записанные через проверку реального пути; ссылки и игнорируемые локальные файлы (`.env.local`, `data/`) не копируются.
+    copyRegularFiles(tree, fileURLToPath(root), listWorkTreeFiles(fileURLToPath(root)));
     const run = () => spawnSync(process.execPath, ['scripts/release-check.mjs', '--skip-tests'], { cwd: tree, encoding: 'utf8', timeout: 600000 });
     const clean = run();
     assert.equal(clean.status, 0, clean.stdout + clean.stderr);
     assert.match(clean.stdout, /PASS {2}public repository links/);
     const security = await readFile(join(tree, 'SECURITY.md'), 'utf8');
     const at = security.indexOf('\n## Русский');
-    await writeFile(join(tree, 'SECURITY.md'), security.slice(0, at) + security.slice(at).split(ADVISORY_URL).join('https://github.com/parsecnet3/parsecnet3-mcp/security/advisories'));
+    writeInside(tree, 'SECURITY.md', security.slice(0, at) + security.slice(at).split(ADVISORY_URL).join('https://github.com/parsecnet3/parsecnet3-mcp/security/advisories'));
     const changed = run();
     assert.equal(changed.status, 1, changed.stdout + changed.stderr);
     assert.match(changed.stdout, /FAIL {2}public repository links/);
     assert.match(changed.stdout, /SECURITY\.md: the Russian part must hold the address/);
-    await writeFile(join(tree, 'SECURITY.md'), security);
+    writeInside(tree, 'SECURITY.md', security);
     const config = await readFile(join(tree, '.github/ISSUE_TEMPLATE/config.yml'), 'utf8');
-    await writeFile(join(tree, '.github/ISSUE_TEMPLATE/config.yml'), config.split(ADVISORY_URL).join('https://example.com/report'));
+    writeInside(tree, '.github/ISSUE_TEMPLATE/config.yml', config.split(ADVISORY_URL).join('https://example.com/report'));
     const edited = run();
     assert.equal(edited.status, 1, edited.stdout + edited.stderr);
     assert.match(edited.stdout, /config\.yml: the contact links must be exactly/);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('адреса репозитория: шлюз проверяет цели ссылок и структуру config.yml, а не наличие строки; по случаю на каждую форму ссылки и записи ключа', async () => {

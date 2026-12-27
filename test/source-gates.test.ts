@@ -2,25 +2,12 @@
 // test/helpers/source-gates.ts). Здесь доказано, что нарушение в файле `.ts` ловится так же, как в `.mjs`, что чистое дерево проходит и что модуль в двух расширениях — отказ.
 // Нарушения собираются во временном каталоге теста; в дерево проекта ничего не пишется.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { KERNEL_MODULES, builtin, builtinImportProblems, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
-
-/** Дерево исходников из файлов `путь → текст` во временном каталоге; убирается после обратного вызова. */
-function withTree<T>(files: Record<string, string>, run: (root: string) => T): T {
-  const root = mkdtempSync(join(tmpdir(), 'pn3-gates-'));
-  try {
-    for (const [path, text] of Object.entries(files)) {
-      const file = join(root, ...path.split('/'));
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, text);
-    }
-    return run(root);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}
+import { linkInside, withTempTree as withTree } from './helpers/temp-tree.ts';
+import { type SourceTree, KERNEL_MODULES, builtin, builtinImportProblems, edgesOf, fileOf, forbiddenCodeProblems, kernelGraphProblems, kernelLayerEdgeProblems, loadSourceTree, logicalSpecifier, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers, unresolvedEdgeProblems } from './helpers/source-gates.ts';
 
 /** Чистое дерево в расширении `.ts`: транспорт вправе брать http/https и getCACertificates, настройки файла — fs, модуль операции — только ./declare. */
 const CLEAN: Record<string, string> = {
@@ -176,7 +163,7 @@ test('настоящий src/: только файлы `.mjs` и `.ts`, друг
   const entries = readdirSync(src, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   assert.ok(entries.length > 0, 'в src найдены модули');
   assert.deepEqual(entries.filter((entry) => !/\.(?:mjs|ts)$/.test(entry.name)).map((entry) => entry.name), []);
-  assert.ok(loadSourceTree(fileURLToPath(src)).files.length > 0);
+  assert.ok(loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src').files.length > 0);
 });
 
 /** Дерево ядра и слоя операций в расширении `.ts`: каждый модуль ядра — пустой файл, `index` подключает все модули, слой операций и реестр связаны так, как требуют правила графа. */
@@ -219,7 +206,7 @@ test('рёбра по настоящим файлам: чистое дерево
     assert.deepEqual(operationsServiceEdgeProblems(loaded), []);
     assert.deepEqual(operationsUserProblems(loaded), []);
   });
-  const real = loadSourceTree(fileURLToPath(new URL('../src/', import.meta.url)));
+  const real = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
   assert.deepEqual(unresolvedEdgeProblems(real), []);
   assert.deepEqual(kernelGraphProblems(real), []);
   assert.deepEqual(operationsServiceEdgeProblems(real), []);
@@ -276,24 +263,106 @@ test('подмена расширения без создания файла —
   withTree(graphTree({ 'registry.ts': "import './operations/index.ts';\nimport './operations/bind.ts';\nimport './operations/Alpha.ts';\nexport const registry = 1;\n" }), (root) => assert.ok(operationsUserProblems(loadSourceTree(root)).some((line) => /registry imports an operation module directly/.test(line))));
 });
 
-test('копия настоящего src/ с подменой расширения в импортах без создания файлов (`bind`: ../kernel/operation.ts, индекс ядра: ./errors.ts) отвергается обоими графами', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pn3-src-copy-'));
-  try {
-    const copy = join(dir, 'src');
-    cpSync(fileURLToPath(new URL('../src/', import.meta.url)), copy, { recursive: true });
-    const swap = (file: string, from: string, to: string): void => {
-      const path = join(copy, ...file.split('/'));
-      const text = readFileSync(path, 'utf8');
-      assert.ok(text.includes(from), `${file}: ${from}`);
-      writeFileSync(path, text.replace(from, to));
-    };
-    assert.deepEqual([...operationsServiceEdgeProblems(loadSourceTree(copy)), ...kernelGraphProblems(loadSourceTree(copy))], [], 'копия без правок чиста');
-    swap('operations/bind.mjs', "'../kernel/operation.mjs'", "'../kernel/operation.ts'");
-    swap('kernel/index.mjs', "'./errors.mjs'", "'./errors.ts'");
-    const loaded = loadSourceTree(copy);
-    assert.ok(operationsServiceEdgeProblems(loaded).some((line) => /operations\/bind\.mjs: imports/.test(line)), operationsServiceEdgeProblems(loaded).join(' | '));
-    assert.ok(kernelGraphProblems(loaded).some((line) => /kernel\/index\.mjs: \.\/errors\.ts names no file/.test(line)), kernelGraphProblems(loaded).join(' | '));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('дерево проекта читается от корня: `src` — ссылка или junction за пределы корня — отказ; настоящая папка читается; чтение от самой папки, как прежде, ссылку не замечало', (t) => {
+  withTree({ 'outside/kernel/x.ts': 'export const x = 1;\n', 'real/kernel/y.ts': 'export const y = 1;\n' }, (root) => {
+    assert.deepEqual(loadSourceTree(root, 'real').files, ['kernel/y.ts']);
+    if (!linkInside(root, 'src', join(root, 'outside'), 'dir', t)) return;
+    assert.throws(() => loadSourceTree(root, 'src'), /The source area src\/: src is not a regular folder/);
+    assert.deepEqual(loadSourceTree(join(root, 'src')).files, ['kernel/x.ts'], 'контроль: корень, суженный до самой ссылки, обход принимает');
+  });
+});
+
+/** Прежнее разрешение ребра: путь нормализуется по тексту, и всё, что не начинается с точки, рёбрами не считается. */
+const oldEdge = (files: readonly string[], file: string, spec: string): boolean | undefined => {
+  if (!spec.startsWith('.')) return undefined;
+  const path = posix.normalize(posix.join(posix.dirname(file), spec));
+  return !path.startsWith('..') && files.includes(path);
+};
+
+test('абсолютный адрес файла (`file:`, `/…`, `C:\\…`, `\\\\host\\…`) — ребро без цели: из постороннего модуля в слой операций и из/в индекс ядра он отвергается, а не не замечается', () => {
+  const addresses = ['file:///synthetic/src/operations/Alpha.ts', 'FILE:///synthetic/src/operations/Alpha.ts', '/synthetic/src/operations/Alpha.ts', 'C:\\synthetic\\src\\operations\\Alpha.ts', '\\\\host\\share\\operations\\Alpha.ts'];
+  for (const address of addresses) {
+    withTree(graphTree({ 'kernel/session.ts': `import ${JSON.stringify(address)};\nexport const session = 1;\n` }), (root) => {
+      const loaded = loadSourceTree(root);
+      const users = operationsUserProblems(loaded);
+      assert.ok(users.some((line) => line.startsWith('kernel/session.ts: ') && line.includes('names no file of the tree (an absolute file address)')), `${address}: ${users.join(' | ') || 'нет замечаний'}`);
+      assert.ok(users.some((line) => /the importers of the operations layer/.test(line)), `${address}: посторонний импортёр слоя операций назван`);
+      assert.ok(kernelGraphProblems(loaded).some((line) => line.includes('an absolute file address')), address);
+    });
+    withTree(graphTree({ 'kernel/index.ts': `${KERNEL_MODULES.map((name) => `import './${name}.ts';`).join('\n')}\nimport ${JSON.stringify(address)};\n` }), (root) => {
+      const problems = kernelGraphProblems(loadSourceTree(root));
+      assert.ok(problems.some((line) => line.startsWith('kernel/index.ts: ') && line.includes('(an absolute file address)')), `${address}: ${problems.join(' | ') || 'нет замечаний'}`);
+    });
+  }
+  // Реэкспорт и адрес в операции: те же отказы; без адреса дерево чисто.
+  withTree(graphTree({ 'kernel/session.ts': "export * from 'file:///synthetic/src/operations/index.ts';\n" }), (root) => assert.ok(operationsUserProblems(loadSourceTree(root)).some((line) => line.includes('(an absolute file address)'))));
+  withTree(graphTree(), (root) => assert.deepEqual([...operationsUserProblems(loadSourceTree(root)), ...kernelGraphProblems(loadSourceTree(root))], []));
+});
+
+test('локальное ребро: `?`, `#`, процентное кодирование и обратная косая — отказ; `..` после несуществующей папки — отказ; существующая папка и обычный `..` проходят', () => {
+  const soapWith = (spec: string): Record<string, string> => ({ 'kernel/soap.ts': `import ${JSON.stringify(spec)};\nimport './types.ts';\nexport const soap = 1;\n` });
+  const refused: Record<string, [string, RegExp]> = {
+    'запрос, за которым — «..» (текстом это kernel/xml.ts)': ['./absent?x/../xml.ts', /a query, a fragment or a percent-encoding/],
+    'запрос у существующего файла': ['./xml.ts?x', /a query/],
+    'фрагмент': ['./xml.ts#part', /a query/],
+    'закодированная точка': ['./%2e/xml.ts', /percent-encoding/],
+    'закодированные две точки': ['./%2e%2e/kernel/xml.ts', /percent-encoding/],
+    'закодированное расширение': ['./xml%2ets', /percent-encoding/],
+    'закодированная косая': ['./sub%2fxml.ts', /percent-encoding/],
+    'обратная косая': ['.\\xml.ts', /not a relative path|a query/],
+    '«..» после папки, которой нет': ['./nodir/../xml.ts', /the folder kernel\/nodir\/ does not exist/],
+    'две несуществующие папки': ['./a/b/../../xml.ts', /the folder kernel\/a\/ does not exist/],
+    '«..» после несуществующей папки вне kernel': ['../nodir/../kernel/xml.ts', /the folder nodir\/ does not exist/],
+    'выход за корень': ['../../xml.ts', /leaves the tree/],
+    'пустой сегмент': ['.//xml.ts', /an empty segment/],
+    'имя папки': ['./', /names a folder/],
+    'точка в начале имени пакета': ['.xml.ts', /not a relative path/],
+  };
+  for (const [name, [spec, expected]] of Object.entries(refused)) {
+    withTree(graphTree(soapWith(spec)), (root) => {
+      const loaded = loadSourceTree(root);
+      const problems = kernelGraphProblems(loaded);
+      // Спецификатор читается как записан в тексте (обратная косая в строке — удвоенная).
+      const written = JSON.stringify(spec).slice(1, -1);
+      assert.ok(problems.some((line) => line.startsWith(`kernel/soap.ts: ${written} names no file of the tree`) && expected.test(line)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
+      const edge = edgesOf(loaded, 'kernel/soap.ts').find((item) => item.spec === written);
+      assert.equal(edge?.target, null, name);
+    });
+  }
+  // Прежнее разрешение по тексту принимало эти записи за настоящее ребро на kernel/xml.ts.
+  const files = ['kernel/xml.ts', 'kernel/types.ts', 'kernel/soap.ts'];
+  for (const spec of ['./absent?x/../xml.ts', './nodir/../xml.ts', './a/b/../../xml.ts']) assert.equal(oldEdge(files, 'kernel/soap.ts', spec), true, `прежнее правило: ${spec}`);
+  // Положительные контроли: существующая папка перед «..», обычные относительные пути и голые спецификаторы по-прежнему.
+  const accepted = ['./xml.ts', './../kernel/xml.ts', '../kernel/xml.ts', './../kernel/./xml.ts'];
+  for (const spec of accepted) {
+    withTree(graphTree(soapWith(spec)), (root) => {
+      const loaded = loadSourceTree(root);
+      assert.equal(edgesOf(loaded, 'kernel/soap.ts').find((item) => item.spec === spec)?.target, 'kernel/xml', spec);
+      assert.deepEqual(unresolvedEdgeProblems(loaded), [], spec);
+    });
+  }
+  withTree(graphTree({ 'kernel/config-file.ts': "import { readFile } from 'node:fs/promises';\nimport undici from 'undici';\nimport 'fs';\nexport const load = readFile;\nexport const u = undici;\n" }), (root) => {
+    const loaded = loadSourceTree(root);
+    assert.deepEqual(edgesOf(loaded, 'kernel/config-file.ts'), [], 'встроенные и пакетные спецификаторы рёбрами не считаются');
+    assert.deepEqual(unresolvedEdgeProblems(loaded), []);
+    assert.ok(builtinImportProblems(loaded).every((line) => !line.startsWith('kernel/config-file.ts')), 'правила встроенных модулей прежние: fs в config-file допустим');
+  });
+});
+
+/** Дерево, в котором в тексте одного файла заменена строка: в памяти, ничего не записывается и не копируется (настоящий `src/` только читается). */
+function replacedIn(base: SourceTree, file: string, from: string, to: string): SourceTree {
+  assert.ok(base.code(file).includes(from), `${file}: ${from}`);
+  const swap = (name: string, text: string): string => (name === file ? text.replace(from, to) : text);
+  return { root: base.root, files: base.files, read: (name) => swap(name, base.read(name)), code: (name) => swap(name, base.code(name)) };
+}
+
+test('настоящий src/ в памяти с подменой расширения в импортах без создания файлов (`bind`: ../kernel/operation.ts, индекс ядра: ./errors.ts) отвергается обоими графами; на диск ничего не пишется', () => {
+  const real = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
+  assert.deepEqual([...operationsServiceEdgeProblems(real), ...kernelGraphProblems(real)], [], 'без правок чисто');
+  const bound = replacedIn(real, 'operations/bind.mjs', "'../kernel/operation.mjs'", "'../kernel/operation.ts'");
+  assert.ok(operationsServiceEdgeProblems(bound).some((line) => /operations\/bind\.mjs: imports/.test(line)), operationsServiceEdgeProblems(bound).join(' | '));
+  const indexed = replacedIn(real, 'kernel/index.mjs', "'./errors.mjs'", "'./errors.ts'");
+  assert.ok(kernelGraphProblems(indexed).some((line) => /kernel\/index\.mjs: \.\/errors\.ts names no file/.test(line)), kernelGraphProblems(indexed).join(' | '));
 });
 
 test('вызов `import(`, `eval(` и `new Function(` ловится и с комментарием между именем и скобкой (однострочным до конца строки и блочным); прежнее правило такую запись пропускало', () => {

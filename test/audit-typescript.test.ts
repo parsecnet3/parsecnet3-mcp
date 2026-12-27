@@ -1,12 +1,11 @@
 // Аудит публичного дерева знает файлы `.ts` так же, как `.mjs` (scripts/lib/public-audit.mjs): нарушение в файле `.ts` и в имени пути ловится, чистый `.ts` проходит, lock-файл npm
 // не принимается за метку пакета работ, а ссылка-файл `.git` рабочего дерева Git не считается частью публикации. Нарушения собираются из фрагментов, чтобы в этом файле их не было.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { makeTempDir, removeInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { auditFiles, auditPaths, auditTree, isTextPath, walkTree } from '../scripts/lib/public-audit.mjs';
 
 const glue = (...parts: string[]): string => parts.join('');
@@ -45,26 +44,23 @@ test('имена путей `.ts`: этапный код и запрещённо
 });
 
 test('обход дерева: `.git` — и каталог, и файл-указатель рабочего дерева — пропускается; ссылки и прочее по-прежнему отвергаются; lock-файл проекта проходит аудит', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pn3-audit-ts-'));
+  const dir = makeTempDir('pn3-audit-ts-');
   try {
-    mkdirSync(join(dir, 'src'));
-    writeFileSync(join(dir, 'src', 'a.ts'), 'export const a: number = 1;\n');
-    writeFileSync(join(dir, '.git'), 'gitdir: elsewhere\n');
+    writeInside(dir, 'src/a.ts', 'export const a: number = 1;\n');
+    writeInside(dir, '.git', 'gitdir: elsewhere\n');
     assert.deepEqual(await walkTree(dir), { files: ['src/a.ts'], links: [], other: [] });
     assert.deepEqual((await auditTree(dir)).violations, []);
     // Файл `.git` не в корне — обычный файл дерева, он не пропускается.
-    writeFileSync(join(dir, 'src', '.git'), 'gitdir: elsewhere\n');
+    writeInside(dir, 'src/.git', 'gitdir: elsewhere\n');
     assert.deepEqual((await walkTree(dir)).files, ['src/.git', 'src/a.ts']);
-    rmSync(join(dir, 'src', '.git'));
-    rmSync(join(dir, '.git'));
-    mkdirSync(join(dir, '.git'));
-    writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    removeInside(dir, 'src/.git');
+    removeInside(dir, '.git');
+    writeInside(dir, '.git/HEAD', 'ref: refs/heads/main\n');
     assert.deepEqual((await walkTree(dir)).files, ['src/a.ts']);
     // `node_modules` пропускается как каталог; файл с таким именем — обычный файл и аудируется.
-    mkdirSync(join(dir, 'node_modules'));
-    writeFileSync(join(dir, 'node_modules', 'x.ts'), '// not part of the tree\n');
+    writeInside(dir, 'node_modules/x.ts', '// not part of the tree\n');
     assert.deepEqual((await walkTree(dir)).files, ['src/a.ts']);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
   const lock = await auditFiles(['package-lock.json'], () => readFile(join(repository, 'package-lock.json'), 'utf8'));
   assert.deepEqual(lock.violations, []);
 });
