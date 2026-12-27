@@ -148,7 +148,7 @@ export async function exerciseCycle(op: Operation, golden: GoldenEntry, version:
   if ((op.sessionClass === 'S2' || op.sessionClass === 'S3') && action === 'close') {
     const out = await viaRig(op, golden, version, '');
     assert.equal(out.frame.isError, undefined, `${op.name}: подтверждённое закрытие (пустой ответ)`);
-    const again = await out.kit.run(op, out.args);
+    const again: CycleFrame = await out.kit.run(op, out.args);   // кадр с необязательным `error`: проверяется как отказ ниже
     assert.deepEqual([again.isError, again.structuredContent.error!.code], [true, 'ref_invalid'], `${op.name}: ссылка после подтверждённого закрытия инвалидирована`);
     assert.equal(out.kit.calls.length, 1, `${op.name}: повторное использование не обращается к службе`);
     return { posts: [out.body], expectedPosts: [method], frame: out.frame, headers: out.headers, outputText: out.outputText, keys: out.keys };
@@ -200,7 +200,7 @@ async function sessionCloseCycle(op: Operation, golden: GoldenEntry, version: So
   assert.equal(kit.calls.length, 1, `${op.name}: close — один POST`);
   assert.equal(frame.isError, undefined, `${op.name}: подтверждённое закрытие`);
   assert.ok(frame.structuredContent.mcp!.warnings!.some((warning) => warning.code === 'child_resources_may_remain'), `${op.name}: предупреждение о дочерних ресурсах`);
-  const again = await kit.run(op, { [op.refs[0]!.arg]: ref });
+  const again: CycleFrame = await kit.run(op, { [op.refs[0]!.arg]: ref });   // кадр с необязательным `error`: проверяется как отказ ниже
   assert.deepEqual([again.isError, again.structuredContent.error!.code, kit.calls.length], [true, 'ref_invalid', 1], `${op.name}: ссылка после закрытия — ref_invalid без POST`);
   assert.throws(() => kit.refs.resolve(child, 'report'), { code: 'ref_invalid' }, `${op.name}: дочерняя ссылка инвалидирована`);
   return { posts: [bodyOfFirst(kit)], expectedPosts: [golden.bodies[version]], ...outputOf(kit, frame, [golden.typedInput.sessionID as string]) };
