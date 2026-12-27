@@ -21,8 +21,8 @@ export type CertMaterial = { key: Buffer; cert: Buffer; certPem: string; certFil
 export type Certificates<C> = { dir: string; certs: C; cleanup: () => Promise<void>; write: (name: string, text: string) => Promise<string> };
 /** `true`, если `E` — объединение нескольких имён (какое из них выбрано, по типу не видно). */
 type IsUnion<E, All = E> = [E] extends [never] ? false : E extends unknown ? ([All] extends [E] ? false : true) : never;
-/** Имена, гарантированные кортежем `T`: элементы, являющиеся одиночным литералом. Обычный массив и элемент-объединение ничего не гарантируют. */
-type GuaranteedBy<T extends readonly CertName[]> = T extends readonly [infer H extends CertName, ...infer R extends readonly CertName[]] ? (IsUnion<H> extends true ? never : H) | GuaranteedBy<R> : never;
+/** Имена, гарантированные кортежем `T`: элементы, являющиеся одиночным литералом. Обычный массив, элемент-объединение и `any` (сам `T` или элемент: `unknown extends …` истинно только для `any`/`unknown`) ничего не гарантируют. */
+type GuaranteedBy<T extends readonly CertName[]> = unknown extends T ? never : T extends readonly [infer H extends CertName, ...infer R extends readonly CertName[]] ? (unknown extends H ? never : IsUnion<H> extends true ? never : H) | GuaranteedBy<R> : never;
 /** Распределяется по вариантам объединения `T`: для имени `K` — `true`, если вариант его гарантирует (`boolean`, если варианты расходятся). */
 type EveryVariant<T extends readonly CertName[], K extends CertName> = T extends unknown ? (K extends GuaranteedBy<T> ? true : false) : never;
 /** Имена, гарантированные кортежем `T`; для объединения кортежей — только присутствующие во ВСЕХ вариантах (пересечение, а не сумма). */
