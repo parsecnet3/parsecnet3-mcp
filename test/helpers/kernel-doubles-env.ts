@@ -10,10 +10,28 @@ import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactDirectory, resolveSourceModule, sourceExtension } from '../../scripts/lib/source-files.ts';
 
-/** Модули ядра, как их описывает контракт (`contracts/kernel.d.mts` — один файл на все модули): тип результата динамического `import()` по имени задаёт эта запись, а не неявный `any`. */
+/** Контракт ядра (`contracts/kernel.d.mts`) — один файл на все модули; по модулям он не разбит. */
 export type KernelContract = typeof import('../../contracts/kernel.d.mts');
-/** Модули слоя XML/SOAP/кодеков выбранного режима: формы двойника (kernel-xsd-doubles.ts); реальные модули при REAL_TYPE_LAYER=1 несут те же имена, которыми пользуются тесты. */
-export type TypeLayer = Omit<typeof import('./kernel-xsd-doubles.ts'), 'IS_DOUBLE'> & { IS_DOUBLE: boolean };
+/** Экспорты одного модуля: имена берутся у настоящего файла (то, чего в нём нет, обратиться не даёт), типы — из контракта. Имя, которого нет в контракте, в тип не попадает. */
+type Exports<Source> = Pick<KernelContract, Extract<keyof Source, keyof KernelContract>>;
+/** Модуль слоя XML/SOAP/кодеков в режиме двойника: набор экспортов двойника (`IS_DOUBLE: true`). */
+export type DoublesLayer = typeof import('./kernel-xsd-doubles.ts');
+/** Экспорты модулей ядра по логическому имени. У пяти подменяемых модулей результат зависит от режима: двойник либо настоящий модуль (REAL_TYPE_LAYER=1), поэтому тип — объединение, а доступно только общее. */
+export type KernelModules = {
+  errors: Exports<typeof import('../../src/kernel/errors.ts')>; annotations: Exports<typeof import('../../src/kernel/annotations.ts')>; limits: Exports<typeof import('../../src/kernel/limits.ts')>;
+  refs: Exports<typeof import('../../src/kernel/refs.ts')>; session: Exports<typeof import('../../src/kernel/session.ts')>; pagination: Exports<typeof import('../../src/kernel/pagination.ts')>;
+  operation: Exports<typeof import('../../src/kernel/operation.ts')>; shared: Exports<typeof import('../../src/kernel/shared.ts')>;
+  xml: Exports<typeof import('../../src/kernel/xml.ts')> | DoublesLayer; soap: Exports<typeof import('../../src/kernel/soap.ts')> | DoublesLayer;
+  types: Exports<typeof import('../../src/kernel/types.ts')> | DoublesLayer; schema: Exports<typeof import('../../src/kernel/schema.ts')> | DoublesLayer;
+  'wsdl-types': Exports<typeof import('../../src/kernel/wsdl-types.ts')> | DoublesLayer;
+};
+/** Построители деклараций типов (kernel-type-decls.ts): общие для обоих режимов. */
+export type TypeDecls = typeof import('./kernel-type-decls.ts');
+/** Слой XML/SOAP/кодеков в режиме настоящих модулей: декларации плюс экспорты пяти настоящих модулей; у него нет экспортов двойника (`allFields`, `lookup`, `derivedOf`, …). */
+export type RealLayer = TypeDecls & Exports<typeof import('../../src/kernel/xml.ts')> & Exports<typeof import('../../src/kernel/soap.ts')> & Exports<typeof import('../../src/kernel/types.ts')>
+  & Exports<typeof import('../../src/kernel/schema.ts')> & Exports<typeof import('../../src/kernel/wsdl-types.ts')> & { readonly IS_DOUBLE: false };
+/** Слой выбранного режима: различается по `IS_DOUBLE`. */
+export type TypeLayer = DoublesLayer | RealLayer;
 
 // Доверенный корень — корень репозитория: пути модулей разрешаются от него, и каждая папка пути (`src`, `test`, …) проверяется как папка, а не только последняя.
 const repositoryUrl = new URL('../../', import.meta.url);
@@ -83,25 +101,25 @@ function register() {
 }
 
 /** Модуль ядра по логическому имени (`xml`, `kernel/…` без расширения): как его видит остальной код — при двойнике это двойник, иначе реальный модуль. */
-export const kernelModule = (name: string): Promise<KernelContract> => import(moduleUrl(repositoryUrl, 'src/kernel', name));
+export const kernelModule = <N extends keyof KernelModules>(name: N): Promise<KernelModules[N]> => import(moduleUrl(repositoryUrl, 'src/kernel', name));
 
 /**
  * Модули слоя XML/SOAP/кодеков одного выбранного режима: двойник (по умолчанию) либо реальные модули (REAL_TYPE_LAYER=1). Все функции и привязанные поля берутся из ОДНОГО набора; декларации — из kernel-type-decls.ts
  * (построители не зависят от реализации). `IS_DOUBLE` отличает режимы: тесты, проверяющие сам двойник, в режиме реальных модулей не выполняются, остальные идут как контрактные.
  */
-async function selectTypeLayer(decls: object): Promise<TypeLayer> {
+async function selectTypeLayer(decls: TypeDecls): Promise<TypeLayer> {
   if (process.env.REAL_TYPE_LAYER !== '1') return import(moduleUrl(repositoryUrl, 'test/helpers', 'kernel-xsd-doubles'));
-  const [xml, soap, types, schema, wsdl] = await Promise.all(['xml', 'soap', 'types', 'schema', 'wsdl-types'].map(kernelModule));
-  // `as`: реальные модули ядра несут имена, которыми пользуются тесты; типы — формы двойника.
-  return { ...decls, IS_DOUBLE: false, ...xml, ...soap, ...types, ...schema, ...wsdl } as TypeLayer;
+  const [xml, soap, types, schema, wsdl] = await Promise.all((['xml', 'soap', 'types', 'schema', 'wsdl-types'] as const).map(kernelModule));
+  // `as`: набор экспортов собирается спредом пяти настоящих модулей; его форму задаёт RealLayer.
+  return { ...decls, IS_DOUBLE: false, ...xml, ...soap, ...types, ...schema, ...wsdl } as RealLayer;
 }
 
 /** Регистрирует подмену и импортирует модули исполнителя операций вместе с выбранным набором модулей слоя XML/SOAP/кодеков. */
 export async function loadKernel() {
   register();
-  const decls: object = await import(moduleUrl(repositoryUrl, 'test/helpers', 'kernel-type-decls'));
+  const decls: TypeDecls = await import(moduleUrl(repositoryUrl, 'test/helpers', 'kernel-type-decls'));
   // `as`: распаковка списка имён теряет кортеж; порядок результатов — порядок имён и набор типов.
   const [errors, annotations, limits, refs, session, pagination, operation, shared, typeLayer] = await Promise.all([
-    ...['errors', 'annotations', 'limits', 'refs', 'session', 'pagination', 'operation', 'shared'].map(kernelModule), selectTypeLayer(decls)]) as [KernelContract, KernelContract, KernelContract, KernelContract, KernelContract, KernelContract, KernelContract, KernelContract, TypeLayer];
+    ...(['errors', 'annotations', 'limits', 'refs', 'session', 'pagination', 'operation', 'shared'] as const).map(kernelModule), selectTypeLayer(decls)]) as [KernelModules['errors'], KernelModules['annotations'], KernelModules['limits'], KernelModules['refs'], KernelModules['session'], KernelModules['pagination'], KernelModules['operation'], KernelModules['shared'], TypeLayer];
   return { errors, annotations, limits, refs, session, pagination, operation, shared, typeLayer, realTypeLayer: process.env.REAL_TYPE_LAYER === '1' };
 }

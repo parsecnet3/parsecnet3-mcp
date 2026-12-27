@@ -487,9 +487,11 @@ class BudgetStop extends Error { declare code: ValidationIssueCode; constructor(
 const ptr = (path: string, key: string | number): string => `${path}/${String(key).replace(/~/g, '~0').replace(/\//g, '~1')}`;
 const typeOk = (t: string, v: unknown): boolean => (t === 'integer' ? Number.isInteger(v) : t === 'number' ? typeof v === 'number' : t === 'string' ? typeof v === 'string' : t === 'boolean' ? typeof v === 'boolean'
   : t === 'null' ? v === null : t === 'object' ? v !== null && typeof v === 'object' && !Array.isArray(v) : t === 'array' ? Array.isArray(v) : false);
-export function validateJson(schema: SchemaNode, value: unknown, budget: ValidationBudget, omittableNullIssues?: Set<Issue>): Issue[] {
+/** Приёмник проб с допустимым null: нужна только запись (`add`), поэтому принимаются и `Set`, и `WeakSet`. */
+export type IssueSink = { add(issue: Issue): unknown };
+export function validateJson(schema: SchemaNode, value: unknown, budget: ValidationBudget, omittableNullIssues?: IssueSink): Issue[] {
   let steps = 0;
-  const check = (s: SchemaNode, v: unknown, path: string, depth: number, marks?: Set<Issue>): Issue[] => {
+  const check = (s: SchemaNode, v: unknown, path: string, depth: number, marks?: IssueSink): Issue[] => {
     steps += 1;
     if (steps > budget.maxSteps) throw new BudgetStop('budget_steps');
     if (depth > budget.maxDepth) throw new BudgetStop('budget_depth');
