@@ -1,15 +1,17 @@
 // The typing backlog: `typing-backlog.txt` names, one exact path per line, the `.ts` files that are still untyped JavaScript. Nothing may hide in it by accident:
 // the list has a strict format (no mask, so a new file is never covered), names existing files only, no listed file switches the checker off with a directive, every
 // `.ts` file outside the list is part of the TypeScript program, and the type check (scripts/lib/typecheck.ts) reports every diagnostic of such a file, whoever imports it.
-// The list only shrinks; a slice that types its files removes them from the list.
+// The list only shrinks (a ratchet): a slice that types its files removes them from the list; `typing-backlog.initial.txt` is the snapshot of the first list, no slice edits it, its
+// SHA-256 is pinned below (and in the driver), and the list must be a subset of it, so a file can be neither added to the list nor swapped for another one without a visible change.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { globSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { BACKLOG_FILE, parseBacklog, posixPath, runTypecheck } from '../scripts/lib/typecheck.ts';
+import { BACKLOG_FILE, INITIAL_BACKLOG_FILE, INITIAL_BACKLOG_SHA256, parseBacklog, posixPath, runTypecheck } from '../scripts/lib/typecheck.ts';
 import { withTempTree } from './helpers/temp-tree.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -22,6 +24,10 @@ const ALWAYS_TYPED: readonly string[] = [
   'test/implementation-matrix-sources.test.ts', 'test/kernel-doubles-hook.test.ts', 'test/kernel-stdio-typescript-entry.test.ts',
   'test/source-files.test.ts', 'test/source-gates.test.ts', 'test/temp-tree.test.ts', 'test/test-contours.test.ts', 'test/typing-backlog.test.ts',
 ];
+
+/** The pinned SHA-256 of typing-backlog.initial.txt and its number of entries: changing the snapshot means changing these two lines, which a review sees. */
+const INITIAL_SHA256 = 'c469ddb97504036788ce0ea5e231c22ad15291a10e603938429d88053a8b3220';
+const INITIAL_COUNT = 542;
 
 const DIRECTIVES = /@ts-(?:nocheck|ignore|expect-error)\b/;
 
@@ -86,6 +92,27 @@ test('the files that were typed before the rename slice, the files of the check 
   }
 });
 
+const initialBytes = readFileSync(join(root, INITIAL_BACKLOG_FILE));
+const initial = parseBacklog(initialBytes.toString('utf8'), INITIAL_BACKLOG_FILE);
+
+test('the snapshot of the first list is unchanged: its SHA-256 and its number of entries are the pinned ones, in the test and in the driver', () => {
+  assert.equal(createHash('sha256').update(initialBytes).digest('hex'), INITIAL_SHA256, 'typing-backlog.initial.txt is never edited');
+  assert.equal(INITIAL_BACKLOG_SHA256, INITIAL_SHA256, 'the constant of the driver is the pinned one');
+  assert.deepEqual(initial.problems, []);
+  assert.equal(initial.entries.length, INITIAL_COUNT);
+});
+
+test('the list is a subset of the snapshot and has no more entries than it: nothing is added, nothing is swapped', () => {
+  const known = new Set(initial.entries);
+  assert.deepEqual(backlog.entries.filter((entry) => !known.has(entry)), [], 'entries that are not in typing-backlog.initial.txt');
+  assert.ok(backlog.entries.length <= INITIAL_COUNT, `${backlog.entries.length} entries`);
+});
+
+test('the guarded files (typed before the rename slice, the check itself) are in neither the list nor the snapshot', () => {
+  const known = new Set(initial.entries);
+  for (const file of ALWAYS_TYPED) assert.equal(known.has(file) || listed.has(file), false, `${file}: must stay checked`);
+});
+
 /** The project files (as `/`-separated paths relative to the root of the tree) that `tsc --listFilesOnly` puts into the program of the tree. */
 function programFiles(tree: string): Set<string> {
   const compiler = spawnSync(process.execPath, [TSC, '--listFilesOnly', '-p', join(tree, 'tsconfig.json')], { cwd: tree, encoding: 'utf8', timeout: 240_000 });
@@ -109,10 +136,15 @@ const BAD = "export const bad: number = 'not a number';\n";
 const LEGACY = "export const legacy: number = 'untyped code that still fails';\n";
 const TYPED_TEST = "import { ok } from '../src/ok.ts';\nexport const typed: number = ok;\n";
 
-function tree(extra: Record<string, string>, entries: readonly string[] = ['src/legacy.ts']): Record<string, string> {
-  return { 'package.json': '{ "type": "module" }\n', 'tsconfig.json': syntheticConfig, [BACKLOG_FILE]: entries.length === 0 ? '' : `${entries.join('\n')}\n`, 'src/ok.ts': OK, 'src/legacy.ts': LEGACY, 'test/typed.test.ts': TYPED_TEST, ...extra };
+const listText = (entries: readonly string[]): string => (entries.length === 0 ? '' : `${entries.join('\n')}\n`);
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** The synthetic tree. Unless the caller says otherwise the snapshot is the list plus `src/legacy.ts`, so the entries under test are known to it. */
+function tree(extra: Record<string, string>, entries: readonly string[] = ['src/legacy.ts'], snapshot: readonly string[] = [...new Set([...entries, 'src/legacy.ts'])].sort()): Record<string, string> {
+  return { 'package.json': '{ "type": "module" }\n', 'tsconfig.json': syntheticConfig, [BACKLOG_FILE]: listText(entries), [INITIAL_BACKLOG_FILE]: listText(snapshot), 'src/ok.ts': OK, 'src/legacy.ts': LEGACY, 'test/typed.test.ts': TYPED_TEST, ...extra };
 }
-const check = (files: Record<string, string>): ReturnType<typeof runTypecheck> => withTempTree(files, (folder) => runTypecheck(folder, ts), 'pn3-typecheck-');
+/** The check of a tree against the hash of ITS snapshot (the synthetic one), unless the caller names the hash that the driver must expect. */
+const check = (files: Record<string, string>, expected: string = sha256(files[INITIAL_BACKLOG_FILE] ?? '')): ReturnType<typeof runTypecheck> => withTempTree(files, (folder) => runTypecheck(folder, ts, expected), 'pn3-typecheck-');
 
 test('a clean synthetic tree passes and the diagnostics of the listed file are counted, not reported', () => {
   const result = check(tree({}));
@@ -204,4 +236,46 @@ test('a new .ts file added to a copy of the project is part of its program, and 
     const inProgram = programFiles(folder);
     for (const file of ['src/r0-new-typed.ts', 'acceptance/r0-new.test.ts', 'scripts/r0-new.ts', 'src/ok.ts', 'test/typed.test.ts']) assert.ok(inProgram.has(file), `${file}: in the program`);
   }, 'pn3-typecheck-');
+});
+
+// The ratchet on synthetic trees: the list can shrink, it cannot grow or change, and the snapshot cannot change. `tree()` gives a list and a snapshot of its own; the last test leaves
+// the expected hash at the real constant of the driver.
+test('the ratchet: a new file with an error added to the list (and to nothing else) is refused, not hidden', () => {
+  const result = check(tree({ 'src/x.ts': BAD }, ['src/legacy.ts', 'src/x.ts'], ['src/legacy.ts']));
+  assert.equal(result.code, 2);
+  assert.ok(result.stderr.includes('src/x.ts is not in typing-backlog.initial.txt'), result.stderr);
+});
+
+test('the ratchet: an entry swapped for another one at the same count is refused and the extra entry is named', () => {
+  const result = check(tree({ 'src/x.ts': BAD }, ['src/x.ts'], ['src/legacy.ts']));
+  assert.equal(result.code, 2);
+  assert.ok(result.stderr.includes('src/x.ts is not in typing-backlog.initial.txt'), result.stderr);
+  assert.doesNotMatch(result.stderr, /src\/legacy\.ts/);
+});
+
+test('the ratchet: removing an entry is allowed, the list may shrink, and the removed file is then checked', () => {
+  const clean = check(tree({ 'src/old.ts': OK }, ['src/legacy.ts'], ['src/legacy.ts', 'src/old.ts']));
+  assert.equal(clean.code, 0, clean.stderr);
+  const typed = check(tree({ 'src/old.ts': BAD }, ['src/legacy.ts'], ['src/legacy.ts', 'src/old.ts']));
+  assert.equal(typed.code, 1, 'a file removed from the list reports its errors');
+  assert.match(typed.stderr, /src\/old\.ts\(1,\d+\): error TS2322/);
+});
+
+test('the ratchet: a snapshot whose content differs from the pinned hash, or that is missing, is refused whatever the list says', () => {
+  const wrong = check(tree({}), sha256('src/other.ts\n'));
+  assert.equal(wrong.code, 2);
+  assert.match(wrong.stderr, /typing-backlog\.initial\.txt: SHA-256 is [0-9a-f]{64}, expected [0-9a-f]{64}/);
+  const missing = tree({});
+  delete missing[INITIAL_BACKLOG_FILE];
+  assert.equal(check(missing, sha256('')).code, 2);
+});
+
+test('the ratchet with the real constant: a synthetic snapshot is refused, and so is the real snapshot edited together with the list', () => {
+  const synthetic = withTempTree(tree({}), (folder) => runTypecheck(folder, ts), 'pn3-typecheck-');
+  assert.equal(synthetic.code, 2);
+  assert.ok(synthetic.stderr.includes(`expected ${INITIAL_BACKLOG_SHA256}`), synthetic.stderr);
+  const extended = [...initial.entries, 'src/zz-extra.ts'].sort();
+  const forged = withTempTree(tree({ 'src/zz-extra.ts': BAD }, extended, extended), (folder) => runTypecheck(folder, ts), 'pn3-typecheck-');
+  assert.equal(forged.code, 2, 'list and snapshot edited together: the hash of the snapshot gives it away');
+  assert.match(forged.stderr, /SHA-256/);
 });
