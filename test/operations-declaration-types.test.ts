@@ -16,6 +16,10 @@ const OPERATIONS = join(root, 'src', 'operations');
 const HEAD = "import { type Declaration, BASE64, GUID, INT, ORG_UNIT_EDIT_REF, PERSON_EDIT_REF, REPORT_ID, REPORT_REF, S0_READ, S1_READ, S1_WRITE, S2_READ, S2_SESSION, S3_CLOSE, S3_WRITE, SESSION_ID, STRING, consumeEdit, field, q, record, sessionOpen, wire } from './declare.ts';\n";
 /** A declaration module: the head, then `export const declaration = Object.freeze({ <body> } satisfies Declaration);` */
 const declaration = (body: string): string => `${HEAD}export const declaration = Object.freeze({\n${body}\n} satisfies Declaration);\n`;
+/** A support file of the probes (it is in the program, imported by a probe, and is not checked): the aliases that hide `any` outside the file of the declaration. */
+const SUPPORT: Record<string, string> = { 'ProbeSupport.ts': "export type Args = Record<string, any>;\nexport type Parsed = Record<string, ReturnType<typeof JSON.parse>>;\n" };
+const withSupport = (body: string): string => declaration(body).replace(HEAD, `${HEAD}import type { Args, Parsed } from './ProbeSupport.ts';\n`);
+const withContractTypes = (body: string): string => declaration(body).replace(HEAD, `${HEAD}import type { Checks, Warnings } from './declare.ts';\n`);
 const LABELS = "name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', data: Object.freeze(['probe']),";
 const READ_TAIL = "...wire('Probe', [SESSION_ID, field('id', GUID)], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',";
 
@@ -40,12 +44,12 @@ const VALID: Record<string, string> = {
     ...wire('Probe', [SESSION_ID, REPORT_ID], q('BaseResult')), resultPolicy: 'baseResult', paging: 'none',`),
   'S3 with both edit keys (person first)': declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...PERSON_EDIT_REF, ...ORG_UNIT_EDIT_REF]), ${READ_TAIL}`),
   'S3 with both edit keys (org unit first)': declaration(`${LABELS} ...S3_WRITE, refs: Object.freeze([...ORG_UNIT_EDIT_REF, ...PERSON_EDIT_REF]), ${READ_TAIL}`),
-  'the callbacks take unknown, object and records of unknown': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
-    warnings: (data: unknown, args: Readonly<Record<string, unknown>>) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
-    check: Object.freeze({ result: (data: unknown, args: Record<string, unknown>) => { void data; void args; }, input: (args: Readonly<Record<string, unknown>>) => { void args; } }),`),
+  'the callbacks take the very types of the contract, named through the declaration types': withContractTypes(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: (data: Parameters<Warnings>[0], args: Parameters<Warnings>[1]) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
+    check: Object.freeze({ input: (args: Parameters<NonNullable<Checks['input']>>[0]) => { void args; }, result: (data: Parameters<NonNullable<Checks['result']>>[0], args: Parameters<NonNullable<Checks['result']>>[1]) => { void data; void args; } }),`),
   'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
-    check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: readonly object[]) => (data: unknown) => fields.length > 0 && data !== null }),`),
+    check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: unknown) => (data: unknown) => fields !== null && data !== null }),`),
 };
 
 /** A declaration whose callbacks take a type narrower than the one the contract passes: the check of a callback is by the parameters (a property, not a method), so each is refused. */
@@ -89,24 +93,29 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'check.result with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ result: (data: unknown, args: { personID: string }) => { void data; void args; } }),'), /personID|Types of parameters/],
   'check.input with arguments narrower than JsonObject': [NARROW('check: Object.freeze({ input(args: { personID: string }) { void args; } }),'), /personID|Types of parameters/],
   'captureValueReceipt that takes something else than the fields of the request': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: readonly string[]) => (data: unknown) => fields.length > 0 && data !== null }),'), /string|Types of parameters/],
-  'warnings with a parameter of the type any': [NARROW('warnings: (data: any) => [],'), /written any|holds any/],
-  'warnings with the arguments of the type any': [NARROW('warnings: (data: unknown, args: any) => (data === args ? [] : []),'), /written any|holds any/],
-  'warnings with a rest parameter of the type any[]': [NARROW('warnings: (...rest: any[]) => (rest.length > 0 ? [] : []),'), /written any|holds any/],
-  'check.input with the arguments of the type any': [NARROW('check: Object.freeze({ input(args: any) { void args; } }),'), /written any|holds any/],
-  'check.result with the data of the type any': [NARROW('check: Object.freeze({ result: (data: any, args: unknown) => { void data; void args; } }),'), /written any|holds any/],
-  'captureValueReceipt with the fields of the type any': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: any) => (data: unknown) => fields.length > 0 && data !== null }),'), /written any|holds any/],
+  'warnings with a parameter of the type any': [NARROW('warnings: (data: any) => [],'), /written any|not the type of the contract/],
+  'warnings with the arguments of the type any': [NARROW('warnings: (data: unknown, args: any) => (data === args ? [] : []),'), /written any|not the type of the contract/],
+  'warnings with a rest parameter of the type any[]': [NARROW('warnings: (...rest: any[]) => (rest.length > 0 ? [] : []),'), /written any|not the type of the contract/],
+  'check.input with the arguments of the type any': [NARROW('check: Object.freeze({ input(args: any) { void args; } }),'), /written any|not the type of the contract/],
+  'check.result with the data of the type any': [NARROW('check: Object.freeze({ result: (data: any, args: unknown) => { void data; void args; } }),'), /written any|not the type of the contract/],
+  'captureValueReceipt with the fields of the type any': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: any) => (data: unknown) => fields.length > 0 && data !== null }),'), /written any|not the type of the contract/],
   'warnings that depends on a receiver (a narrow this, a function)': [NARROW("warnings: function (this: { n: number }, data: unknown) { return this.n > 0 && data !== null ? [] : []; },"), /this|void/],
   'check.result that depends on a receiver (a narrow this, a method)': [NARROW('check: Object.freeze({ result(this: { n: number }, data: unknown) { void data; void this.n; } }),'), /this|void/],
-  'warnings with the arguments typed Record<string, any> (the compiler accepts it, args.missing.toLowerCase() compiles)': [NARROW('warnings: (_data: unknown, args: Record<string, any>) => (typeof args.missing === \'string\' ? [] : []),'), /written any|holds any/],
-  'warnings with the arguments typed with an index signature of any': [NARROW('warnings: (_data: unknown, args: { [key: string]: any }) => (args.a === 1 ? [] : []),'), /written any|holds any/],
-  'warnings with the data typed any[]': [NARROW('warnings: (data: any[]) => (data.length > 0 ? [] : []),'), /written any|holds any/],
-  'warnings with the data typed Array<any>': [NARROW('warnings: (data: Array<any>) => (data.length > 0 ? [] : []),'), /written any|holds any/],
-  'warnings with the data typed readonly any[]': [NARROW('warnings: (data: readonly any[]) => (data.length > 0 ? [] : []),'), /written any|holds any/],
-  'check.result with the data typed Promise<any>': [NARROW('check: Object.freeze({ result: (data: Promise<any>) => { void data; } }),'), /written any|holds any/],
-  'check.input with the arguments typed Partial<Record<string, any>>': [NARROW('check: Object.freeze({ input(args: Partial<Record<string, any>>) { void args; } }),'), /written any|holds any/],
-  'warnings with a callback of its own that takes any': [NARROW('warnings: (data: unknown, args: object, pick: (value: any) => void = () => {}) => (data === args && pick !== undefined ? [] : []),'), /written any|holds any/],
-  'captureValueReceipt whose predicate depends on a receiver (a narrow this, a function)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: readonly object[]) => function (this: { n: number }, data: unknown) { return fields.length > 0 && this.n > 0 && data !== null; } }),'), /this|void/],
-  'captureValueReceipt whose predicate depends on a receiver (a narrow this, a method)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: readonly object[]) => ({ predicate(this: { n: number }, data: unknown) { return fields.length > 0 && this.n > 0 && data !== null; } }).predicate }),'), /this|void/],
+  'warnings with the arguments typed Record<string, any> (the compiler accepts it, args.missing.toLowerCase() compiles)': [NARROW('warnings: (_data: unknown, args: Record<string, any>) => (typeof args.missing === \'string\' ? [] : []),'), /written any|not the type of the contract/],
+  'warnings with the arguments typed with an index signature of any': [NARROW('warnings: (_data: unknown, args: { [key: string]: any }) => (args.a === 1 ? [] : []),'), /written any|not the type of the contract/],
+  'warnings with the data typed any[]': [NARROW('warnings: (data: any[]) => (data.length > 0 ? [] : []),'), /written any|not the type of the contract/],
+  'warnings with the data typed Array<any>': [NARROW('warnings: (data: Array<any>) => (data.length > 0 ? [] : []),'), /written any|not the type of the contract/],
+  'warnings with the data typed readonly any[]': [NARROW('warnings: (data: readonly any[]) => (data.length > 0 ? [] : []),'), /written any|not the type of the contract/],
+  'check.result with the data typed Promise<any>': [NARROW('check: Object.freeze({ result: (data: Promise<any>) => { void data; } }),'), /written any|not the type of the contract/],
+  'check.input with the arguments typed Partial<Record<string, any>>': [NARROW('check: Object.freeze({ input(args: Partial<Record<string, any>>) { void args; } }),'), /written any|not the type of the contract/],
+  'warnings with a callback of its own that takes any': [NARROW('warnings: (data: unknown, args: object, pick: (value: any) => void = () => {}) => (data === args && pick !== undefined ? [] : []),'), /written any|not the type of the contract/],
+  'captureValueReceipt whose predicate depends on a receiver (a narrow this, a function)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: unknown) => function (this: { n: number }, data: unknown) { return fields !== null && this.n > 0 && data !== null; } }),'), /this|void/],
+  'captureValueReceipt whose predicate depends on a receiver (a narrow this, a method)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: unknown) => ({ predicate(this: { n: number }, data: unknown) { return fields !== null && this.n > 0 && data !== null; } }).predicate }),'), /this|void/],
+  'warnings with the arguments typed by an alias of another file (Record<string, any>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Args) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
+  'warnings with the arguments typed by an alias of another file without the keyword (Record<string, ReturnType<typeof JSON.parse>>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
+  'check.input with the arguments typed by the alias without the keyword': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: (args: Parsed) => { void args; } }),`), /not the type of the contract/],
+  'the arguments typed by the same record written in the file (no keyword: ReturnType<typeof JSON.parse>)': [NARROW('warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === \'string\' ? [] : []),'), /not the type of the contract/],
+  'a rest parameter that the contract does not have': [NARROW('warnings: (...rest: unknown[]) => (rest.length > 0 ? [] : []),'), /rest parameter/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -117,50 +126,68 @@ const backlog = new Set(existsSync(join(root, BACKLOG_FILE)) ? parseBacklog(read
 const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.test(name) && !backlog.has(`src/operations/${name}`));
 
 /**
- * Does the type hold `any` at any depth? The type of a callback cannot refuse it: `any` is assignable to and from everything, so `(data: any) => …` and `(args: Record<string, any>) => …`
- * satisfy every contract, and `args.missing.toLowerCase()` compiles. The walk goes through the aliases' arguments, the members of a union or an intersection, the arguments of a generic
- * reference (`any[]`, `Array<any>`, `Promise<any>`), and the properties, the index signatures and the call signatures (parameters and result) of the object types written in a project file;
- * the members of a type of the standard library are not entered (its interfaces hold `any` of their own), only the arguments they are given. A set of the types seen ends a cycle (`Json`).
+ * The whitelist of the callbacks. A callback (`warnings`, `check.input`, `check.result`, `check.captureValueReceipt` and the predicate it returns) may take a parameter of exactly the type the
+ * contract passes (the same type, not an assignable one: an unannotated parameter gets it from the context) or of `unknown`, `object`, `never`; any other type is refused. It closes the
+ * class and not each way to hide `any` in turn: `Record<string, any>`, `any[]`, an alias of another file, `Record<string, ReturnType<typeof JSON.parse>>` are all a type other than the one
+ * of the contract, and the compiler cannot tell (`any` is assignable to and from everything, so `args.missing.toLowerCase()` compiles). The comparison is the identity of the type objects the
+ * checker holds (unions and aliases of equal types are one object). A rest parameter is refused, since the contract has none.
+ * Where the callbacks are: the object literals that hold a property named like a callback and whose value (a function, a method, a reference to one) has a call signature; the contract of the
+ * property is read from the context of that literal. It cannot be circumvented by a type only (a `declare module` that substitutes the contract is out of reach and not attempted).
  */
-function holdsAny(program: ts.Program, checker: ts.TypeChecker, type: ts.Type, seen = new Set<ts.Type>()): boolean {
-  if (seen.has(type)) return false;
-  seen.add(type);
-  if ((type.flags & ts.TypeFlags.Any) !== 0) return true;
-  const inner = (next: ts.Type): boolean => holdsAny(program, checker, next, seen);
-  if (type.aliasTypeArguments?.some(inner) === true) return true;
-  if (type.isUnionOrIntersection()) return type.types.some(inner);
-  if ((type.flags & ts.TypeFlags.Object) === 0) return false;
-  if (((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0 && checker.getTypeArguments(type as ts.TypeReference).some(inner)) return true;
-  if (type.symbol?.declarations?.some((declaration) => program.isSourceFileDefaultLibrary(declaration.getSourceFile())) === true) return false;
-  if (checker.getIndexInfosOfType(type).some((info) => inner(info.type))) return true;
-  if (checker.getPropertiesOfType(type).some((property) => property.valueDeclaration !== undefined && inner(checker.getTypeOfSymbolAtLocation(property, property.valueDeclaration)))) return true;
-  return type.getCallSignatures().some((signature) => inner(signature.getReturnType()) || signature.getParameters().some((parameter) => parameter.valueDeclaration !== undefined && inner(checker.getTypeOfSymbolAtLocation(parameter, parameter.valueDeclaration))));
-}
+const CALLBACK_NAMES = new Set(['warnings', 'input', 'result', 'captureValueReceipt']);
+const PASSTHROUGH = ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Never;
 
-/**
- * Where a callback of `check` or `warnings` (or any function of the module) is typed `any`: (1) the keyword `any` written anywhere in the module, in the annotation of a parameter in any
- * position (`Record<string, any>`, `any[]`, `Array<any>`, `{ [k: string]: any }`, `Promise<any>`) or in an alias of the module; (2) the type of a parameter, written or given by the context,
- * that holds `any` through the checker (an `any` that reaches it by a type that is not written there). The first is exact and the second is the net under it.
- * Left alone: an `any` behind a type of the standard library that the project does not instantiate with it, and a cast, which the typing gates refuse in their own place.
- */
-function anyParameters(program: ts.Program, checker: ts.TypeChecker, file: ts.SourceFile): string[] {
-  const found: string[] = [];
+function callbackProblems(checker: ts.TypeChecker, file: ts.SourceFile): string[] {
+  const problems: string[] = [];
+  const compare = (value: ts.Type, contract: ts.Type | undefined, where: string, node: ts.Node): void => {
+    const [valueSignature, ...rest] = value.getCallSignatures();
+    if (valueSignature === undefined) return;
+    const contractSignatures = contract?.getCallSignatures() ?? [];
+    const [contractSignature] = contractSignatures;
+    if (rest.length > 0 || contractSignature === undefined || contractSignatures.length !== 1) { problems.push(`${where}: not a single function that the contract has`); return; }
+    // The contract writes its parameters as a rest of a tuple (...args: [data, args]): the elements of the tuple are the parameters.
+    const contractParameters = contractSignature.getParameters().flatMap((parameter) => { const type = checker.getTypeOfSymbolAtLocation(parameter, node); return checker.isTupleType(type) ? checker.getTypeArguments(type as ts.TypeReference) : [type]; });
+    valueSignature.getParameters().forEach((parameter, index) => {
+      const declaration = parameter.valueDeclaration;
+      const name = declaration !== undefined && ts.isParameter(declaration) ? declaration.getText(file) : parameter.name;
+      const expected = contractParameters[index];
+      if (declaration !== undefined && ts.isParameter(declaration) && declaration.dotDotDotToken !== undefined) { problems.push(`${where}: a rest parameter (${name}) that the contract does not have`); return; }
+      if (expected === undefined) { problems.push(`${where}: parameter ${index + 1} (${name}) that the contract does not have`); return; }
+      const type = checker.getTypeOfSymbolAtLocation(parameter, declaration ?? node);
+      if (type !== expected && (type.flags & PASSTHROUGH) === 0) problems.push(`${where}: parameter ${index + 1} (${name}) is not the type of the contract (${checker.typeToString(expected)}), it is ${checker.typeToString(type)}`);
+    });
+    compare(checker.getReturnTypeOfSignature(valueSignature), checker.getReturnTypeOfSignature(contractSignature), `${where} (the function it returns)`, node);
+  };
   const visit = (node: ts.Node): void => {
-    if (node.kind === ts.SyntaxKind.AnyKeyword) found.push(`a written any: ${node.parent.getText(file)}`);
-    if (ts.isParameter(node) && holdsAny(program, checker, checker.getTypeAtLocation(node))) found.push(`a callback parameter holds any: ${node.getText(file)}`);
+    if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
+    if (ts.isObjectLiteralExpression(node)) {
+      // The context is the one of the place where the literal stands, not the one that the compiler infers from the literal itself: a literal wrapped in `Object.freeze(…)` is asked through the call,
+      // since inside it the context is the type of the literal (the inferred `T`), which equals every callback it holds.
+      let outer: ts.Node = node;
+      while (ts.isCallExpression(outer.parent) && outer.parent.arguments.includes(outer as ts.Expression) && outer.parent.expression.getText(file) === 'Object.freeze') outer = outer.parent;
+      const context = checker.getContextualType(outer as ts.Expression);
+      for (const property of node.properties) {
+        if (property.name === undefined || !ts.isIdentifier(property.name) || !CALLBACK_NAMES.has(property.name.text)) continue;
+        const name = property.name.text;
+        const value = checker.getTypeAtLocation(property);
+        if (value.getCallSignatures().length === 0) continue;
+        const contractProperty = context === undefined ? undefined : checker.getPropertyOfType(checker.getNonNullableType(context), name);
+        compare(value, contractProperty === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(contractProperty, property)), `the callback \`${name}\``, property);
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(file);
-  return found;
+  return problems;
 }
 
 /**
  * Checks every synthetic module and every real module that left the typing backlog in one program (the compiler loads the library and the contract once); returns the messages of each
- * synthetic module (the diagnostics and the parameters typed `any`) and the same for each real one.
+ * synthetic module (the diagnostics and the problems of the callbacks) and the same for each real one. SUPPORT files are in the program (imported by the probes), and are not checked.
  */
-function check(synthetic: Readonly<Record<string, string>>, real: readonly string[]): { readonly synthetic: Map<string, string[]>; readonly real: Map<string, string[]> } {
+function check(synthetic: Readonly<Record<string, string>>, real: readonly string[], support: Readonly<Record<string, string>>): { readonly synthetic: Map<string, string[]>; readonly real: Map<string, string[]> } {
   const paths = new Map(Object.keys(synthetic).map((name, index) => [join(OPERATIONS, `Probe${index}.ts`).replaceAll('\\', '/'), name] as const));
-  const texts = new Map([...paths].map(([path, name]) => [path, synthetic[name] ?? ''] as const));
+  const texts = new Map([...[...paths].map(([path, name]) => [path, synthetic[name] ?? ''] as const), ...Object.entries(support).map(([name, text]) => [join(OPERATIONS, name).replaceAll('\\', '/'), text] as const)]);
   const realPaths = new Map(real.map((name) => [join(OPERATIONS, name).replaceAll('\\', '/'), name] as const));
   const host = ts.createCompilerHost(parsed!.options, true);
   const { fileExists, readFile, getSourceFile } = host;
@@ -175,13 +202,13 @@ function check(synthetic: Readonly<Record<string, string>>, real: readonly strin
   const messagesOf = (path: string, name: string): string[] => {
     const file = program.getSourceFile(path);
     assert.ok(file !== undefined, name);
-    return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).concat(anyParameters(program, checker, file));
+    return [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).concat(callbackProblems(checker, file));
   };
   return { synthetic: new Map([...paths].map(([path, name]) => [name, messagesOf(path, name)] as const)), real: new Map([...realPaths].map(([path, name]) => [name, messagesOf(path, name)] as const)) };
 }
 
 const sources = { ...VALID, ...Object.fromEntries(Object.entries(INVALID).map(([name, [source]]) => [name, source])) };
-const results = check(sources, typedModules);
+const results = check(sources, typedModules, SUPPORT);
 
 test('the type of a declaration accepts every shape of the layer', () => {
   for (const name of Object.keys(VALID)) assert.deepEqual(results.synthetic.get(name), [], name);
@@ -197,7 +224,7 @@ test('the type of a declaration refuses each listed mistake and names it', () =>
   assert.deepEqual(problems, []);
 });
 
-test('a declaration module that left the typing backlog marks its data with `satisfies Declaration`, imports the type in its only import, and has no callback parameter typed `any`', () => {
+test('a declaration module that left the typing backlog marks its data with `satisfies Declaration`, imports the type in its only import, and its callbacks take the types of the contract (or unknown, object)', () => {
   assert.ok(typedModules.length > 0);
   for (const name of typedModules) {
     const text = readFileSync(join(OPERATIONS, name), 'utf8');
