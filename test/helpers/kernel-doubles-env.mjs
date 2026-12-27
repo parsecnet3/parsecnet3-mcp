@@ -7,7 +7,7 @@
 import { registerHooks } from 'node:module';
 import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveSourceModule, sourceExtension } from '../../scripts/lib/source-files.ts';
+import { exactDirectory, resolveSourceModule, sourceExtension } from '../../scripts/lib/source-files.ts';
 
 // Доверенный корень — корень репозитория: пути модулей разрешаются от него, и каждая папка пути (`src`, `test`, …) проверяется как папка, а не только последняя.
 const repositoryUrl = new URL('../../', import.meta.url);
@@ -33,7 +33,13 @@ const moduleUrl = (trusted, area, name) => new URL(resolveSourceModule(trusted, 
 export function createResolveHook({ kernelRoot = kernelUrl.href, shimsRoot = shimsUrl, replaced = REPLACED, trustedRoot = repositoryUrl } = {}) {
   const root = decodeURIComponent(new URL(kernelRoot).pathname).toLowerCase();
   const shimsArea = areaOf(trustedRoot, new URL(shimsRoot));
+  // Области ядра и двойников — обычные папки от доверенного корня (ни ссылки, ни junction, ни другого регистра ни у одной папки пути): иначе загрузчик раскрыл бы ссылку, настоящий
+  // путь не совпал бы с областью, и реальный модуль выполнился бы без подмены. Проверка идёт до регистрации хука; отсутствующая папка — не ошибка (модулей в ней нет).
+  for (const [what, area] of [['The kernel area', areaOf(trustedRoot, new URL(kernelRoot))], ['The shims area', shimsArea]]) if (area !== '') exactDirectory(fileURLToPath(trustedRoot), area.split('/'), what);
   return function resolve(specifier, context, next) {
+    // Адрес, который просят загрузить, — до раскрытия ссылок: если он в области ядра, а результат вне её, ссылка на пути подменила бы модуль; это отказ, а не молчаливая загрузка.
+    let asked = null;
+    try { const requested = new URL(specifier, context?.parentURL); if (requested.protocol === 'file:' && (requested.hostname === '' || requested.hostname.toLowerCase() === 'localhost')) asked = decodeURIComponent(requested.pathname).toLowerCase(); } catch { /* не адрес файла */ }
     const resolved = next(specifier, context);
     // Цель определяется по пути разобранного `file:` URL: `?query` и `#fragment` не входят в путь, поэтому `xml.ts?sample` — тот же модуль, что `xml.ts`, и тоже заменяется двойником
     // (двойник берётся без query и fragment, реальный модуль не исполняется ни в какой записи адреса).
@@ -46,6 +52,7 @@ export function createResolveHook({ kernelRoot = kernelUrl.href, shimsRoot = shi
     // Запись `x%6Dl.ts` Node читает как `xml.ts`: имя сравнивается после раскодирования процентов.
     let path;
     try { path = decodeURIComponent(url.pathname).toLowerCase(); } catch { return resolved; }
+    if (asked !== null && asked.startsWith(root) && !path.startsWith(root)) throw new Error(`${specifier} is in the kernel area but resolves to ${resolved.url}: a link or a junction on the way, refused`);
     if (path.startsWith(root)) {
       const extension = sourceExtension(path);
       if (extension !== null) {

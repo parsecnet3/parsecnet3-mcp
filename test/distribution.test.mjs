@@ -792,7 +792,8 @@ test('release:check --skip-tests (задача hygiene) находит подм�
   const dir = makeTempDir('pn3-links-');
   try {
     const tree = dir;
-    // Копия — только обычные файлы, перечисленные Git (отслеживаемые и не игнорируемые), записанные через проверку реального пути; ссылки и игнорируемые локальные файлы (`.env.local`, `data/`) не копируются.
+    // Копия — только обычные файлы: отслеживаемые (режимы индекса 100644/100755, ссылка 120000 — отказ) и неотслеженные неигнорируемые (новая правка разработчика меняет то, что считает проверка выпуска, поэтому без
+    // них честная незакоммиченная работа не проходила бы). Каждый сегмент пути проверяется на ссылку и junction, даже внутри дерева; игнорируемые локальные файлы (`.env.local`, `data/`, `.local/`) не копируются.
     copyRegularFiles(tree, fileURLToPath(root), listWorkTreeFiles(fileURLToPath(root)));
     const run = () => spawnSync(process.execPath, ['scripts/release-check.mjs', '--skip-tests'], { cwd: tree, encoding: 'utf8', timeout: 600000 });
     const clean = run();

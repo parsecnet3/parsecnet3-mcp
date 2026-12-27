@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createResolveHook } from './helpers/kernel-doubles-env.mjs';
-import { linkInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
+import { linkInside, removeInside, withTempTreeAsync as withTree } from './helpers/temp-tree.ts';
 
 const MARK = 'pn3DoublesHookRealModuleRan';
 
@@ -108,13 +108,44 @@ for (const extension of ['mjs', 'ts'] as const) {
   }
 }
 
-test('хук подмены: папка двойников — ссылка или junction за пределы доверенного корня — отказ, чужой файл не подставляется', async (t) => {
+test('хук подмены: область двойников или ядра — ссылка или junction (сама папка или любая над ней) — отказ при создании хука, до регистрации', async (t) => {
   await withTree({ 'kernel/keep.txt': '' }, async (root) => {
-    await withTree({ 'xml.ts': "export const kind: string = 'outside';\n" }, async (outside) => {
+    await withTree({ 'xml.ts': "export const kind: string = 'outside';\n", 'kernel/xml.ts': "export const kind: string = 'outside';\n" }, async (outside) => {
       if (!linkInside(root, 'shims', outside, 'dir', t)) return;
-      const resolve = hookFor(root);
-      const real = pathToFileURL(join(root, 'kernel', 'xml.ts')).href;
-      assert.throws(() => resolve(real, {}, (specifier: string) => asResolved(specifier)), /shims is not a regular folder/);
+      assert.throws(() => hookFor(root), /The shims area: shims is not a regular folder/);
+    });
+  });
+  await withTree({ 'shims/keep.txt': '' }, async (root) => {
+    await withTree({ 'kernel/xml.ts': "export const kind: string = 'outside';\n" }, async (outside) => {
+      // `src` — ссылка: областью ядра будет `src/kernel`, до которой загрузчик дошёл бы по чужому каталогу.
+      if (!linkInside(root, 'src', outside, 'dir', t)) return;
+      const create = (): unknown => createResolveHook({ kernelRoot: dirUrl(root, 'src/kernel').href, shimsRoot: dirUrl(root, 'shims'), replaced: new Set(['xml']), trustedRoot: dirUrl(root, '') });
+      assert.throws(create, /The kernel area: src is not a regular folder/);
+    });
+  });
+  await withTree({ 'shims/keep.txt': '' }, async (root) => {
+    await withTree({ 'x.txt': '' }, async (outside) => {
+      if (!linkInside(root, 'kernel', outside, 'dir', t)) return;
+      assert.throws(() => hookFor(root), /The kernel area: kernel is not a regular folder/);
+    });
+  });
+});
+
+test('настоящая загрузка: папка `src` подменена ссылкой уже ПОСЛЕ создания хука — хук не пропускает раскрытый путь через next(): загрузка отказывает, реальный модуль из чужого каталога не выполняется', async (t) => {
+  const marker = `export const kind: string = 'real';\nReflect.set(globalThis, '${MARK}', true);\n`;
+  await withTree({ 'src/kernel/keep.txt': '', 'shims/xml.ts': "export const kind: string = 'double';\n", 'consumer.ts': "import { kind } from './src/kernel/xml.ts';\nexport { kind };\n" }, async (root) => {
+    await withTree({ 'kernel/xml.ts': marker }, async (outside) => {
+      const resolve = createResolveHook({ kernelRoot: dirUrl(root, 'src/kernel').href, shimsRoot: dirUrl(root, 'shims'), replaced: new Set(['xml']), trustedRoot: dirUrl(root, '') });
+      removeInside(root, 'src');
+      if (!linkInside(root, 'src', outside, 'dir', t)) return;
+      Reflect.deleteProperty(globalThis, MARK);
+      const handle = registerHooks({ resolve });
+      try {
+        // Относительный импорт через ссылку и адрес `file:` через неё — оба отказывают; ни один не выполняет модуль-маркер.
+        await assert.rejects(import(pathToFileURL(join(root, 'consumer.ts')).href), /is in the kernel area but resolves to .*: a link or a junction on the way, refused/);
+        await assert.rejects(import(pathToFileURL(join(root, 'src', 'kernel', 'xml.ts')).href), /is in the kernel area but resolves to/);
+        assert.equal(Reflect.get(globalThis, MARK), undefined, 'реальный модуль из чужого каталога не выполнялся');
+      } finally { handle.deregister(); Reflect.deleteProperty(globalThis, MARK); }
     });
   });
 });

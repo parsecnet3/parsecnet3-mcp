@@ -56,7 +56,7 @@ const asPath = (root: string | URL): string => (typeof root === 'string' ? root 
  * or a file in the place of a folder is an error: such a path would be accepted by the file system and then name something other than what the gates read. As a last guard
  * (a junction that a listing does not report as a link) the real path of the result must be exactly the real path of `root` plus the segments.
  */
-function exactDirectory(root: string, segments: readonly string[], what: string): string | null {
+export function exactDirectory(root: string, segments: readonly string[], what: string): string | null {
   let current = root;
   for (const segment of segments) {
     let entries: Dirent[];

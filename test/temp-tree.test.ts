@@ -3,11 +3,11 @@
 // тесты `.ts` не пишут и не копируют файлы напрямую, только через оснастку; настоящее дерево проекта не копируется ни одним из них. Все деревья синтетические, во временном каталоге.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { copyRegularFiles, insideTemp, linkInside, listWorkTreeFiles, makeTempDir, mkdirInside, removeInside, removeTempDir, withTempTree, writeInside } from './helpers/temp-tree.ts';
+import { copyRegularFiles, insideTemp, linkInside, makeTempDir, mkdirInside, removeInside, removeTempDir, trackedFilesOf, withTempTree, writeInside } from './helpers/temp-tree.ts';
 
 /** Хеш содержимого каталога: имена и тексты всех файлов, в порядке имён. */
 function digest(directory: string): string {
@@ -67,7 +67,7 @@ test('ссылка-файл внутри каталога на файл вне �
       assert.equal(readFileSync(join(target, 'outside.txt'), 'utf8'), 'outside');
       // Ссылка-источник не копируется ни как запись, ни как содержимое.
       withTempTree({}, (destination) => {
-        assert.throws(() => copyRegularFiles(destination, root, ['alias.txt']), /not a regular file|leads outside/);
+        assert.throws(() => copyRegularFiles(destination, root, ['alias.txt']), /alias\.txt is a link or a junction/);
         assert.deepEqual(readdirSync(destination), [], 'ничего не записано');
         copyRegularFiles(destination, root, ['plain.txt']);
         assert.equal(readFileSync(join(destination, 'plain.txt'), 'utf8'), 'plain');
@@ -81,21 +81,88 @@ test('каталог-источник — ссылка внутри источн
     withTempTree({ 'ok.txt': 'ok' }, (source) => {
       if (!linkInside(source, 'src', outside, 'dir', t)) return;
       withTempTree({}, (destination) => {
-        assert.throws(() => copyRegularFiles(destination, source, ['src/secret/data.txt']), /leads outside the source tree/);
+        assert.throws(() => copyRegularFiles(destination, source, ['src/secret/data.txt']), /src is a link or a junction/);
         assert.deepEqual(readdirSync(destination), []);
       });
     });
   });
 });
 
-test('перечень файлов рабочего дерева — обычные файлы без игнорируемых и без `.git`; временный каталог удаляется только из каталога системы', () => {
-  const files = listWorkTreeFiles(fileURLToPath(new URL('../', import.meta.url)));
-  assert.ok(files.includes('package.json') && files.includes('test/helpers/temp-tree.ts'));
-  assert.ok(files.every((file) => !file.startsWith('.git/') && !file.startsWith('node_modules/') && file !== '.env.local'));
-  const root = makeTempDir('pn3-guard-');
-  removeTempDir(root);
-  assert.throws(() => removeTempDir(fileURLToPath(new URL('../', import.meta.url))), /not a temporary directory/);
-  assert.throws(() => removeTempDir(join(root, 'child')), /not a temporary directory/);
+test('ссылка внутри самого источника на ИГНОРИРУЕМУЮ папку (`docs/en` → `.local`): под отслеживаемым именем содержимое чужой папки не копируется — проверяется каждый сегмент пути', (t) => {
+  withTempTree({ '.local/development.md': 'PRIVATE', 'docs/ru/development.md': 'public', 'package.json': '{}' }, (source) => {
+    withTempTree({}, (destination) => {
+      copyRegularFiles(destination, source, ['docs/ru/development.md', 'package.json']);
+      assert.deepEqual(readdirSync(destination).sort(), ['docs', 'package.json']);
+      if (!linkInside(source, 'docs/en', join(source, '.local'), 'dir', t)) return;
+      // Ссылка указывает внутрь того же дерева: реальный путь остаётся в корне источника, и прежняя проверка последнего сегмента её пропускала.
+      assert.throws(() => copyRegularFiles(destination, source, ['docs/en/development.md']), /docs\/en is a link or a junction/);
+      assert.equal(readFileSync(join(source, 'docs', 'en', 'development.md'), 'utf8'), 'PRIVATE', 'контроль: через ссылку файл читается, значит под этим именем он мог бы быть скопирован');
+      assert.deepEqual(readdirSync(join(destination, 'docs')), ['ru'], 'чужое содержимое под отслеживаемым именем не записано');
+      // Первый сегмент — ссылка: тоже отказ.
+      if (linkInside(source, 'linked', join(source, 'docs'), 'dir', t)) assert.throws(() => copyRegularFiles(destination, source, ['linked/ru/development.md']), /linked is a link or a junction/);
+    });
+  });
+});
+
+test('индекс Git: копируются только обычные файлы (100644, 100755); символическая ссылка (120000), подмодуль (160000) и непонятная запись — отказ с именем', () => {
+  const entry = (mode: string, path: string): string => `${mode} ${'a'.repeat(40)} 0\t${path}\0`;
+  assert.deepEqual(trackedFilesOf(entry('100644', 'a.txt') + entry('100755', 'scripts/run.sh') + entry('100644', 'a.txt')), ['a.txt', 'scripts/run.sh']);
+  assert.throws(() => trackedFilesOf(entry('100644', 'a.txt') + entry('120000', 'docs/en')), /docs\/en: mode 120000 in the index/);
+  assert.throws(() => trackedFilesOf(entry('160000', 'vendor/sub')), /vendor\/sub: mode 160000/);
+  assert.throws(() => trackedFilesOf('not an entry\0'), /not understood/);
+  assert.deepEqual(trackedFilesOf(''), []);
+});
+
+test('владение: удалить можно только каталог, созданный `makeTempDir` этим процессом; чужие пути (в том числе вложенные в свой каталог, соседние и уже удалённые) отвергаются до обращения к диску', () => {
+  withTempTree({ 'stranger/sentinel.txt': 'keep', 'stranger/deep/x.txt': 'keep' }, (root) => {
+    const base = dirname(root);
+    for (const foreign of [join(root, 'stranger'), join(root, 'stranger', 'deep'), join(base, 'never-made'), base, join(base, '..', basename(base), basename(root), 'stranger')]) {
+      assert.throws(() => removeTempDir(foreign), /not a temporary directory made by makeTempDir in this process; nothing is touched/, foreign);
+    }
+    assert.equal(readFileSync(join(root, 'stranger', 'sentinel.txt'), 'utf8'), 'keep');
+    assert.equal(readFileSync(join(root, 'stranger', 'deep', 'x.txt'), 'utf8'), 'keep');
+    assert.ok(readdirSync(base).includes(basename(root)), 'собственный каталог на месте; файл-метка основы не тронут');
+    // Запись и ссылки принимают только свой каталог тоже.
+    assert.throws(() => writeInside(join(root, 'stranger'), 'x.txt', 'x'), /not a temporary directory made by makeTempDir/);
+    assert.throws(() => insideTemp(join(base, 'never-made'), 'x.txt'), /nothing is touched/);
+    assert.throws(() => makeTempDir('../escape-'), /not a plain prefix/);
+    assert.throws(() => makeTempDir(''), /not a plain prefix/);
+  });
+  const once = makeTempDir('pn3-guard-');
+  removeTempDir(once);
+  assert.equal(existsSync(once), false);
+  assert.throws(() => removeTempDir(once), /not a temporary directory made by makeTempDir in this process/, 'повторное удаление — отказ');
+});
+
+test('своё имя, подменённое ссылкой на другой каталог: удаление отказывает, цель ссылки цела', (t) => {
+  const victim = makeTempDir('pn3-victim-');
+  const doomed = makeTempDir('pn3-doomed-');
+  try {
+    writeInside(victim, 'sentinel.txt', 'keep');
+    // Папку `doomed` убирает сам тест (она его собственная) и ставит на её место ссылку на соседний свой каталог.
+    rmSync(doomed, { recursive: true, force: true });
+    try { symlinkSync(victim, doomed, process.platform === 'win32' ? 'junction' : 'dir'); } catch (error) {
+      t.diagnostic(`ссылку создать нельзя (${(error as NodeJS.ErrnoException).code ?? 'ошибка'}): проверка пропущена на этой файловой системе`);
+      return;
+    }
+    assert.throws(() => removeTempDir(doomed), /is not the folder that makeTempDir made; nothing is touched/);
+    assert.throws(() => writeInside(doomed, 'x.txt', 'x'), /is not the folder that makeTempDir made/);
+    assert.equal(readFileSync(join(victim, 'sentinel.txt'), 'utf8'), 'keep');
+    assert.deepEqual(readdirSync(victim), ['sentinel.txt']);
+  } finally { removeTempDir(victim); }
+});
+
+test('удаление каталога со ссылкой внутри не идёт по ссылке: цель ссылки цела', (t) => {
+  const outside = makeTempDir('pn3-target-');
+  const root = makeTempDir('pn3-holder-');
+  try {
+    writeInside(outside, 'sentinel.txt', 'keep');
+    if (!linkInside(root, 'j', outside, 'dir', t)) { removeTempDir(root); return; }
+    writeInside(root, 'own.txt', 'x');
+    removeTempDir(root);
+    assert.equal(existsSync(root), false);
+    assert.equal(readFileSync(join(outside, 'sentinel.txt'), 'utf8'), 'keep', 'файл за ссылкой не удалён');
+  } finally { removeTempDir(outside); }
 });
 
 /** Текст без комментариев; со `strings` — ещё и без строк-литералов: остаются вызовы, а не слова в заголовках тестов. */
@@ -103,8 +170,8 @@ function codeOf(text: string, strings = true): string {
   const bare = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   return strings ? bare.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "''") : bare;
 }
-const DIRECT = /\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|truncateSync)\s*\(/;
-const DIRECT_IMPORT = /import\s*\{[^}]*\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|truncateSync)\b[^}]*\}\s*from\s*'node:fs(?:\/promises)?'/;
+const DIRECT = /\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|truncateSync)\s*\(/;
+const DIRECT_IMPORT = /import\s*\{[^}]*\b(?:cpSync|cp|copyFile|copyFileSync|writeFileSync|writeFile|appendFile|appendFileSync|mkdirSync|mkdir|mkdtempSync|mkdtemp|symlinkSync|symlink|renameSync|rename|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|truncateSync)\b[^}]*\}\s*from\s*'node:fs(?:\/promises)?'/;
 
 test('другие тесты `.ts` не пишут и не копируют файлы напрямую: запись — через test/helpers/temp-tree.ts, который проверяет реальный путь; рабочая копия проекта нигде не копируется', () => {
   const directory = fileURLToPath(new URL('./', import.meta.url));
