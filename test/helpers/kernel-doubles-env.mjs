@@ -29,7 +29,9 @@ export function createResolveHook({ kernelRoot = kernelUrl.href, shimsRoot = shi
     // (двойник берётся без query и fragment, реальный модуль не исполняется ни в какой записи адреса).
     let url;
     try { url = new URL(resolved.url); } catch { return resolved; }
-    if (url.protocol !== 'file:') return resolved;
+    // Двойник подставляется только вместо модуля этой машины (пустой хост или `localhost`). `file://host/<тот же путь>` — файл на другом узле (на Windows — UNC-путь `\\host\…`):
+    // это не модуль ядра этого дерева, поэтому он не заменяется и двойник не получает чужой модуль; решение о нём остаётся за загрузчиком.
+    if (url.protocol !== 'file:' || !(url.hostname === '' || url.hostname.toLowerCase() === 'localhost')) return resolved;
     // Запись `x%6Dl.ts` Node читает как `xml.ts`: имя сравнивается после раскодирования процентов.
     let path;
     try { path = decodeURIComponent(url.pathname).toLowerCase(); } catch { return resolved; }

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { logicalName } from '../scripts/lib/source-files.ts';
-import { fileOf, loadSourceTree, logicalSpecifier, operationModuleProblems, operationModules, specifiers } from './helpers/source-gates.ts';
+import { fileOf, loadSourceTree, operationModuleProblems, operationModules, operationsServiceEdgeProblems, operationsUserProblems, specifiers } from './helpers/source-gates.ts';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const tree = loadSourceTree(SRC);
@@ -28,11 +28,10 @@ test('слой операций состоит из declare, bind, index и мо
 });
 
 test('declare не импортирует ничего; bind — только три модуля ядра; index — ровно модули операций по алфавиту', async () => {
-  assert.deepEqual(specifiers(await code('operations/declare')), []);
-  assert.deepEqual(specifiers(await code('operations/bind')).map(logicalSpecifier).sort(), ['../kernel/operation', '../kernel/types', '../kernel/wsdl-types']);
+  // Рёбра сверяются по настоящим файлам дерева (точный путь с расширением): импорт несуществующего файла или другого расширения — отказ (test/source-gates.test.ts).
+  assert.deepEqual(operationsServiceEdgeProblems(tree), []);
   const imported = specifiers(await code('operations/index'));
   assert.deepEqual(imported, modules.map((name) => `./${name}`), 'каждый модуль операции подключён литеральным импортом и ровно один раз, список по алфавиту');
-  assert.deepEqual(imported, [...imported].sort());
 });
 
 test('модуль операции импортирует только ./declare (не реестр, не ядро, не встроенные модули)', async () => {
@@ -41,11 +40,7 @@ test('модуль операции импортирует только ./declar
 });
 
 test('слой операций импортируют только registry (index и bind) и kernel/bootstrap-internal (bind); реестр и ядро слою не импортируются иначе', async () => {
-  const users = [];
-  for (const file of files.filter((name) => !name.startsWith('operations/'))) {
-    for (const spec of specifiers(await code(file)).filter((item) => /(?:^|\/)operations\//.test(item))) users.push(`${logicalName(file)} → ${logicalSpecifier(spec).replace(/^(\.\.?\/)+/, '')}`);
-  }
-  assert.deepEqual(users.sort(), ['kernel/bootstrap-internal → operations/bind', 'registry → operations/bind', 'registry → operations/index']);
+  assert.deepEqual(operationsUserProblems(tree), []);
   const index = await code('registry');
   assert.ok(!specifiers(index).some((spec) => /operations\/[A-Z]/.test(spec)), 'реестр не импортирует модули операций напрямую — только через index');
 });

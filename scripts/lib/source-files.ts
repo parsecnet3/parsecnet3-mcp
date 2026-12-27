@@ -1,7 +1,7 @@
 // Discovery of the project's own source files while the code moves from `.mjs` to `.ts`. Exactly two extensions are source: `.mjs` and `.ts` (declaration files `.d.ts`
 // and `.d.mts` are not modules and are never listed). A module may exist in one extension only: two files with the same logical name in one directory are an error, never a choice.
 // Every gate that enumerates sources (the hygiene tests, the contours of the release check, the generators) uses this module, so that a rename cannot make a gate see nothing.
-import { type Dirent, existsSync, readdirSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,17 +50,55 @@ export function assertNoCollisions(paths: readonly string[], what = 'source file
 
 const asPath = (root: string | URL): string => (typeof root === 'string' ? root : fileURLToPath(root));
 
-/** Regular files below `root` that are sources, as `/`-separated paths relative to `root`, sorted; refuses a logical name that exists in two extensions. */
+/**
+ * The folder `root/<segments>` when every segment is a regular folder named exactly as the segment (the names come from the listing of its parent, the case is the case of
+ * the real name, nothing is followed through a symbolic link or a junction), `null` when a segment does not exist. A segment that differs only in case, a link, a junction
+ * or a file in the place of a folder is an error: such a path would be accepted by the file system and then name something other than what the gates read. As a last guard
+ * (a junction that a listing does not report as a link) the real path of the result must be exactly the real path of `root` plus the segments.
+ */
+function exactDirectory(root: string, segments: readonly string[], what: string): string | null {
+  let current = root;
+  for (const segment of segments) {
+    let entries: Dirent[];
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw error;
+    }
+    const exact = entries.find((entry) => entry.name === segment);
+    if (exact === undefined) {
+      const near = entries.filter((entry) => entry.name.toLowerCase() === segment.toLowerCase()).map((entry) => entry.name);
+      if (near.length > 0) throw new Error(`${what}: the folder ${segment} differs only in case from ${near.join(', ')}.`);
+      return null;
+    }
+    if (exact.isSymbolicLink() || !exact.isDirectory()) throw new Error(`${what}: ${segment} is not a regular folder (a link, a junction or a file is never followed).`);
+    current = join(current, segment);
+  }
+  if (realpathSync.native(current) !== join(realpathSync.native(root), ...segments)) throw new Error(`${what}: ${segments.join('/')} leads outside the tree (a link or a junction).`);
+  return current;
+}
+
+/**
+ * Regular files below `root` that are sources, as `/`-separated paths relative to `root`, sorted; refuses a logical name that exists in two extensions (or in names that differ
+ * only in case). The walk never enters a link or a junction and never skips one quietly: a link in the tree is an error naming it.
+ */
 export function listSourceFiles(root: string | URL, { recursive = true }: { recursive?: boolean } = {}): string[] {
   const base = asPath(root);
+  const realBase = realpathSync.native(base);
   const found: string[] = [];
-  for (const entry of readdirSync(base, { withFileTypes: true, recursive })) {
-    const path = relative(base, join(entry.parentPath, entry.name)).split(sep).join('/');
-    if (sourceExtension(path) === null) continue;
-    // A link with a source name is never followed and never quietly skipped: the module it names would be loaded by the runtime but not seen by the gates.
-    if (entry.isSymbolicLink()) throw new Error(`${path}: a link with a source extension is not allowed`);
-    if (entry.isFile()) found.push(path);
-  }
+  const walk = (directory: string, segments: readonly string[]): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = [...segments, entry.name].join('/');
+      // A link is never followed: a module behind it would be loaded by the runtime but not seen by the gates (or the other way round).
+      if (entry.isSymbolicLink() && (recursive || sourceExtension(entry.name) !== null)) throw new Error(`${path}: a link or a junction in the source tree is not allowed (it is never followed).`);
+      if (entry.isDirectory() && recursive) {
+        const inner = join(directory, entry.name);
+        if (realpathSync.native(inner) !== join(realBase, ...segments, entry.name)) throw new Error(`${path}: leads outside the tree (a junction that is not reported as a link).`);
+        walk(inner, [...segments, entry.name]);
+      } else if (entry.isFile() && sourceExtension(entry.name) !== null) found.push(path);
+    }
+  };
+  walk(base, []);
   found.sort();
   assertNoCollisions(found, `${base.split(sep).filter((part) => part !== '').at(-1) ?? base}/`);
   return found;
@@ -75,9 +113,9 @@ export function listSourceFiles(root: string | URL, { recursive = true }: { recu
 export function resolveSourceModule(root: string | URL, base: string): string {
   const parts = base.split('/');
   const name = parts.at(-1) ?? '';
-  const directory = join(asPath(root), ...parts.slice(0, -1));
-  let entries: Dirent[] = [];
-  try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error; }
+  // Every folder of the path is checked by its exact name from the listing of its parent, not only the last component.
+  const directory = exactDirectory(asPath(root), parts.slice(0, -1), `The module ${base}`);
+  const entries: Dirent[] = directory === null ? [] : readdirSync(directory, { withFileTypes: true });
   const related = entries.filter((entry) => sourceExtension(entry.name) !== null && logicalName(entry.name).toLowerCase() === name.toLowerCase());
   const shape = `${base}.(${SOURCE_EXTENSIONS.map((extension) => extension.slice(1)).join('|')})`;
   const odd = related.filter((entry) => logicalName(entry.name) === name && !entry.isFile());
@@ -103,8 +141,8 @@ export function contourFiles(root: string | URL, mask: string, exists: (path: st
   const match = CONTOUR_MASK.exec(mask);
   const directory = match?.[1];
   if (directory === undefined) throw new Error(`The test mask ${JSON.stringify(mask)} is not of the form <directory>/*.test.{mjs,ts}.`);
-  const base = join(asPath(root), ...directory.split('/'));
-  if (!exists(base)) throw new Error(`The test directory ${directory}/ does not exist.`);
+  const base = exactDirectory(asPath(root), directory.split('/'), `The test directory ${directory}/`);
+  if (base === null || !exists(base)) throw new Error(`The test directory ${directory}/ does not exist.`);
   const entries = readdirSync(base, { withFileTypes: true });
   // The runner's own glob (`node --test "<mask>"`) and this list must name the same files. They differ on a name with a leading dot, on the case of `.test` and of the extension,
   // and on a link, so a name that looks like a test but is not exactly `^[a-z0-9][a-z0-9.-]*\.test\.(mjs|ts)$` of a regular file is refused instead of being run by one and skipped by the other.

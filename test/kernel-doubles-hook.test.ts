@@ -117,3 +117,25 @@ for (const extension of ['mjs', 'ts'] as const) {
     });
   }
 }
+
+test('хук подмены: тот же путь на другом узле (`file://example-host/…`, UNC) не заменяется двойником; пустой хост и `localhost` — заменяются; чужой модуль двойник не получает', () => {
+  return withTree({ 'shims/xml.ts': '', 'shims/types.mjs': '' }, (root) => {
+    const resolve = hookFor(root);
+    const next = (specifier: string): { url: string; format: string } => asResolved(specifier);
+    const local = pathToFileURL(join(root, 'kernel', 'xml.ts')).href;
+    assert.match(local, /^file:\/\/\/[^/]/, 'локальный адрес — с пустым хостом');
+    const path = local.slice('file://'.length);
+    const doubled = pathToFileURL(join(root, 'shims', 'xml.ts')).href;
+    assert.equal(resolve(local, {}, next).url, doubled);
+    assert.equal(resolve(`file://localhost${path}`, {}, next).url, doubled, 'localhost — этот же узел');
+    assert.equal(resolve(`file://LOCALHOST${path}`, {}, next).url, doubled);
+    for (const host of ['example-host', 'example-host.example', '192.0.2.7', 'nas']) {
+      for (const suffix of ['', '?sample', '#sample']) {
+        const foreign = `file://${host}${path}${suffix}`;
+        assert.equal(resolve(foreign, {}, next).url, new URL(foreign).href, `${host}${suffix}: чужой узел не подменяется`);
+      }
+    }
+    // Контроль прежнего поведения: сравнение одного pathname подставило бы двойник и для чужого узла.
+    assert.equal(new URL(`file://example-host${path}`).pathname, new URL(local).pathname);
+  });
+});
