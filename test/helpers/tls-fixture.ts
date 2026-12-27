@@ -17,17 +17,23 @@ import { FixtureUnavailableError, opensslPath } from './soap-fixture.ts';
 export type CertName = 'A' | 'B' | 'C' | 'W';
 /** Материал одного сертификата. */
 export type CertMaterial = { key: Buffer; cert: Buffer; certPem: string; certFile: string; keyFile: string };
-/** Результат `makeCertificates`: материал только запрошенных сертификатов `N`. */
-export type Certificates<N extends CertName> = { dir: string; certs: Record<N, CertMaterial>; cleanup: () => Promise<void>; write: (name: string, text: string) => Promise<string> };
+/** Результат `makeCertificates`: словарь `certs` задаётся типом `C`. */
+export type Certificates<C> = { dir: string; certs: C; cleanup: () => Promise<void>; write: (name: string, text: string) => Promise<string> };
+/** `true`, если `E` — объединение нескольких имён (какое из них выбрано, по типу не видно). */
+type IsUnion<E, All = E> = [E] extends [never] ? false : E extends unknown ? ([All] extends [E] ? false : true) : never;
+/** Имена, гарантированные кортежем `T`: элементы, являющиеся одиночным литералом. Обычный массив и элемент-объединение ничего не гарантируют. */
+type Guaranteed<T extends readonly CertName[]> = T extends readonly [infer H extends CertName, ...infer R extends readonly CertName[]] ? (IsUnion<H> extends true ? never : H) | Guaranteed<R> : never;
+/** Словарь для массива имён `T`: гарантированные имена обязательны, остальные запрошенные — необязательны. */
+export type CertsFor<T extends readonly CertName[]> = Partial<Record<T[number], CertMaterial>> & Record<Guaranteed<T>, CertMaterial>;
 const SAN: Readonly<Record<CertName, string>> = Object.freeze({ A: 'IP:127.0.0.1', B: 'IP:127.0.0.1', C: 'IP:127.0.0.1', W: 'DNS:wrong-name.invalid' });
 
 /**
- * Создаёт сертификаты по именам `names` (из A, B, C, W; без аргумента — все четыре; в типе результата `certs` — только запрошенные имена) во временном каталоге. Возвращает `{ dir, certs: { A: { key, cert, certPem, certFile } }, cleanup }`.
+ * Создаёт сертификаты по именам `names` (из A, B, C, W; без аргумента — все четыре; в типе `certs` обязательны только имена, гарантированные литеральным кортежем, остальные запрошенные необязательны) во временном каталоге. Возвращает `{ dir, certs: { A: { key, cert, certPem, certFile } }, cleanup }`.
  * `cleanup()` удаляет каталог (вызывать в finally).
  */
-export async function makeCertificates(): Promise<Certificates<CertName>>;
-export async function makeCertificates<N extends CertName>(names: readonly N[]): Promise<Certificates<N>>;
-export async function makeCertificates(names: readonly CertName[] = ['A', 'B', 'C', 'W']): Promise<Certificates<CertName>> {
+export async function makeCertificates(): Promise<Certificates<Record<CertName, CertMaterial>>>;
+export async function makeCertificates<const T extends readonly CertName[]>(names: T): Promise<Certificates<CertsFor<T>>>;
+export async function makeCertificates(names: readonly CertName[] = ['A', 'B', 'C', 'W']): Promise<Certificates<Record<CertName, CertMaterial>>> {
   const openssl = opensslPath();
   if (!openssl) {
     if (process.env.REQUIRE_LOOPBACK_TLS === '1') assert.fail('обязательная TLS-проверка: OpenSSL недоступен');
@@ -35,7 +41,7 @@ export async function makeCertificates(names: readonly CertName[] = ['A', 'B', '
   }
   const dir = await mkdtemp(join(tmpdir(), 'pn3-tls-fixture-'));
   try {
-    const certs = {} as Record<CertName, CertMaterial>;   // `as`: заполняется по `names`; полным словарь выглядит только внутри реализации, а перегрузки выше обещают лишь запрошенные имена
+    const certs = {} as Record<CertName, CertMaterial>;   // `as`: заполняется по `names`; полным словарь выглядит только внутри реализации, а перегрузки выше обещают лишь гарантированные имена
     for (const name of names) {
       const keyFile = join(dir, `${name}-key.pem`), certFile = join(dir, `${name}-cert.pem`);
       const made = spawnSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '1', '-subj', `/CN=fixture-${name}`, '-addext', `subjectAltName=${SAN[name]}`,
