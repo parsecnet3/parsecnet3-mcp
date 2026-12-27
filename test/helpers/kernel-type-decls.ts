@@ -1,22 +1,26 @@
 // Оснастка исполнителя операций: синтетические ДЕКЛАРАЦИИ типов (по контракту XsdTypeDecl) — построители и наборы, без какой-либо реализации кодека типов. Одни и те же декларации компилирует и двойник кодека
 // (test/helpers/kernel-xsd-doubles.ts), и реальный кодек (`compileTypes`) при REAL_TYPE_LAYER=1. Типы, взятые из WSDL, повторяют его поля и кратность (ссылки на строки — в комментариях);
 // «синтетические» — только для проверок ядра (двойные использования типа, массив сеансов) и в режиме реального кодека не входят в его WSDL_TYPES.
+import type { ArrayTypeDecl, FieldDecl, KeyFieldRule, QName, RecordType, SimpleTypeDecl, XsdTypeDecl } from '../../contracts/kernel.d.mts';
+
 export const NS = 'http://parsec.ru/Parsec3IntergationService';
 export const MS = 'http://microsoft.com/wsdl/types/';
 export const XS = 'http://www.w3.org/2001/XMLSchema';
-export const q = (local, uri = NS) => ({ uri, local });
-export const xsd = (local) => q(local, XS);
-export const ms = (local) => q(local, MS);
+export const q = (local: string, uri: string = NS): QName => ({ uri, local });
+export const xsd = (local: string): QName => q(local, XS);
+export const ms = (local: string): QName => q(local, MS);
 
-export const field = (name, type, { min = 1, max = 1, nillable = false } = {}) => ({ name: q(name), type, min, max, nillable });
-export const opt = (name, type, opts = {}) => field(name, type, { ...opts, min: 0 });
-export const record = (local, base, fields) => ({ kind: 'record', name: q(local), base: base === null ? null : q(base), fields });
-export const arrayOf = (local, item) => ({ kind: 'array', name: q(local), item });
-export const simpleEnum = (local, base, enumeration) => ({ kind: 'simple', name: q(local), base, enumeration });
+/** Необязательные параметры поля: `minOccurs`, `maxOccurs`, `nillable` (по умолчанию 1, 1, false). */
+export type FieldOptions = { min?: number; max?: number | 'unbounded'; nillable?: boolean };
+export const field = (name: string, type: QName, { min = 1, max = 1, nillable = false }: FieldOptions = {}): FieldDecl => ({ name: q(name), type, min, max, nillable });
+export const opt = (name: string, type: QName, opts: FieldOptions = {}): FieldDecl => field(name, type, { ...opts, min: 0 });
+export const record = (local: string, base: string | null, fields: readonly FieldDecl[]): RecordType => ({ kind: 'record', name: q(local), base: base === null ? null : q(base), fields });
+export const arrayOf = (local: string, item: FieldDecl): ArrayTypeDecl => ({ kind: 'array', name: q(local), item });
+export const simpleEnum = (local: string, base: QName, enumeration: readonly string[]): SimpleTypeDecl => ({ kind: 'simple', name: q(local), base, enumeration });
 export const BUILTIN_NAMES = Object.freeze([...['string', 'int', 'short', 'long', 'unsignedByte', 'unsignedInt', 'unsignedLong', 'boolean', 'dateTime', 'base64Binary', 'decimal', 'anyType'].map(xsd), ms('guid')]);
 
 /** Типы WSDL (поля и кратность — как в закреплённом WSDL). */
-export const WSDL_LIKE_TYPES = Object.freeze([
+export const WSDL_LIKE_TYPES: readonly XsdTypeDecl[] = Object.freeze([
   { kind: 'simple', name: ms('guid'), base: xsd('string') },                                                              // 3114–3119
   record('BaseObject', null, []),
   record('BaseResult', null, [field('Result', xsd('int')), opt('ErrorMessage', xsd('string'))]),                       // 211–216
@@ -39,12 +43,12 @@ export const WSDL_LIKE_TYPES = Object.freeze([
   record('AnyHolder', null, [opt('VALUE', xsd('anyType'), { nillable: true })]),
 ]);
 /** Синтетические типы: два использования одного типа, массив сеансов. */
-export const SYNTHETIC_TYPES = Object.freeze([
+export const SYNTHETIC_TYPES: readonly XsdTypeDecl[] = Object.freeze([
   record('Pair', null, [field('A', q('GuidResult')), field('B', q('GuidResult'))]),
   arrayOf('ArrayOfSession', opt('Session', q('Session'), { max: 'unbounded' })),
   record('SessionList', null, [opt('Sessions', q('ArrayOfSession'))]),
   arrayOf('ArrayOfGuidResult', opt('GuidResult', q('GuidResult'), { max: 'unbounded' })),
   record('GuidList', null, [opt('Items', q('ArrayOfGuidResult'))]),
 ]);
-export const TYPES = Object.freeze([...WSDL_LIKE_TYPES, ...SYNTHETIC_TYPES]);
-export const KEY_RULES_LIKE = Object.freeze([{ declaringType: q('Session'), field: q('SessionID'), kind: 'session' }]);
+export const TYPES: readonly XsdTypeDecl[] = Object.freeze([...WSDL_LIKE_TYPES, ...SYNTHETIC_TYPES]);
+export const KEY_RULES_LIKE: readonly KeyFieldRule[] = Object.freeze([{ declaringType: q('Session'), field: q('SessionID'), kind: 'session' }]);
