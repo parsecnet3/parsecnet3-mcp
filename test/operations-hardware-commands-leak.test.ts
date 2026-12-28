@@ -10,7 +10,7 @@ import type { CallOnceOptions } from './helpers/op-kit.ts';
 import { escapeText, fault } from './helpers/expected-xml.ts';
 import { assertDiagnosticsAbsent, assertExact, assertValueAbsent, inProcess } from './helpers/leak-needles.ts';
 import { REGISTRY } from '../src/registry.ts';
-import type { Failure, Present, ToolResult } from '../contracts/kernel.d.mts';
+import type { AbsentReceiptBranch, Failure, ToolResult } from '../contracts/kernel.d.mts';
 
 /** Что сценарий добавляет к вызову callOnce и какой исход ожидает assertExact; ответ службы при успехе и отказе — квитанция (Result, ErrorMessage). */
 type Extra = Omit<CallOnceOptions, 'name'>;
@@ -110,7 +110,7 @@ test('при запрете внутреннего сеанса и при ссы
     const entry = entryOf(op.name);
     const silent = rig({ replies: [xmlReply(op.name, '')] });
     const absent = await silent.run(entry, { ...op.args, sessionRef: silent.openRef() });
-    assert.deepEqual([absent.isError, (absent.structuredContent as Present).mcp.outcome, silent.calls.length], [true, 'unknown', 1], `${op.name}: без квитанции`);
+    assert.deepEqual([absent.isError, (absent.structuredContent as AbsentReceiptBranch).mcp.outcome, silent.calls.length], [true, 'unknown', 1], `${op.name}: без квитанции`);
     const broken = rig({ replies: [faultReply(`сбой ${op.secrets.join(' ')}`)] });
     const failed = await broken.run(entry, { ...op.args, sessionRef: broken.openRef() });
     assert.deepEqual([failed.isError, errorOf(failed).code, errorOf(failed).outcome, broken.calls.length], [true, 'soap_fault', 'unknown', 1], `${op.name}: Fault`);

@@ -27,14 +27,14 @@ type Reply = { readonly result: number; readonly message?: string | undefined; r
 type Op = { readonly name: string; readonly args: (componentKey?: string) => JsonObject; readonly fields: (componentKey?: string) => FieldEntry[]; readonly reply: (reply: Reply) => string };
 /** Параметры вызова сценария: версия SOAP, значение componentKey, ответ и дополнительные флаги. */
 type CallOptions = { readonly version: SoapVersion; readonly componentKey?: string | undefined; readonly reply: Reply; readonly argv?: readonly string[] };
-/** Выдача ответа метода: data — квитанция (StringResult/BaseResult), mcp — служебные сведения; ветка отказа ядра — error. */
-type Sc = CycleFrame['structuredContent'] & { readonly data: { readonly Result: number; readonly Value: string }; readonly mcp: { readonly outcome: string } };
+/** Выдача ответа метода: ветви (успех, отказ службы, отказ ядра) взаимоисключающи, поэтому `data` (квитанция StringResult/BaseResult), `mcp` и `error` необязательны; ветвь сужается при чтении. */
+type Sc = Omit<CycleFrame['structuredContent'], 'data'> & { readonly data?: { readonly Result: number; readonly Value?: string } };
 /** Описание инструмента в tools/list: поля, которые читает проверка. */
 type ToolInfo = { readonly name: string; readonly description: string };
 
 const VERSIONS = ['1.1', '1.2'] as const;
 const opOf = (name: string) => REGISTRY.find((entry) => entry.name === name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть operation
-// `as`: у ответа метода data — квитанция, mcp — служебные сведения; кадр ошибки читается через необязательное error
+// `as`: у ответа метода data — квитанция (при отказе ядра её нет), mcp — служебные сведения; ветви читаются поимённо
 const sc = (frame: CycleFrame) => frame.structuredContent as Sc;
 const CLOSED = Object.freeze({ close: 'closed' });
 const SAFE_TEXT = 'Нет прав на операцию';
@@ -86,31 +86,31 @@ for (const version of VERSIONS) {
           const { run, frame } = await call(op, { version, componentKey, reply: { result, value } });
           assert.equal(run.code, 0, run.stderr);
           assert.ok(!('error' in sc(frame)), `${where}: ошибки выдачи нет`);
-          assert.deepEqual([frame.isError, sc(frame).data.Result, sc(frame).data.Value, sc(frame).mcp], [isError, result, value, mcp], where);
+          assert.deepEqual([frame.isError, sc(frame).data!.Result, sc(frame).data!.Value, sc(frame).mcp], [isError, result, value, mcp], where);
           assert.deepEqual(JSON.parse(frame.content[0].text), sc(frame), `${where}: формы совпадают`);
         }
       }
       // Короткий ключ «17» и код ответа 17: совпадение числа — не повод отказа.
       const same = await call(op, { version, componentKey: '17', reply: { result: 17 } });
-      assert.deepEqual([same.frame.isError, sc(same.frame).data, sc(same.frame).mcp.outcome, 'error' in sc(same.frame)], [true, { Result: 17 }, 'rejected', false], `${op.name}: Result=17, ключ «17»`);
+      assert.deepEqual([same.frame.isError, sc(same.frame).data, sc(same.frame).mcp!.outcome, 'error' in sc(same.frame)], [true, { Result: 17 }, 'rejected', false], `${op.name}: Result=17, ключ «17»`);
       const ok17 = await call(op, { version, componentKey: '17', reply: { result: 0, value: '17' } });
-      assert.deepEqual([ok17.frame.isError, sc(ok17.frame).data.Value, 'error' in sc(ok17.frame)], [undefined, '17', false], `${op.name}: Value «17» при ключе «17»`);
+      assert.deepEqual([ok17.frame.isError, sc(ok17.frame).data!.Value, 'error' in sc(ok17.frame)], [undefined, '17', false], `${op.name}: Value «17» при ключе «17»`);
     });
 
     test(`componentKey (б) ${op.name}, SOAP ${version}: общие правила сохранены — лимит служебного сообщения опускает текст с предупреждением, реквизиты оператора по-прежнему защищены`, async () => {
       // Общий лимит max-service-message-bytes: текст длиннее предела опускается независимо от ключа.
       // `!`: у ответов с опущенным служебным сообщением предупреждение service_message_omitted есть
       const long = await call(op, { version, componentKey: LONG, reply: { result: 17, message: 'ПРЕВЫШЕНИЕ-ПРЕДЕЛА-ДЛИНЫ' }, argv: ['--service-messages=show', '--max-service-message-bytes=8'] });
-      assert.deepEqual([sc(long.frame).data, sc(long.frame).mcp.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: лимит служебного сообщения`);
+      assert.deepEqual([sc(long.frame).data, sc(long.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: лимит служебного сообщения`);
       // Пароль оператора в ErrorMessage (exact — целиком) опускает сообщение, в Value — защитный отказ: ключ сеанса и реквизиты не зависят от componentKey.
       const password = CREDENTIALS.password;
       const message = await call(op, { version, componentKey: LONG, reply: { result: 17, message: password }, argv: ['--credential-reflection=exact'] });
-      assert.deepEqual([sc(message.frame).data, sc(message.frame).mcp.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: пароль оператора в ErrorMessage`);
+      assert.deepEqual([sc(message.frame).data, sc(message.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: пароль оператора в ErrorMessage`);
       const value = await call(op, { version, componentKey: LONG, reply: { result: 0, value: password }, argv: ['--credential-reflection=exact'] });
       assert.deepEqual([value.frame.isError, sc(value.frame).error?.code, 'data' in sc(value.frame)], [true, 'unsafe_output', false], `${op.name}: пароль оператора в Value`);
       // Пароль оператора внутри текста при substring — опускание сообщения; отдельно от ключа.
       const inside = await call(op, { version, componentKey: LONG, reply: { result: 17, message: `x${password}y` }, argv: ['--credential-reflection=substring'] });
-      assert.deepEqual([sc(inside.frame).data, sc(inside.frame).mcp.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: substring`);
+      assert.deepEqual([sc(inside.frame).data, sc(inside.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: substring`);
     });
   }
 }

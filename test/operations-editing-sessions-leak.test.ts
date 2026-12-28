@@ -18,7 +18,7 @@ import type { EditKind } from './helpers/editing-sessions-kit.ts';
  * Успешное открытие: ссылка редактирования под именем аргумента вида, необязательное сообщение службы; `mcp` — исход и предупреждения.
  * `as Opened` в файле: ветвь выдачи следует из сценария теста (успех или отказ службы с данными); `warnings!`: предупреждение о пропущенном сообщении тест ожидает (иначе TypeError, как и раньше).
  */
-type Opened = { readonly data: { readonly personEditRef: string; readonly orgUnitEditRef: string; readonly ErrorMessage?: string }; readonly mcp: { readonly outcome?: string; readonly warnings?: readonly Warning[] } };
+type Opened = { readonly data: { readonly personEditRef?: string; readonly orgUnitEditRef?: string; readonly ErrorMessage?: string }; readonly mcp: { readonly outcome?: string; readonly warnings?: readonly Warning[] } };
 // `!`: во всех `errorOf(...)!` сценарий ожидает отказ (ветвь Failure); без него было бы то же TypeError, как и раньше.
 const whole = (frame: unknown) => JSON.stringify(frame);
 const MODES = [{ credentialReflection: 'exact', serviceMessages: 'show' }, { credentialReflection: 'substring', serviceMessages: 'show' }, { credentialReflection: 'off', serviceMessages: 'show' },
@@ -63,7 +63,7 @@ for (const def of KIND_LIST) {
         const w = await world({ ...mode, replies: [reply] });
         const frame = await w.open(def);
         everywhere(frame, `${def.open}: ${label}`);
-        if (frame.isError === undefined) assert.match((frame.structuredContent as Opened).data[def.refArg], new RegExp(`^${def.prefix}_`), label);
+        if (frame.isError === undefined) assert.match((frame.structuredContent as Opened).data[def.refArg]!, new RegExp(`^${def.prefix}_`), label);
       }
     });
 
@@ -90,7 +90,7 @@ for (const def of KIND_LIST) {
       assert.throws(() => w.kit.refs.resolve(closedRef, def.kind), { code: 'ref_invalid' }, 'ссылка закрыта: ключ остаётся только в наборе защиты');
       const frame = await w.open(def);
       assert.equal(frame.isError, undefined, marker.slice(0, 20));
-      assert.match((frame.structuredContent as Opened).data[def.refArg], new RegExp(`^${def.prefix}_`));
+      assert.match((frame.structuredContent as Opened).data[def.refArg]!, new RegExp(`^${def.prefix}_`));
       assert.ok((frame.structuredContent as Opened).mcp.warnings!.some((warning) => warning.code === 'service_message_omitted') && !('ErrorMessage' in (frame.structuredContent as Opened).data), `закрытый ключ опущен: ${marker.slice(0, 20)}`);
       everywhere(frame, 'закрытый ключ');
     }
@@ -108,7 +108,7 @@ for (const def of KIND_LIST) {
       assert.equal(errorOf(await w.close(def, expiring))!.code, 'ref_expired', 'редактор истёк локально, родитель жив');
       const frame = await w.open(def);
       assert.equal(frame.isError, undefined, marker.slice(0, 20));
-      assert.match((frame.structuredContent as Opened).data[def.refArg], new RegExp(`^${def.prefix}_`));
+      assert.match((frame.structuredContent as Opened).data[def.refArg]!, new RegExp(`^${def.prefix}_`));
       assert.ok((frame.structuredContent as Opened).mcp.warnings!.some((warning) => warning.code === 'service_message_omitted') && !('ErrorMessage' in (frame.structuredContent as Opened).data), `истёкший ключ опущен: ${marker.slice(0, 20)}`);
       everywhere(frame, 'истёкший ключ');
     }
@@ -121,7 +121,7 @@ for (const def of KIND_LIST) {
     for (const marker of markers) {
       const ok = await (await world({ replies: [openEditReply(def.open, { message: marker })] })).open(def);
       assert.equal(ok.isError, undefined, `Result=0: ${marker.slice(0, 24)}`);
-      assert.match((ok.structuredContent as Opened).data[def.refArg], new RegExp(`^${def.prefix}_`), 'подтверждённая ссылка не потеряна');
+      assert.match((ok.structuredContent as Opened).data[def.refArg]!, new RegExp(`^${def.prefix}_`), 'подтверждённая ссылка не потеряна');
       assert.ok((ok.structuredContent as Opened).mcp.warnings!.some((warning) => warning.code === 'service_message_omitted') && !('ErrorMessage' in (ok.structuredContent as Opened).data), `Result=0: сообщение опущено: ${marker.slice(0, 24)}`);
       everywhere(ok, `Result=0 ${marker.slice(0, 24)}`);
       const refused = await (await world({ replies: [openEditReply(def.open, { result: -1, message: marker, value: EDIT_KEYS.first })] })).open(def);
@@ -155,7 +155,7 @@ test('ссылки (ped_/oed_) не содержат ключ редактиро
   for (const def of KIND_LIST) {
     const w = await world({ replies: [openEditReply(def.open, { value: EDIT_KEYS.first })] });
     const frame = await w.open(def);
-    const ref = (frame.structuredContent as Opened).data[def.refArg];
+    const ref = (frame.structuredContent as Opened).data[def.refArg]!;
     assertKeyAbsent(ref, 'ссылка', EDIT_KEYS.first);
     assert.ok(!ref.includes(EDIT_KEYS.first.replaceAll('-', '')) && !ref.toLowerCase().includes(EDIT_KEYS.first.slice(0, 8)), 'ссылка не выводится из ключа');
     const another = await world({ replies: [openEditReply(def.open, { value: EDIT_KEYS.first })] });

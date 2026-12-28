@@ -10,7 +10,7 @@ import type { FixtureReply } from './helpers/soap-fixture.ts';
 /** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
 type Payload = {
   readonly operation?: string; readonly data?: unknown; readonly error?: Failure['error'];
-  readonly mcp?: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[] };
+  readonly mcp?: { readonly close?: string; readonly dataState?: string; readonly outcome?: string; readonly warnings?: readonly Warning[] };
 };
 type InvokeOptions = { contents?: string; target?: FixtureReply; close?: FixtureReply };
 
@@ -66,7 +66,7 @@ for (const name of WRITES) {
       [true, { operation: name, data: refusal, mcp: { close: 'closed', outcome: 'rejected' } }, 3]);
     const absent = await invoke(name, { contents: '' });
     assert.deepEqual([absent.frame.isError, absent.value.operation, absent.value.mcp!.dataState, absent.value.mcp!.outcome, absent.value.mcp!.close,
-      absent.value.mcp!.warnings.map(({ code }) => code), 'data' in absent.value, absent.posts.length],
+      absent.value.mcp!.warnings!.map(({ code }) => code), 'data' in absent.value, absent.posts.length],
     [true, name, 'absent', 'unknown', 'closed', ['receipt_absent'], false, 3]);
     const invalid = await invoke(name, { contents: contentsOf(name, { ...data, Result: 'invalid' }) });
     assert.deepEqual([invalid.frame.isError, invalid.value.error!.code, invalid.value.error!.outcome, 'data' in invalid.value, invalid.posts.length],
@@ -87,7 +87,7 @@ for (const name of WRITES) {
       const refused = await invoke(name, { contents });
       const { ErrorMessage: omitted, ...kept } = clean;
       assert.deepEqual([refused.frame.isError, refused.value.data, refused.value.mcp!.outcome,
-        refused.value.mcp!.warnings.map(({ code }) => code), refused.posts.length], [true, kept, 'rejected', ['service_message_omitted'], 3]);
+        refused.value.mcp!.warnings!.map(({ code }) => code), refused.posts.length], [true, kept, 'rejected', ['service_message_omitted'], 3]);
     }
   });
 }
@@ -103,7 +103,7 @@ for (const name of ['AddPersonScheduleFix', 'CreateWorktimeSchedule'] as const) 
       if (code === 0) {
         assert.deepEqual([broken.value.error!.code, broken.value.error!.outcome, 'data' in broken.value], ['xml_invalid', 'executed_unreadable', false]);
       } else {
-        assert.deepEqual([broken.value.data, broken.value.mcp!.outcome, broken.value.mcp!.warnings.map(({ code }) => code)],
+        assert.deepEqual([broken.value.data, broken.value.mcp!.outcome, broken.value.mcp!.warnings!.map(({ code }) => code)],
           [{ Result: code, ErrorMessage: '' }, 'rejected', ['service_result_omitted']]);
       }
     }
@@ -131,7 +131,7 @@ for (const name of ['SavePersonScheduleFix', 'DeletePersonScheduleFix'] as const
       ['Value', [['SessionID', KEY.toUpperCase()], ...Object.entries(data.Value)]]]))
       .replace(`<${root}>`, `<${root} xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="SessionResult">`);
     const out = await invoke(name, { contents });
-    assert.deepEqual([out.frame.isError, out.value.data, out.value.mcp!.warnings.map(({ code }) => code), out.posts.length],
+    assert.deepEqual([out.frame.isError, out.value.data, out.value.mcp!.warnings!.map(({ code }) => code), out.posts.length],
       [undefined, { $type: 'SessionResult', ...data }, ['service_key_omitted'], 3]);
   });
 

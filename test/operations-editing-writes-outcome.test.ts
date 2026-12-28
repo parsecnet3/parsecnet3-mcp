@@ -24,9 +24,9 @@ type Data = { readonly Result: number; readonly ErrorMessage?: string };
 type Tree = { readonly name: { readonly local: string }; readonly text: string; readonly children: readonly Tree[] };
 type Payload = { readonly data: { readonly Value: Tree }; readonly mcp: { readonly warnings?: readonly Warning[] } };
 // `!`: во всех `errorOf(...)!` сценарий ожидает отказ (ветвь Failure), `warnings!` — предупреждение тест ожидает, `limit!` — у ошибки предела он есть; без них было бы то же TypeError, как и раньше.
-// `as`: ветвь выдачи (с `mcp` и `data`) следует из сценария теста.
-const mcpOf = (frame: ToolResult) => (frame.structuredContent as { mcp: Mcp }).mcp;
-const dataOf = (frame: ToolResult) => (frame.structuredContent as { data: Data }).data;
+// `as`: ветви выдачи взаимоисключающи (у ошибки ядра и пропуска результата `mcp`/`data` нет), поэтому поля необязательны и читаются через `!` там, где сценарий ожидает ветвь.
+const mcpOf = (frame: ToolResult) => (frame.structuredContent as { mcp?: Mcp }).mcp;
+const dataOf = (frame: ToolResult) => (frame.structuredContent as { data?: Data }).data;
 const faultReply = (version: SoapVersion = '1.1') => ({ status: 500, body: fault({ version, text: 'SYNTH-FAULT-TEXT' }), contentType: version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8' });
 const PHOTO_ARGS = (name: EditWriteName) => MINIMAL[name].args;
 
@@ -36,15 +36,15 @@ for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
   test(`${name}: Result=-1 с ErrorMessage, Result=1 и лексика Result (+007, " 7 ", 007) — отказ службы (isError, rejected, точные Result и текст); один POST; ссылка редактирования ЖИВА (отказ ссылку не расходует)`, async () => {
     const refused = await prepare(name, { replies: [consumerReply(name, { result: -1, message: 'нет прав' })] });
     const frame = await refused.call(MINIMAL[name].args);
-    assert.deepEqual([frame.isError, mcpOf(frame).outcome, dataOf(frame), refused.sent(), refused.alive()], [true, 'rejected', { Result: -1, ErrorMessage: 'нет прав' }, 1, true]);
+    assert.deepEqual([frame.isError, mcpOf(frame)!.outcome, dataOf(frame), refused.sent(), refused.alive()], [true, 'rejected', { Result: -1, ErrorMessage: 'нет прав' }, 1, true]);
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
     const reserved = await prepare(name, { replies: [consumerReply(name, { result: 1 })] });
     const second = await reserved.call(MINIMAL[name].args);
-    assert.deepEqual([second.isError, mcpOf(second).outcome, dataOf(second).Result, reserved.alive()], [true, 'rejected', 1, true], 'значения >0 — тоже отказ, а не «документированный код»');
+    assert.deepEqual([second.isError, mcpOf(second)!.outcome, dataOf(second)!.Result, reserved.alive()], [true, 'rejected', 1, true], 'значения >0 — тоже отказ, а не «документированный код»');
     for (const lexical of ['+007', ' 7 ', '007']) {
       const padded = await prepare(name, { replies: [consumerReply(name, { result: lexical })] });
       const out = await padded.call(MINIMAL[name].args);
-      assert.deepEqual([out.isError, dataOf(out).Result, padded.alive()], [true, 7, true], `Result ${JSON.stringify(lexical)}`);
+      assert.deepEqual([out.isError, dataOf(out)!.Result, padded.alive()], [true, 7, true], `Result ${JSON.stringify(lexical)}`);
     }
     // после отказа ссылкой можно воспользоваться снова — вторая попытка по воле пользователя уходит и подтверждается (потребляет там, где consume)
     const retry = await prepare(name, { replies: [consumerReply(name, { result: -1 }), consumerReply(name)] });
@@ -60,7 +60,7 @@ for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
   test(`${name}: пропуск результата — ответ без элемента результата: isError, unknown, dataState=absent, receipt_absent, data нет, ссылка ЖИВА; квитанция повреждена (nil, нет Result, не число, неизвестный xsi:type) — bad_receipt/unknown, ссылка ЖИВА, один POST`, async () => {
     const absent = await prepare(name, { replies: [xmlReply(name, '')] });
     const frame = await absent.call(MINIMAL[name].args);
-    assert.deepEqual([frame.isError, mcpOf(frame).outcome, mcpOf(frame).dataState, mcpOf(frame).warnings!.map((w) => w.code), 'data' in frame.structuredContent, absent.sent(), absent.alive()], [true, 'unknown', 'absent', ['receipt_absent'], false, 1, true]);
+    assert.deepEqual([frame.isError, mcpOf(frame)!.outcome, mcpOf(frame)!.dataState, mcpOf(frame)!.warnings!.map((w) => w.code), 'data' in frame.structuredContent, absent.sent(), absent.alive()], [true, 'unknown', 'absent', ['receipt_absent'], false, 1, true]);
     const typed = `<${name}Result xmlns:i="${XSI}" i:type="НетТакогоТипа"><Result>0</Result></${name}Result>`;
     for (const contents of [`<${name}Result xmlns:i="${XSI}" i:nil="true"/>`, `<${name}Result><ErrorMessage>x</ErrorMessage></${name}Result>`, `<${name}Result><Result>abc</Result></${name}Result>`, `<${name}Result><Result></Result></${name}Result>`,
       `<${name}Result><Result>1.5</Result></${name}Result>`, typed]) {
@@ -274,7 +274,7 @@ for (const version of ['1.1', '1.2'] as const) {
       const frame = await p.call(MINIMAL[name].args);
       const expected = { Result: -1, ...(keep ? { ErrorMessage: message } : {}) };
       assert.deepEqual([frame.isError, mcpOf(frame)?.outcome, dataOf(frame), p.sent(), p.alive()], [true, 'rejected', expected, 1, true], discarded);
-      assert.deepEqual(mcpOf(frame).warnings!.map((w) => w.code), ['service_result_omitted', ...(keep ? [] : ['service_message_omitted'])]);
+      assert.deepEqual(mcpOf(frame)!.warnings!.map((w) => w.code), ['service_result_omitted', ...(keep ? [] : ['service_message_omitted'])]);
       assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
     }
   });
@@ -294,12 +294,12 @@ for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
     const session = await prepare(name, { replies: [consumerReply(name, { type: 'SessionResult', raw: `<Result>0</Result><Value><SessionID>${SESSION_KEY}</SessionID><RootOrgUnitID>${G(2)}</RootOrgUnitID><RootTerritoryID>${G(3)}</RootTerritoryID></Value>` })] });
     const out = await session.call(MINIMAL[name].args);
     assert.equal(out.isError, undefined);
-    assert.ok(mcpOf(out).warnings!.some((warning) => warning.code === 'service_key_omitted'), 'ключ сеанса опущен с предупреждением');
+    assert.ok(mcpOf(out)!.warnings!.some((warning) => warning.code === 'service_key_omitted'), 'ключ сеанса опущен с предупреждением');
     assert.ok(!JSON.stringify(out).includes(SESSION_KEY), 'ключ сеанса службы не выдаётся');
     assert.equal(session.alive(), !session.consume);
     const bad = await prepare(name, { replies: [consumerReply(name, { type: 'StringResult', raw: '<Result>-3</Result><Value>x</Value>' })] });
     const rejected = await bad.call(MINIMAL[name].args);
-    assert.deepEqual([rejected.isError, mcpOf(rejected).outcome, dataOf(rejected).Result, bad.alive()], [true, 'rejected', -3, true]);
+    assert.deepEqual([rejected.isError, mcpOf(rejected)!.outcome, dataOf(rejected)!.Result, bad.alive()], [true, 'rejected', -3, true]);
   });
 }
 
@@ -312,13 +312,13 @@ for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
     const size = frameBytesOf(await sizing.call(MINIMAL[name].args), 7);
     const exact = await prepare(name, { frameBytes: size, replies: [reply(-1)] });
     const kept = await exact.call(MINIMAL[name].args);
-    assert.deepEqual([kept.isError, dataOf(kept).ErrorMessage!.length, mcpOf(kept).warnings], [true, 4000, undefined], 'ровно помещается');
+    assert.deepEqual([kept.isError, dataOf(kept)!.ErrorMessage!.length, mcpOf(kept)!.warnings], [true, 4000, undefined], 'ровно помещается');
     const less = await prepare(name, { frameBytes: size - 1, replies: [reply(-1)] });
     const cut = await less.call(MINIMAL[name].args);
-    assert.deepEqual([cut.isError, mcpOf(cut).outcome, 'ErrorMessage' in dataOf(cut), dataOf(cut).Result, mcpOf(cut).warnings!.map((w) => w.code), less.sent()], [true, 'rejected', false, -1, ['service_message_omitted'], 1]);
+    assert.deepEqual([cut.isError, mcpOf(cut)!.outcome, 'ErrorMessage' in dataOf(cut)!, dataOf(cut)!.Result, mcpOf(cut)!.warnings!.map((w) => w.code), less.sent()], [true, 'rejected', false, -1, ['service_message_omitted'], 1]);
     const confirmed = await prepare(name, { frameBytes: 2048, replies: [reply(0)] });
     const done = await confirmed.call(MINIMAL[name].args);
-    assert.deepEqual([done.isError, dataOf(done), mcpOf(done).warnings!.map((w) => w.code), confirmed.alive()], [undefined, { Result: 0 }, ['service_message_omitted'], !confirmed.consume], 'подтверждённая запись с большим сообщением — успех без текста');
+    assert.deepEqual([done.isError, dataOf(done), mcpOf(done)!.warnings!.map((w) => w.code), confirmed.alive()], [undefined, { Result: 0 }, ['service_message_omitted'], !confirmed.consume], 'подтверждённая запись с большим сообщением — успех без текста');
   });
 }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Failure, JsonObject, Present, ToolResult } from '../contracts/kernel.d.mts';
+import type { JsonObject, ToolResult } from '../contracts/kernel.d.mts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 import { ARGS, CASES, DELETED_GUID, GOLDEN, KEY, METHODS, ZERO, assertClean, contentsOf, opOf, payload } from './helpers/dictionary-reads-kit.ts';
 import type { CaseName } from './helpers/dictionary-reads-kit.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
@@ -14,7 +15,7 @@ const REFLECTED_KEY = KEY.toUpperCase();
 const WARNING = { code: 'response_id_mismatch', message: 'Идентификатор в ответе службы отличается от запрошенного.' };
 
 /** Ветви выдачи взаимоисключающи (успех — `operation`/`data`/`mcp`, отказ — `error`), поэтому все поля необязательны и читаются через `!` в ожидаемой ветви. */
-type Out = Partial<Present> & Partial<Failure>;
+type Out = CycleFrame['structuredContent'] & { readonly operation?: string };
 /** Запись позиции словаря и запись с идентификатором. */
 type Row = Exclude<Extract<(typeof CASES)[CaseName], { element: string }>['data'][number], string | null>;
 type Identified = { readonly ID: string };

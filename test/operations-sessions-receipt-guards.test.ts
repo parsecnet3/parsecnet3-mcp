@@ -30,9 +30,12 @@ const FREE = opOf('GetFreeStockIdentifier');
 const NIL_GROUP = '00000000-0000-0000-0000-000000000000';
 const KEY_ALPHA = SKEYS.alpha;                                       // ключ сеанса: с буквами a–f, регистр различим
 /** Предикат «текст отражает ключ из набора защиты хранилища ссылок» — те же правила сравнения, что у проверки отражения (индекс session-keys). */
-type Mcp = { readonly outcome?: string; readonly close?: string; readonly warnings?: readonly Warning[] };
-/** Выдача с данными: `data` и `mcp` (ветвь определяет проверка); `OpenedView` — ответ открытия сеанса, `ReportView` — открытия отчёта. */
-type View = { readonly data: { readonly Result?: number; readonly ErrorMessage?: string }; readonly mcp: Mcp };
+type Mcp = { readonly outcome?: string; readonly close?: string; readonly dataState?: string; readonly warnings?: readonly Warning[] };
+type Receipt = { readonly Result?: number; readonly ErrorMessage?: string };
+/** Выдача: `data` и `mcp` необязательны (у отказа ядра и пропуска результата их нет); форма `data` — запись квитанции или скаляр (код 0 у ContinueSession), поэтому запись читается приведением в месте чтения. `OpenedView` — ответ открытия сеанса, `ReportView` — открытия отчёта. */
+type View = { readonly data?: Receipt | number; readonly mcp?: Mcp };
+/** Выдача с записью квитанции в `data` (отказ или успех открывателей); читается там, где сценарий ожидает запись. */
+type RecordView = { readonly data?: Receipt; readonly mcp?: Mcp };
 type OpenedView = { readonly data: { readonly Value: { readonly sessionRef: string } } };
 type ReportView = { readonly data: { readonly reportRef: string } };
 const protectedHits = (refs: RefStore) => { const index = createKeyIndex(); index.add(refs.protectedKeyProofs().map(openKeyProof)); return index.hits; };
@@ -91,7 +94,7 @@ test('квитанция: ContinueSession подтверждается и про
     valid.clock.advance(500);
     assert.equal(usable(valid, ref), true, `SOAP ${version}: контроль — полная обёртка продлевает`);
     const rejected = await valid.run(CONTINUE, { sessionRef: ref });
-    assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp.outcome], [true, 'rejected'], `SOAP ${version}: контроль — корректный -1 остаётся rejected`);
+    assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp!.outcome], [true, 'rejected'], `SOAP ${version}: контроль — корректный -1 остаётся rejected`);
   }
 });
 
@@ -141,7 +144,7 @@ test('квитанция открывателей: открыватели (OpenS
       const good = sessionRig({ version, replies: [xmlReply(op, body(op, 0), version), xmlReply(op, `<${op}Result><Result>-1</Result></${op}Result>`, version)] });
       assert.match(((await good.run(opOf(op), args)).structuredContent as OpenedView).data.Value.sessionRef, /^ses_/, `${op}: корректное открытие`);
       const rejected = await good.run(opOf(op), args);
-      assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp.outcome], [true, 'rejected'], `${op}: корректный отказ`);
+      assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp!.outcome], [true, 'rejected'], `${op}: корректный отказ`);
     }
     // Открыватель отчёта (S2, синтетический реестр): та же граница.
     const reportOk = `<OpenEventHistorySessionResult><Result>0</Result><Value>${SKEYS.report}</Value></OpenEventHistorySessionResult>`;
@@ -178,7 +181,7 @@ test('квитанция открывателей: при повреждённо
         assert.equal(kit.refs.protectedKeyProofs().length, 1, `${op} SOAP ${version}: ${label}: ключ в наборе защиты`);
         assert.equal(protectedHits(kit.refs)(KEY_ALPHA.toUpperCase()), true, `${op} SOAP ${version}: ${label}: набор защиты узнаёт ключ`);
         const next = await kit.run(opOf(op), args);
-        assert.deepEqual([next.isError, (next.structuredContent as View).mcp.outcome, 'ErrorMessage' in (next.structuredContent as View).data], [true, 'rejected', false], `${op} SOAP ${version}: ${label}: ErrorMessage следующего кадра опущен`);
+        assert.deepEqual([next.isError, (next.structuredContent as View).mcp!.outcome, 'ErrorMessage' in (next.structuredContent as RecordView).data!], [true, 'rejected', false], `${op} SOAP ${version}: ${label}: ErrorMessage следующего кадра опущен`);
         assertKeyAbsent(wholeText(next), `${op} SOAP ${version}: ${label}: следующий кадр`, KEY_ALPHA);
       }
     }
@@ -192,7 +195,7 @@ test('квитанция открывателей: при повреждённо
       const first = await kit.run(SYN_S2_OPEN, { sessionRef: ref });
       assert.deepEqual([errorOf(first).code, errorOf(first).outcome, kit.calls.length], ['bad_receipt', 'unknown', 1], `отчёт SOAP ${version}: ${label}`);
       const next = await kit.run(SYN_S2_OPEN, { sessionRef: ref });
-      assert.deepEqual([next.isError, (next.structuredContent as View).mcp.outcome, 'ErrorMessage' in (next.structuredContent as View).data], [true, 'rejected', false], `отчёт SOAP ${version}: ${label}: следующий кадр`);
+      assert.deepEqual([next.isError, (next.structuredContent as View).mcp!.outcome, 'ErrorMessage' in (next.structuredContent as RecordView).data!], [true, 'rejected', false], `отчёт SOAP ${version}: ${label}: следующий кадр`);
       assertKeyAbsent(wholeText(next), `отчёт ${label}: следующий кадр`, SKEYS.report);
     }
     // Неоднозначный ключ (дважды SessionID) защитой не становится: набор не растёт, исход прежний.
@@ -222,7 +225,7 @@ test('квитанция: тот же атрибут на кодах OpenSession
     const good = sessionRig({ version, replies: [reply(`<OpenSessionResult><Result>0</Result>${value}</OpenSessionResult>`, version), reply('<OpenSessionResult><Result>-1</Result></OpenSessionResult>', version)] });
     assert.match(((await good.run(OPEN, {})).structuredContent as OpenedView).data.Value.sessionRef, /^ses_/, `SOAP ${version}: корректное открытие`);
     const rejected = await good.run(OPEN, {});
-    assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp.outcome], [true, 'rejected'], `SOAP ${version}: корректный отказ -1`);
+    assert.deepEqual([rejected.isError, (rejected.structuredContent as View).mcp!.outcome], [true, 'rejected'], `SOAP ${version}: корректный отказ -1`);
   }
 });
 
@@ -264,10 +267,10 @@ test('эхо реквизитов: у OpenSession и OpenSessionWithInLocale э�
         for (const [form, message] of [...echoes, ['безобидный', harmless]] as const) {
           const frame = await sessionRig({ credentials: AWKWARD, credentialReflection, serviceMessages, replies: [openReply({ method: name, result: -1, message: escapeXml(message), value: null })] }).run(opOf(name), args);
           const label = `${name} ${credentialReflection}/${serviceMessages} «${form}»`;
-          assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).data.Result], [true, 'rejected', -1], `${label}: отказ службы с точным Result`);
+          assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp!.outcome, (frame.structuredContent as RecordView).data!.Result], [true, 'rejected', -1], `${label}: отказ службы с точным Result`);
           const shown = message === harmless && serviceMessages === 'show';
-          assert.equal('ErrorMessage' in (frame.structuredContent as View).data, shown, `${label}: ErrorMessage ${shown ? 'выдаётся' : 'опущен'}`);
-          if (message !== harmless && serviceMessages === 'show') assert.ok((frame.structuredContent as View).mcp.warnings!.some((warning) => warning.code === 'service_message_omitted'), `${label}: предупреждение об опускании`);
+          assert.equal('ErrorMessage' in (frame.structuredContent as RecordView).data!, shown, `${label}: ErrorMessage ${shown ? 'выдаётся' : 'опущен'}`);
+          if (message !== harmless && serviceMessages === 'show') assert.ok((frame.structuredContent as View).mcp!.warnings!.some((warning) => warning.code === 'service_message_omitted'), `${label}: предупреждение об опускании`);
           assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent), `${label}: content.text — тот же structuredContent`);
           for (const secret of [AWKWARD.password, AWKWARD.username]) {
             assertValueAbsent(JSON.stringify(frame.structuredContent), `${label}: structuredContent`, secret);
@@ -286,7 +289,7 @@ test('эхо реквизитов по настоящему stdio: эхо пар
       const argv = [CATALOG_FLAG, '--allow-insecure-http', `--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`, `--allow-rule=name:${name}`, `--credential-reflection=${mode}`];
       const run = await runKernel({ argv, messages: [toolCall(2, name, args)], fixture: { replies: [openReply({ method: name, result: -1, message, value: null })] } });
       const frame = resultOf(run) as CycleFrame;   // `as`: форма `result` ответа `tools/call` — CycleFrame (как в callOnce); `!`: у отказа службы блок mcp есть
-      assert.deepEqual([frame.isError, frame.structuredContent.mcp!.outcome, (frame.structuredContent.data as View['data']).Result, run.posts.length], [true, 'rejected', -1, 1], `${name} ${mode}`);
+      assert.deepEqual([frame.isError, frame.structuredContent.mcp!.outcome, (frame.structuredContent.data as Receipt).Result, run.posts.length], [true, 'rejected', -1, 1], `${name} ${mode}`);
       for (const secret of [CREDENTIALS.password, CREDENTIALS.username]) {
         assertValueAbsent(JSON.stringify(frame), `${name} ${mode}: кадр`, secret);
         assertValueAbsent(run.stderr, `${name} ${mode}: stderr`, secret);
@@ -304,7 +307,7 @@ test('набор защиты: ключ сеанса остаётся защищ
   for (const [advance, label] of [[900, '900 мс'], [200, '1100 мс']] as const) {
     kit.clock.advance(advance);
     const frame = await kit.run(OPEN, {});
-    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp.outcome, 'ErrorMessage' in (frame.structuredContent as View).data], [true, 'rejected', false], `${label}: ErrorMessage с эхо ключа опущен`);
+    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp!.outcome, 'ErrorMessage' in (frame.structuredContent as RecordView).data!], [true, 'rejected', false], `${label}: ErrorMessage с эхо ключа опущен`);
     assertKeyAbsent(wholeText(frame), label, SKEYS.session);
   }
   assert.equal(expiredCode(kit, ref), 'ref_expired', 'истёкшая ссылка по-прежнему отвергается');
@@ -390,9 +393,9 @@ test('внутренний вход: ключ внутреннего сеанс�
   const lost = sessionRig({ maxProtectedKeys: 4, internalSession: 'allow', replies: [openReply(), ...read(closeReply(undefined, '<Unexpected/>')), openReply({ result: -1, message: `эхо ${SKEYS.second}`, value: null })] });
   await lost.run(OPEN, {});
   const unconfirmed = await lost.run(FREE, { expectedAccessGroupID: NIL_GROUP });
-  assert.equal((unconfirmed.structuredContent as View).mcp.close, 'unconfirmed', 'закрытие внутреннего сеанса не подтверждено');
+  assert.equal((unconfirmed.structuredContent as View).mcp!.close, 'unconfirmed', 'закрытие внутреннего сеанса не подтверждено');
   const echoed = await lost.run(OPEN, {});
-  assert.deepEqual([echoed.isError, 'ErrorMessage' in (echoed.structuredContent as View).data], [true, false], 'эхо ключа неподтверждённо закрытого внутреннего сеанса опущено');
+  assert.deepEqual([echoed.isError, 'ErrorMessage' in (echoed.structuredContent as RecordView).data!], [true, false], 'эхо ключа неподтверждённо закрытого внутреннего сеанса опущено');
   assertKeyAbsent(wholeText(echoed), 'эхо ключа внутреннего сеанса', SKEYS.second);
   const tight = sessionRig({ maxProtectedKeys: 2, internalSession: 'allow', replies: [openReply(), ...read(closeReply(undefined, '<Unexpected/>')), openReply({ key: SKEYS.report })] });
   await tight.run(OPEN, {});

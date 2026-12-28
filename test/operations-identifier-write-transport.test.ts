@@ -17,7 +17,7 @@ import type { OpDef } from './helpers/identifier-write-ops.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { FixtureRun } from './helpers/integ-run.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
-import type { Failure, JsonObject, Present, SoapVersion, Warning } from '../contracts/kernel.d.mts';
+import type { AbsentReceiptBranch, Failure, JsonObject, SoapVersion, Warning } from '../contracts/kernel.d.mts';
 
 /** Квитанция StringResult (и её производного) в `data`; `mcp` — служебный блок выдачи (у внутреннего цикла — с `close`). */
 type Receipt = { readonly Result: number; readonly ErrorMessage: string; readonly $type: string; readonly Value: string };
@@ -293,7 +293,7 @@ test('sessionRef: без квитанции (ответ без …Result) и Fau
   for (const op of OPS) {
     const silent = rig({ replies: [xmlReply(op.name, '')] });
     const absent = await silent.run(entryOf(op.name), { ...op.args, sessionRef: silent.openRef() });
-    assert.deepEqual([absent.isError, (absent.structuredContent as Present).mcp.outcome, silent.calls.length], [true, 'unknown', 1], op.name);
+    assert.deepEqual([absent.isError, (absent.structuredContent as AbsentReceiptBranch).mcp.outcome, silent.calls.length], [true, 'unknown', 1], op.name);
     const broken = rig({ replies: [{ status: 500, body: fault({ text: FAULT_TEXT }), contentType: 'text/xml; charset=utf-8' }] });
     const failed = await broken.run(entryOf(op.name), { ...op.args, sessionRef: broken.openRef() });
     assert.deepEqual([failed.isError, (failed.structuredContent as Failure).error.code, (failed.structuredContent as Failure).error.outcome, broken.calls.length], [true, 'soap_fault', 'unknown', 1], op.name);

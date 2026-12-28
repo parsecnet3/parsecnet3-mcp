@@ -39,7 +39,7 @@ type ListedTool = { readonly name: string; readonly description: string };
 type Declared = RegistryEntry & { readonly operation: Operation };
 const opOf = (name: string) => REGISTRY.find((entry) => entry.name === name)!.operation!;   // `!`: имя взято из реестра, у всех записей есть operation
 const sc = (frame: Framed) => frame.structuredContent as Content;   // `as`: структурированный результат — запись выдачи; ветви различаются полями
-const dataOf = (frame: Framed) => sc(frame).data as Receipt;   // `as`: у ветвей с данными это запись; при её отсутствии чтение поля падает TypeError, как и раньше
+const dataOf = (frame: Framed) => sc(frame).data as Receipt | undefined;   // `as`: у ветвей с данными это запись; у ошибки ядра и пустой квитанции данных нет — поле читается через `!` только в ветви с данными
 /** Успех «в данных нет предупреждений ядра»: в mcp только состояние закрытия внутреннего сеанса. */
 const CLOSED = Object.freeze({ close: 'closed' });
 const hasMessage = (frame: Framed) => 'ErrorMessage' in (dataOf(frame) ?? {});
@@ -89,8 +89,8 @@ for (const version of VERSIONS) {
         const label = `${op.name} ${type} Result=${result}`;
         assert.equal(run.code, 0, run.stderr);
         assert.ok(!('error' in sc(frame)), `${label}: отказа выдачи нет`);
-        assert.deepEqual([frame.isError, dataOf(frame).$type, dataOf(frame).Result, sc(frame).mcp!.outcome], [result === 0 ? undefined : true, type, result, result === 0 ? undefined : 'rejected'], label);
-        assert.deepEqual(type === 'ObjectResult' ? dataOf(frame).Value : { lexical: dataOf(frame).Value }, { ...(type === 'ObjectResult' ? { type: 'xs:string' } : {}), lexical: value }, `${label}: Value как пришёл`);
+        assert.deepEqual([frame.isError, dataOf(frame)!.$type, dataOf(frame)!.Result, sc(frame).mcp!.outcome], [result === 0 ? undefined : true, type, result, result === 0 ? undefined : 'rejected'], label);
+        assert.deepEqual(type === 'ObjectResult' ? dataOf(frame)!.Value : { lexical: dataOf(frame)!.Value }, { ...(type === 'ObjectResult' ? { type: 'xs:string' } : {}), lexical: value }, `${label}: Value как пришёл`);
         assert.equal(run.posts.length, 3, `${label}: запись не повторяется`);
         assertForms(frame as ToolResult, label);
       }
@@ -272,8 +272,8 @@ test('license-register (6) любое значение componentKey (оба им
       const { run, frame } = await refusal(op, message, { version, componentKey: key });
       const label = `${op.name} ${version}: ключ ${[...key].length} точек, сообщение ${[...message].length} точек`;
       assert.equal(run.code, 0, run.stderr);
-      assert.deepEqual([hasMessage(frame), dataOf(frame).Result, sc(frame).mcp!.outcome, sc(frame).mcp!.warnings], [true, 17, 'rejected', undefined], label);
-      assert.equal(dataOf(frame).ErrorMessage, message, `${label}: выдано как пришло`);
+      assert.deepEqual([hasMessage(frame), dataOf(frame)!.Result, sc(frame).mcp!.outcome, sc(frame).mcp!.warnings], [true, 17, 'rejected', undefined], label);
+      assert.equal(dataOf(frame)!.ErrorMessage, message, `${label}: выдано как пришло`);
     }
     // Пропуск аргумента: то же поведение, сообщение выдаётся.
     const missing = await refusal(op, SAFE_TEXT, { version, args: op.args(undefined) });
@@ -296,7 +296,7 @@ test('license-register (6) режим --credential-reflection на componentKey 
     const argv = [`--credential-reflection=${mode}`];
     const label = `${op.name} ${version} ${mode}`;
     const message = await refusal(op, `(${LONG})`, { version, argv });
-    assert.deepEqual([hasMessage(message.frame), dataOf(message.frame).Result, sc(message.frame).mcp!.warnings], [true, 17, undefined], `${label}: ErrorMessage`);
+    assert.deepEqual([hasMessage(message.frame), dataOf(message.frame)!.Result, sc(message.frame).mcp!.warnings], [true, 17, undefined], `${label}: ErrorMessage`);
     const value = await callLicenseRegister(op, { version, argv, contents: receiptXml(op.name, { result: 0, type: 'StringResult', value: LONG }) });
     assert.deepEqual([value.frame.isError, sc(value.frame).data], [undefined, { $type: 'StringResult', Result: 0, Value: LONG }], `${label}: Value`);
     const hidden = await callLicenseRegister(op, { version, argv: [...argv, '--service-messages=hide'], contents: receiptXml(op.name, { result: 0, message: `(${LONG})`, type: 'StringResult', value: `(${LONG})` }) });
@@ -360,8 +360,8 @@ test('license-register (7) MCP не добавляет componentKey в отве�
     }
     // Служба вернула ключ: он выдан как данные службы, но не попал в stderr и в поля входа.
     const echoed = await callLicenseRegister(op, { version, contents: receiptXml(op.name, { result: 17, message: LONG, type: 'StringResult', value: LONG }) });
-    assert.deepEqual([dataOf(echoed.frame).ErrorMessage, dataOf(echoed.frame).Value], [LONG, LONG], `${op.name}: ответ службы выдан`);
-    assert.ok(!('componentKey' in dataOf(echoed.frame)) && !('args' in sc(echoed.frame)), 'вход не возвращается полем');
+    assert.deepEqual([dataOf(echoed.frame)!.ErrorMessage, dataOf(echoed.frame)!.Value], [LONG, LONG], `${op.name}: ответ службы выдан`);
+    assert.ok(!('componentKey' in dataOf(echoed.frame)!) && !('args' in sc(echoed.frame)), 'вход не возвращается полем');
     assert.ok(!echoed.run.stderr.includes(LONG), 'в stderr значения нет');
   }
   const { value } = await withServer({ argv: [...S1_ARGV, '--allow-rule=name:LicenseRegisterServer', '--allow-rule=name:LicenseRegisterFeatureObject'], replies: [] }, ({ listTools }) => listTools() as Promise<ListedTool[]>);

@@ -212,8 +212,8 @@ test('значения топологии и оборудования (NAME, DES
 
 // ───────────── ссылка сеанса: один POST ─────────────
 
-// `as`: у кадров этих сценариев есть `mcp` и `error`; иначе TypeError, как и раньше.
-const frameOf = (result: Frame) => result.structuredContent as Required<Frame['structuredContent']>;
+// Ветви (успех, отказ) взаимоисключающи: `mcp` и `error` необязательны и читаются через `!` там, где сценарий ожидает ветвь.
+const frameOf = (result: Frame) => result.structuredContent;
 for (const version of ['1.1', '1.2'] as const) {
   test(`SOAP ${version}: sessionRef — ровно один POST метода с ключом сеанса на месте sessionID, внутренний вход и закрытие не вызываются, ключ в выдаче нет; четыре операции`, async () => {
     for (const { name, args, fields, ok } of OPS) {
@@ -223,7 +223,7 @@ for (const version of ['1.1', '1.2'] as const) {
       assert.equal(kit.calls.length, 1, `${name}: один POST`);
       assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), xmlRequest({ version, method: name, fields: [['sessionID', EXPLICIT_SESSION], ...fields] }), `${name}: тело`);
       assert.deepEqual(kit.calls.map((call) => call.options.phase), ['method']);
-      assert.equal(frameOf(result).mcp.close, undefined, 'внутреннего цикла не было — поля close нет');
+      assert.equal(frameOf(result).mcp!.close, undefined, 'внутреннего цикла не было — поля close нет');
       assert.ok(!JSON.stringify(result).includes(EXPLICIT_SESSION), 'ключ сеанса не выдаётся');
     }
   });
@@ -237,7 +237,7 @@ test('sessionRef: ключ сеанса ссылки в данных ответ�
   for (const { name, args } of OPS) {
     const kit = rig({ replies: [xmlReply(name, replies[name])] });
     const result = await kit.run(entryOf(name), { ...args, sessionRef: kit.openRef() });
-    assert.deepEqual([result.isError, frameOf(result).error.code, 'data' in frameOf(result), kit.calls.length], [true, 'unsafe_output', false, 1], name);
+    assert.deepEqual([result.isError, frameOf(result).error!.code, 'data' in frameOf(result), kit.calls.length], [true, 'unsafe_output', false, 1], name);
     assert.ok(!JSON.stringify(result).toLowerCase().includes(EXPLICIT_SESSION), name);
   }
 });
@@ -260,15 +260,15 @@ test('sessionRef: чужая и просроченная ссылка — ref_in
     const entry = entryOf(name);
     const kit = rig({ replies: [xmlReply(name, '')] });
     const foreign = await kit.run(entry, { ...args, sessionRef: 'ref_чужая' });
-    assert.deepEqual([foreign.isError, frameOf(foreign).error.code, frameOf(foreign).error.outcome, frameOf(foreign).error.closeState], [true, 'ref_invalid', null, 'not_attempted'], name);
+    assert.deepEqual([foreign.isError, frameOf(foreign).error!.code, frameOf(foreign).error!.outcome, frameOf(foreign).error!.closeState], [true, 'ref_invalid', null, 'not_attempted'], name);
     const live = kit.openRef();
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
     const expired = await kit.run(entry, { ...args, sessionRef: live });
-    assert.deepEqual([frameOf(expired).error.code, frameOf(expired).error.outcome], ['ref_expired', null], name);
+    assert.deepEqual([frameOf(expired).error!.code, frameOf(expired).error!.outcome], ['ref_expired', null], name);
     assert.equal(kit.calls.length, 0, `${name}: ни одного POST (в том числе внутреннего входа)`);
     const denied = rig({ internalSession: 'deny', replies: [] });
     const refused = await denied.run(entry, args);
-    assert.deepEqual([frameOf(refused).error.code, frameOf(refused).error.outcome, denied.calls.length], ['internal_session_denied', null, 0], name);
+    assert.deepEqual([frameOf(refused).error!.code, frameOf(refused).error!.outcome, denied.calls.length], ['internal_session_denied', null, 0], name);
   }
 });
 

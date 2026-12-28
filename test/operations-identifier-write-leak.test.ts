@@ -14,7 +14,7 @@ import type { OpDef } from './helpers/identifier-write-ops.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { RpcMessage } from './helpers/integ-run.ts';
 import type { FrameLike, RunLike } from './helpers/leak-needles.ts';
-import type { Failure, JsonObject, Present, SoapVersion, ToolResult } from '../contracts/kernel.d.mts';
+import type { AbsentReceiptBranch, Failure, JsonObject, SoapVersion, ToolResult } from '../contracts/kernel.d.mts';
 
 /** Что сценарий добавляет к вызову callOnce (аргументы заданы всегда) и какой исход ожидает assertExact; результат — { run, frame }; квитанция службы в `data`. */
 type Extra = Omit<CallOnceOptions, 'name'> & { args: JsonObject };
@@ -275,7 +275,7 @@ test('значения запроса при ссылке сеанса (rig, о�
     const { secrets, args } = specOf(op);
     const silent = rig({ replies: [xmlReply(op.name, '')] });
     const absent = await silent.run(entryOf(op.name), { ...args, sessionRef: silent.openRef() });
-    assert.deepEqual([absent.isError, (absent.structuredContent as Present).mcp.outcome, silent.calls.length], [true, 'unknown', 1], `${op.name}: без квитанции`);
+    assert.deepEqual([absent.isError, (absent.structuredContent as AbsentReceiptBranch).mcp.outcome, silent.calls.length], [true, 'unknown', 1], `${op.name}: без квитанции`);
     const broken = rig({ replies: [faultReply(`сбой ${secrets.join(' ')}`)] });
     const failed = await broken.run(entryOf(op.name), { ...args, sessionRef: broken.openRef() });
     assert.deepEqual([failed.isError, (failed.structuredContent as Failure).error.code, (failed.structuredContent as Failure).error.outcome, broken.calls.length], [true, 'soap_fault', 'unknown', 1], `${op.name}: Fault`);

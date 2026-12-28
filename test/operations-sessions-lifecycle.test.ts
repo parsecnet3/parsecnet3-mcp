@@ -19,11 +19,11 @@ const CLOSE = opOf('CloseSession');
 const FREE = opOf('GetFreeStockIdentifier');
 const NIL_GROUP = '00000000-0000-0000-0000-000000000000';
 type Mcp = { readonly outcome?: string; readonly dataState?: string; readonly warnings?: readonly Warning[] };
-/** Выдача с данными: `data` и `mcp` (ветвь определяет проверка); `sessionRef` и `reportRef` — поля данных открывателей. */
-type View = { readonly data: Json; readonly mcp: Mcp };
+/** Выдача: `data` и `mcp` необязательны (у закрытия данных нет, у отказа ядра нет обоих); ветвь сужается при чтении. */
+type View = { readonly data?: Json; readonly mcp?: Mcp };
 type Opened = { readonly data: { readonly Value: { readonly sessionRef: string } } };
 type Reported = { readonly data: { readonly reportRef: string } };
-// `as`: у отказа в `structuredContent` есть `error` (ветвь Failure), у выдачи — `data` и `mcp`; проверки читают только поля своей ветви (иначе TypeError, как и раньше).
+// `as`: у отказа ядра в `structuredContent` есть `error` (ветвь Failure), у выдачи — `mcp` и, не всегда, `data`; проверки читают поля своей ветви через `!` (иначе TypeError, как и раньше).
 const errorOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as Failure).error;
 const outcomeOf = (frame: { readonly structuredContent: object }) => (errorOf(frame) ?? (frame.structuredContent as View).mcp).outcome;
 const faultReply = { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' };
@@ -51,7 +51,7 @@ test('ContinueSession: коды по WSDL — -1 документированн�
     const kit = sessionRig({ replies: [continueReply(undefined, '1.1', `<ContinueSessionResult>${text}</ContinueSessionResult>`)] });
     const ref = kit.openRef();
     const frame = await kit.run(CONTINUE, { sessionRef: ref });
-    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).data, 'error' in frame.structuredContent, kit.calls.length], [outcome === undefined ? undefined : true, outcome, value, false, 1], JSON.stringify(text));
+    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp!.outcome, (frame.structuredContent as View).data, 'error' in frame.structuredContent, kit.calls.length], [outcome === undefined ? undefined : true, outcome, value, false, 1], JSON.stringify(text));
     assert.ok(usable(kit, ref), `${JSON.stringify(text)}: ссылка сохранена`);
   }
 });
@@ -108,7 +108,7 @@ test('CloseSession: тело запроса в обеих версиях SOAP; �
     const kit = sessionRig({ version, replies: [closeReply(version)] });
     const ref = kit.openRef();
     const frame = await kit.run(CLOSE, { sessionRef: ref });
-    assert.deepEqual([frame.isError, 'data' in frame.structuredContent, (frame.structuredContent as View).mcp.dataState, (frame.structuredContent as View).mcp.warnings!.map((warning) => warning.code), kit.calls.length], [undefined, false, 'absent', ['child_resources_may_remain'], 1], `SOAP ${version}`);
+    assert.deepEqual([frame.isError, 'data' in frame.structuredContent, (frame.structuredContent as View).mcp!.dataState, (frame.structuredContent as View).mcp!.warnings!.map((warning) => warning.code), kit.calls.length], [undefined, false, 'absent', ['child_resources_may_remain'], 1], `SOAP ${version}`);
     assert.equal(bodyOf(kit), request({ version, method: 'CloseSession', fields: [['sessionID', SKEYS.session]] }), `SOAP ${version}: тело`);
     assert.equal(usable(kit, ref), false, 'ссылка закрыта');
   }
@@ -209,7 +209,7 @@ test('закрытие сеанса при ЗАВЕДОМО живом отчё�
   const closed = await kit.run(CLOSE, { sessionRef });
   assert.equal(closed.isError, undefined, 'закрытие родителя не блокируется живым ребёнком');
   assert.equal(kit.calls.length, before + 1, 'один POST CloseSession');
-  assert.ok((closed.structuredContent as View).mcp.warnings!.some((warning) => warning.code === 'child_resources_may_remain'), 'предупреждение о дочерних ресурсах');
+  assert.ok((closed.structuredContent as View).mcp!.warnings!.some((warning) => warning.code === 'child_resources_may_remain'), 'предупреждение о дочерних ресурсах');
   const afterClose = kit.calls.length;
   const staleChild = await kit.run(SYN_S2_SCALAR, { sessionRef, reportRef });
   const staleParent = await kit.run(CLOSE, { sessionRef });

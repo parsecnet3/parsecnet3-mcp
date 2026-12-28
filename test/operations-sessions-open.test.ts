@@ -17,10 +17,10 @@ import { xmlReply } from './helpers/integ-samples.ts';
 const OPEN = opOf('OpenSession');
 const LOCALE = opOf('OpenSessionWithInLocale');
 type Mcp = { readonly outcome?: string; readonly dataState?: string; readonly warnings?: readonly Warning[] };
-/** Данные ответа открытия сеанса и отказа службы; ветвь определяет проверка. */
-type Data = { readonly Result: number; readonly ErrorMessage?: string; readonly Value: { readonly RootOrgUnitID: string; readonly RootTerritoryID: string; readonly sessionRef: string } };
-type View = { readonly data: Data; readonly mcp: Mcp };
-// `as`: у отказа в `structuredContent` есть `error` (ветвь Failure), у выдачи — `data` и `mcp`; проверки читают только поля своей ветви (иначе TypeError, как и раньше).
+/** Данные ответа открытия сеанса и отказа службы: у отказа и неизвестного исхода `Value` (и сами данные) отсутствуют, поэтому поля необязательны. */
+type Data = { readonly Result: number; readonly ErrorMessage?: string; readonly Value?: { readonly RootOrgUnitID: string; readonly RootTerritoryID: string; readonly sessionRef: string } };
+type View = { readonly data?: Data; readonly mcp?: Mcp };
+// `as`: у отказа ядра в `structuredContent` есть `error` (ветвь Failure), у выдачи — `mcp` и, не всегда, `data`; проверки читают поля своей ветви через `!` (иначе TypeError, как и раньше).
 const errorOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as Failure).error;
 const REF = /^ses_[A-Za-z0-9_-]{20,}$/;
 const CRED_FIELDS: readonly FieldEntry[] = [['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]];
@@ -77,19 +77,19 @@ test('успешное открытие: data = Result, Value{RootOrgUnitID, Roo
   for (const [frame, key] of [[first, SKEYS.session], [second, SKEYS.second]] as const) {
     assert.equal(frame.isError, undefined);
     const { data, mcp } = frame.structuredContent as View;
-    assert.deepEqual(Object.keys(data).sort(), ['Result', 'Value']);
-    assert.deepEqual(Object.keys(data.Value).sort(), ['RootOrgUnitID', 'RootTerritoryID', 'sessionRef']);
-    assert.deepEqual([data.Result, data.Value.RootOrgUnitID, data.Value.RootTerritoryID, mcp.warnings], [0, SKEYS.root, SKEYS.territory, undefined]);
-    assert.match(data.Value.sessionRef, REF);
+    assert.deepEqual(Object.keys(data!).sort(), ['Result', 'Value']);
+    assert.deepEqual(Object.keys(data!.Value!).sort(), ['RootOrgUnitID', 'RootTerritoryID', 'sessionRef']);
+    assert.deepEqual([data!.Result, data!.Value!.RootOrgUnitID, data!.Value!.RootTerritoryID, mcp!.warnings], [0, SKEYS.root, SKEYS.territory, undefined]);
+    assert.match(data!.Value!.sessionRef, REF);
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
     assertKeyAbsent(JSON.stringify(frame), 'выдача', key);
     assert.ok(!JSON.stringify(frame).includes(CREDENTIALS.password) && !JSON.stringify(frame).includes(CREDENTIALS.username));
   }
-  assert.notEqual((first.structuredContent as View).data.Value.sessionRef, (second.structuredContent as View).data.Value.sessionRef);
+  assert.notEqual((first.structuredContent as View).data!.Value!.sessionRef, (second.structuredContent as View).data!.Value!.sessionRef);
   assert.equal(kit.calls.length, 2, 'ровно по одному POST на открытие, внутреннего цикла нет');
   // ссылка пригодна как sessionRef: разрешается хранилищем как вид session
-  assert.doesNotThrow(() => kit.refs.resolve((first.structuredContent as View).data.Value.sessionRef, 'session'));
-  assert.throws(() => kit.refs.resolve((first.structuredContent as View).data.Value.sessionRef, 'report'), { code: 'ref_invalid' }, 'чужой вид ссылки не принимается');
+  assert.doesNotThrow(() => kit.refs.resolve((first.structuredContent as View).data!.Value!.sessionRef, 'session'));
+  assert.throws(() => kit.refs.resolve((first.structuredContent as View).data!.Value!.sessionRef, 'report'), { code: 'ref_invalid' }, 'чужой вид ссылки не принимается');
 });
 
 test('отказ службы (неверный пароль): Result=-1, Result>0, отказ с Value, содержащим ключ, — isError, outcome rejected, точные Result и ErrorMessage; ссылки нет, ключа в выдаче нет, один POST, повторов нет, ёмкость освобождена (отказ службы ≠ отказ настроек)', async () => {
@@ -98,7 +98,7 @@ test('отказ службы (неверный пароль): Result=-1, Result
   const expected = [[-1, 'неверный пароль'], [7, 'код 7'], [-1, 'отказ']];
   for (const [index, [code, message]] of expected.entries()) {
     const frame = await kit.run(OPEN, {});
-    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).data.Result, (frame.structuredContent as View).data.ErrorMessage, 'error' in frame.structuredContent], [true, 'rejected', code, message, false]);
+    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp!.outcome, (frame.structuredContent as View).data!.Result, (frame.structuredContent as View).data!.ErrorMessage, 'error' in frame.structuredContent], [true, 'rejected', code, message, false]);
     assert.equal(kit.calls.length, index + 1, 'по одному POST на вызов');
     assert.ok(!JSON.stringify(frame).includes('sessionRef'), 'ссылки нет');
     assertKeyAbsent(JSON.stringify(frame), 'отказ с Value', SKEYS.second);
@@ -112,7 +112,7 @@ test('неизвестный исход открытия: Fault, HTTP 503, об�
     ['Fault', { replies: [faultReply()] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['soap_fault', 'unknown']],
     ['HTTP 503', { replies: [{ status: 503, body: 'недоступно', contentType: 'text/plain' }] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['http_status', 'unknown']],
     ['обрыв (ответа нет)', { replies: [] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['transport_failed', 'unknown']],
-    ['нет OpenSessionResult', { replies: [xmlReply('OpenSession', '')] }, (frame) => [(frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).mcp.dataState], ['unknown', 'absent']],
+    ['нет OpenSessionResult', { replies: [xmlReply('OpenSession', '')] }, (frame) => [(frame.structuredContent as View).mcp!.outcome, (frame.structuredContent as View).mcp!.dataState], ['unknown', 'absent']],
     ['Result не число', { replies: [xmlReply('OpenSession', '<OpenSessionResult><Result>abc</Result></OpenSessionResult>')] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['bad_receipt', 'unknown']],
     ['xsi:nil', { replies: [xmlReply('OpenSession', '<OpenSessionResult xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>')] }, (frame) => [frame.isError, (errorOf(frame) ?? (frame.structuredContent as View).mcp).outcome], [true, 'unknown']],
   ];
