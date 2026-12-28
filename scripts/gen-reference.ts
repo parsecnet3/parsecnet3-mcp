@@ -56,7 +56,8 @@ export interface ReferenceText {
   readonly receiptGloss: Readonly<Record<ResultPolicy, string>>;
   readonly noData: string;
   /** No text for the root kind `base64`: no operation of the registry has it (the card would show `undefined` for such an operation). */
-  readonly shapeGloss: Readonly<Partial<Record<RootKind, string>>>;
+  // every kind but `base64` is named (no operation has a `base64` root; its absence is a gap of the dictionary, not hidden here)
+  readonly shapeGloss: Readonly<Record<Exclude<RootKind, 'base64'>, string> & Partial<Record<'base64', string>>>;
   readonly pagingGloss: Readonly<Record<Paging, string>>;
   readonly annotationsFormat: (a: ToolAnnotations) => string;
   readonly actionSame: (uri: string) => string;

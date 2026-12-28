@@ -227,7 +227,8 @@ async function assertProcessTraces() {
     'ee.mjs': join('// the project ', 'решение ', 'C', '2 about the receipt\n'),
     'ff.mjs': join('// see the ', 'finding ', 'AB', '12 of the second pass\n'),
   };
-  const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path]);
+  // `as string` in the readers below: the paths come from the keys of the same record, so every one of them has its text.
+  const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path] as string);
   for (const path of Object.keys(bad)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: process trace`)), path);
   const good: Readonly<Record<string, string>> = {
     'ok1.mjs': '// Session classes S0…S3; the SHA-256 of the file; U+2028; HTTP 400; K is a key, L is a length.\n',
@@ -242,7 +243,7 @@ async function assertProcessTraces() {
     'ok9.mjs': "/** the codes of Windows-1251 and CP437 are encodings; (C0 and C1) are control characters */\ntest('S0: no ready session', () => {});\n",
     'docs/ok5.md': 'The package of the release and a package manager. Package a: lowercase prose.\n',
   };
-  const clean = await auditFiles(Object.keys(good), async (path: string) => good[path]);
+  const clean = await auditFiles(Object.keys(good), async (path: string) => good[path] as string);
   assert.deepEqual(clean.violations, []);
 }
 
@@ -281,13 +282,13 @@ test('аудит чувствителен: каждое правило сраб�
     'scripts/j.mjs': join('// ', 'standard', '-v2', '\n'),
   };
   const clean: Readonly<Record<string, string>> = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.mjs': '// Round 2 of the pager. Version 20.\n' };
-  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(path)), path);
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
   // The ignore rule against a review dump is the only place where the name may appear.
   const rule = join('review', '_', 'dump', '*\n');
   const named: Readonly<Record<string, string>> = { '.gitignore': rule, 'docs/k.md': rule, 'README.md': rule };
-  const result = await auditFiles(Object.keys(named), async (path: string) => named[path]);
+  const result = await auditFiles(Object.keys(named), async (path: string) => named[path] as string);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['README.md', 'docs/k.md']);
 });
 test('аудит бинарных файлов: допустимы ровно два PNG без чтения; PDF, WSDL, архивы и неизвестные расширения отклоняются по пути без чтения; нечитаемый текст отвергается; .gitignore закрывает те же типы', async () => {
@@ -305,9 +306,9 @@ test('аудит бинарных файлов: допустимы ровно д
   assert.ok((await auditFiles(['docs/logo-512.png'], spy)).violations.some((line) => line.includes('unexpected binary')));
   // Text files of the tree pass; a text file with a NUL or a replacement character is refused.
   const texts: Readonly<Record<string, string>> = { 'a.mjs': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
-  assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path] as string)).violations, []);
   const broken: Readonly<Record<string, string>> = { 'a.mjs': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
-  const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path]);
+  const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path] as string);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['a.mjs', 'b.md']);
   // The ignore rules keep such files out of the repository in the first place.
   const rules = (await read('.gitignore')).split('\n');
@@ -362,9 +363,9 @@ test('аудит: частный путь находится при любой �
   ];
   for (const text of clean) assert.equal(hit(text), false, text);
   const files = Object.fromEntries(clean.map((text, index): [string, string] => [`docs/clean-${index}.md`, `${text}\n`]));
-  assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path] as string)).violations, []);
   const dirty: Readonly<Record<string, string>> = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.mjs': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
-  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: private marker`)), path);
 });
 
@@ -381,7 +382,7 @@ test('аудит меток требований и тестов: метка в 
     if (index === 0) bad.push(`// (see ${label})\n`, `// codes: UTF-16 and ${label}\n`);
   }
   const files = Object.fromEntries(bad.map((text, index): [string, string] => [`test/bad-${index}.mjs`, text]));
-  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
   for (const path of Object.keys(files)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:`) && line.includes(': requirement or test label in a')), `${path}: ${files[path]}`);
   // Documentation prose is not code: the rule is for code, tests and scripts.
   assert.deepEqual((await auditFiles(['docs/x.md'], async () => `${labels[2]} in prose\n`)).violations, []);
@@ -402,7 +403,7 @@ test('аудит меток требований и тестов: метка в 
     "test('ISO-8601 dates and RFC-2616 headers are parsed', () => {});\n",
   ];
   const clean = Object.fromEntries(good.map((text, index): [string, string] => [`test/ok-${index}.mjs`, text]));
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
   // A word that merely starts like a standard is still a label; the allowed names match whole tokens only.
   for (const text of [join('// UTF', '-1X: x\n'), join('// SHA', '-2FA text\n'), join('// JSON', '-RPC2 text\n'), join('// SOAP', '-ENVX text\n'), join('// UTF', '-16LEX text\n')]) {
     assert.ok((await auditFiles(['test/p.mjs'], async () => text)).violations.some((line) => line.includes('requirement or test label')), text);
@@ -446,7 +447,7 @@ test('аудит меток, сканер по токенам: заголово�
   assert.deepEqual(kinds(`test('plain title', () => { run('inside ${label} text'); });\n`), []);
   // The audit names the place and never the label, on every line.
   const files: Readonly<Record<string, string>> = { 'test/a.mjs': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.mjs': `/*\n ${other} a\n*/\n` };
-  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
   assert.deepEqual(found.violations.map((line) => line.split(':').slice(0, 2).join(':')), ['test/a.mjs:2', 'test/b.mjs:2']);
   assert.ok(found.violations.every((line) => !line.includes(label) && !line.includes(other)));
 });

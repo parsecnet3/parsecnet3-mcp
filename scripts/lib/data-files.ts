@@ -12,7 +12,8 @@ export type Lang = (typeof LANGS)[number];
 /** A text in the two languages of the documentation. */
 export interface LocalizedText { readonly en: string; readonly ru: string }
 /** One entry of data/verification.json: a status and, for a status other than `confirmed`, the reason in both languages. */
-export type VerificationEntry = Readonly<{ status: VerificationStatus; reason?: LocalizedText }>;
+/** A confirmed entry has no reason; a conditional or an uncalled one always has it (`parseVerification` refuses anything else). */
+export type VerificationEntry = Readonly<{ status: 'confirmed'; reason?: undefined } | { status: Exclude<VerificationStatus, 'confirmed'>; reason: LocalizedText }>;
 /** One entry of data/notes: the purpose of an operation and its notes, in both languages. */
 export interface NoteEntry { readonly purpose: LocalizedText; readonly notes: { readonly en: readonly string[]; readonly ru: readonly string[] } }
 const CYRILLIC = /[\u0400-\u04FF]/;
@@ -93,7 +94,7 @@ export function parseVerification(text: string, names: readonly string[]): Map<s
       if (keys !== 'reason,status' || !isObject(entry.reason) || Object.keys(entry.reason).sort().join(',') !== 'en,ru') throw new Error(`${where}: ${name}: a ${entry.status} entry needs "reason" with "en" and "ru".`);
       for (const lang of LANGS) checkText(entry.reason[lang], `${where}: ${name}: reason.${lang}`, lang, { max: 600, needsCyrillic: true });
       // The status is one of STATUSES (checked above) and both texts passed `checkText`: the compiler cannot follow either through `unknown`.
-      out.set(name, Object.freeze({ status: entry.status as VerificationStatus, reason: Object.freeze({ en: entry.reason.en as string, ru: entry.reason.ru as string }) }));
+      out.set(name, Object.freeze({ status: entry.status as Exclude<VerificationStatus, 'confirmed'>, reason: Object.freeze({ en: entry.reason.en as string, ru: entry.reason.ru as string }) }));
     }
   }
   coverage([...out.keys()], names, where);
