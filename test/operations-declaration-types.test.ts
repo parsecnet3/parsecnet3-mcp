@@ -55,6 +55,11 @@ const VALID: Record<string, string> = {
   'check and warnings chosen by a condition between exact callbacks (each arm is walked, not refused)': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: flag ? (data: unknown) => (data === null ? [] : []) : (data: unknown, args: object) => (data === args ? [] : []),
     check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`),
+  'warnings and check.input chosen by a condition between correct functions, written with and without the types': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: flag ? (data, args) => (data === args ? [] : []) : (data: unknown) => (data === null ? [] : []),
+    check: Object.freeze({ input: flag ? (args: object) => { void args; } : (args) => { void args; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`),
+  'a local object with a computed string key inside a correct warnings is not a key of the declaration': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: (data: unknown, args: object) => { const field = String(data); const local = { [field]: data }; return Object.keys(local).length > 0 && args !== null ? [] : []; },`),
   'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
     check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: unknown) => (data: unknown) => fields !== null && data !== null }),`),
@@ -139,6 +144,11 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'check made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.assign({}, { input: (args: Parsed) => { void args; } }, {}, {}, {}),`), /is any/],
   'warnings made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: Object.assign((_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []), {}, {}, {}, {}),`), /is any/],
   'the whole declaration spread from a value of the type any': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...Object.assign({}, { warnings: (_data: unknown, args: Parsed) => [] }, {}, {}, {}),`), /is any|not the type of the contract|index signature/],
+  'warnings chosen by a condition in the template, the unsafe function first and the exact one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) : (data, args) => (data === args ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'warnings chosen by a condition in the template, the exact function first and the unsafe one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data, args) => (data === args ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'warnings chosen by ?? (the unsafe function in parentheses and under as)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (maybe ?? ((data) => (data === null ? [] : []))) as Warnings,`, "const maybe = Math.random() > 0.5 ? undefined : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []);\n").replace("import { loose,", "import type { Warnings } from './declare.ts';\nimport { loose,"), /not the type of the contract/],
+  'check.input chosen by a condition inside the template, the unsafe arrow second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: flag ? (args) => { void args; } : (args: Parsed) => { void args; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'a computed key that is not a literal in an object spread into the declaration': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { ['warn' + 'ings']: (_data: unknown, args: Parsed) => [] };\n"), /computed key that is not a literal|not the type of the contract/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -164,6 +174,7 @@ const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.t
  * substitutes the contract, and the type of what a callback returns (apart from the predicate of `captureValueReceipt`).
  */
 const PASSTHROUGH = ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Never;
+const CALLBACK_NAMES = new Set(['warnings', 'input', 'result', 'captureValueReceipt']);
 
 function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts.SourceFile): string[] {
   const problems: string[] = [];
@@ -196,12 +207,34 @@ function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts
     const property = checker.getPropertyOfType(type, name);
     return property === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbol(property));
   };
-  const visit = (node: ts.Node): void => {
-    if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
-    if (ts.isComputedPropertyName(node) && (checker.getTypeAtLocation(node.expression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.UniqueESSymbol)) === 0) problems.push(`a computed key that is not a literal: ${node.getText(file)}`);
-    ts.forEachChild(node, visit);
+  // The arms of a value written as a condition or as a logical operator (`flag ? a : b`, `a ?? b`, `a || b`, `a && b`), in parentheses or under `as` / `satisfies`.
+  const arms = (expression: ts.Expression): ts.Expression[] => {
+    if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isNonNullExpression(expression)) return arms(expression.expression);
+    if (ts.isConditionalExpression(expression)) return [...arms(expression.whenTrue), ...arms(expression.whenFalse)];
+    if (ts.isBinaryExpression(expression) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(expression.operatorToken.kind)) return [...arms(expression.left), ...arms(expression.right)];
+    return [expression];
   };
-  visit(file);
+  const keyOf = (name: ts.PropertyName): string | undefined => {
+    if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+    return ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
+  };
+  // What forms the declaration is the code of the module outside the bodies of the functions (the object literals of `declaration`, of `check` and of what is spread into them); a body of a
+  // callback is the code of the callback, and a computed key there (`{ [field]: data }`) is a local object, not a key of the declaration.
+  const visit = (node: ts.Node, insideFunction: boolean): void => {
+    if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
+    if (!insideFunction && ts.isComputedPropertyName(node) && (checker.getTypeAtLocation(node.expression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.UniqueESSymbol)) === 0) problems.push(`a computed key that is not a literal: ${node.getText(file)}`);
+    // The callback written as a value of a property is read as written, before the compiler reduces a condition between functions to the one signature of the context.
+    if (!insideFunction && (ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node))) {
+      const name = keyOf(node.name);
+      if (name !== undefined && CALLBACK_NAMES.has(name)) {
+        const contract = name === 'warnings' ? contractOf('Warnings') : propertyOf(contractOf('Checks'), name);
+        for (const arm of ts.isPropertyAssignment(node) ? arms(node.initializer) : [node]) compare(checker.getNonNullableType(checker.getTypeAtLocation(arm)), contract, `the callback \`${name}\` as written`);
+      }
+    }
+    const inner = insideFunction || ts.isFunctionLike(node);
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  visit(file, false);
   const module = checker.getSymbolAtLocation(file);
   const exported = module === undefined ? undefined : checker.getExportsOfModule(module).find((symbol) => symbol.name === 'declaration');
   if (exported === undefined) return [...problems, 'the module exports no `declaration`'];
