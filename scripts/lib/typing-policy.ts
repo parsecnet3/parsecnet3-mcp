@@ -27,6 +27,49 @@ const QUEUE_NAME = /typing[-_ .]?(?:backlog|queue)/i;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/**
+ * The keys that an object of a JSON text holds twice, as `"outer"."inner"` paths (the names are decoded: `"noC\u0068eck"` is `"noCheck"`; the objects of an array are objects of their own, written
+ * `[]`). `JSON.parse` keeps the last of two equal keys and the compiler may keep another (it reads the properties of `compilerOptions` in order), so a text with a repeated key is read two ways and
+ * the repetition itself is a problem. This reader runs BEFORE the text is parsed and never uses what `JSON.parse` returns: it walks the tokens with an explicit stack (a deep text cannot overflow the
+ * call stack) and is total, it never throws, whatever the text is; on a text that is not JSON the answer is only as good as the text, and the caller refuses such a text anyway.
+ */
+export function duplicateKeys(text: string): string[] {
+  // `segment` is how the parent addresses this container (`"name"` or `[]`); a path is built only when a repetition is found, so a deep text costs no quadratic memory, and at most MAX_FOUND are named.
+  interface Frame { readonly object: boolean; readonly segment: string; readonly seen: Set<string>; key: string; expectKey: boolean }
+  const MAX_FOUND = 50;
+  const found: string[] = [];
+  const stack: Frame[] = [];
+  const decode = (raw: string): string => {
+    try { const value: unknown = JSON.parse(raw); return typeof value === 'string' ? value : raw; } catch { return raw; }
+  };
+  let at = 0;
+  while (at < text.length) {
+    const character = text.charAt(at);
+    const top = stack.at(-1);
+    if (character === '"') {
+      let end = at + 1;
+      while (end < text.length && text.charAt(end) !== '"') end += text.charAt(end) === '\\' ? 2 : 1;
+      end = Math.min(end + 1, text.length);
+      if (top?.object === true && top.expectKey) {
+        const key = decode(text.slice(at, end));
+        if (!top.seen.has(key)) top.seen.add(key);
+        else if (found.length < MAX_FOUND) found.push([...stack.slice(1).map((frame) => frame.segment), JSON.stringify(key)].join('.'));
+        top.key = key;
+        top.expectKey = false;
+      }
+      at = end;
+      continue;
+    }
+    if (character === '{' || character === '[') {
+      const segment = top === undefined ? '' : top.object ? JSON.stringify(top.key) : '[]';
+      stack.push({ object: character === '{', segment, seen: new Set<string>(), key: '', expectKey: character === '{' });
+    } else if (character === '}' || character === ']') stack.pop();
+    else if (character === ',' && top?.object === true) top.expectKey = true;
+    at += 1;
+  }
+  return found;
+}
+
 /** Problems of the file names of a tree (`/`-separated paths, as `git ls-tree -r --name-only` prints them): a queue file, a driver file, a `.ts` file outside the zones that the program includes. */
 export function pathProblems(paths: readonly string[]): string[] {
   const problems: string[] = [];
@@ -44,6 +87,9 @@ export function pathProblems(paths: readonly string[]): string[] {
 /** Problems of the text of `tsconfig.json` (`undefined`: the file is missing). The text must be plain JSON: the check runs without the compiler, and what it cannot read it cannot vouch for. */
 export function tsconfigProblems(text: string | undefined): string[] {
   if (text === undefined) return ['tsconfig.json: the file is missing'];
+  // A key written twice is refused before the text is parsed: the value that `JSON.parse` returns is the last one, and the compiler may keep the first, so nothing read from it can be vouched for.
+  const repeated = duplicateKeys(text).map((path) => `tsconfig.json: the key ${path} is written twice (the compiler may take the first, \`JSON.parse\` takes the last, so the file is read two ways; write every key once)`);
+  if (repeated.length > 0) return repeated;
   let config: unknown;
   try { config = JSON.parse(text); } catch (error) { return [`tsconfig.json: not plain JSON (no comments, no trailing commas): ${(error as Error).message}`]; }
   if (!isRecord(config)) return ['tsconfig.json: not an object'];
@@ -79,6 +125,8 @@ export function tsconfigProblems(text: string | undefined): string[] {
 /** Problems of the text of `package.json` (`undefined`: the file is missing): the script `typecheck` is exactly `tsc --noEmit`. */
 export function packageProblems(text: string | undefined): string[] {
   if (text === undefined) return ['package.json: the file is missing'];
+  const repeated = duplicateKeys(text).map((path) => `package.json: the key ${path} is written twice (the file is read two ways; write every key once)`);
+  if (repeated.length > 0) return repeated;
   let manifest: unknown;
   try { manifest = JSON.parse(text); } catch (error) { return [`package.json: not valid JSON: ${(error as Error).message}`]; }
   const scripts = isRecord(manifest) ? manifest['scripts'] : undefined;

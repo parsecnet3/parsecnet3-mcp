@@ -4,6 +4,8 @@
 //  - a typing queue file (`typing-backlog*`: a list, a snapshot, any file that names files exempt from the type check) or a file of the earlier driver of the type check (`scripts/typecheck.ts`,
 //    `scripts/lib/typecheck.ts`);
 //  - a `.ts` file outside `src/`, `test/`, `acceptance/`, `scripts/` (it would be outside the program of `tsconfig.json`);
+//  - a `tsconfig.json` or `package.json` that writes a key twice in any object (the names are compared decoded, `"noC\u0068eck"` is `"noCheck"`): the repetition is looked for before the text is parsed, as
+//    `JSON.parse` keeps the last of two equal keys and the compiler merges two `compilerOptions` objects, so the parsed value alone would hide an option;
 //  - a tracked file below a `node_modules` folder at any depth and in any case (a declaration there changes the types of the program, and the lists that leave `node_modules` out never show it);
 //  - a `tsconfig.json` that is not plain JSON, holds a key other than `compilerOptions` and `include` (`exclude`, `files`, `extends`, `references` narrow or replace the program), has an `include`
 //    other than exactly the five patterns, or has `compilerOptions` other than exactly the table `ALLOWED_OPTIONS` of scripts/lib/typing-policy.ts (every key with its value, the order does not matter):

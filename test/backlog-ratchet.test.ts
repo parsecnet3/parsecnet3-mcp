@@ -177,6 +177,11 @@ const CONFIG_ROWS: readonly Row[] = [
   ['`include` holds a pattern twice', { 'tsconfig.json': tsconfig((config) => { config.include = [...config.include, 'src/**/*.ts']; }) }, /include holds a pattern twice/],
   ['`compilerOptions` is not an object', { 'tsconfig.json': tsconfig((config) => { Reflect.set(config, 'compilerOptions', []); }) }, /compilerOptions is not an object/],
   ['`strict` is set again in capitals after the exact one', { 'tsconfig.json': GOOD_TSCONFIG.replace('"strict": true,', '"strict": true,\n    "STRICT": false,') }, /the option "STRICT" is "strict" in another case/],
+  ['`compilerOptions` is written twice: the first one holds `noCheck` (the parsed value is the last one)', { 'tsconfig.json': GOOD_TSCONFIG.replace('{', '{\n  "compilerOptions": { "noCheck": true },') }, /the key "compilerOptions" is written twice/],
+  ['`compilerOptions` is written twice: the last one holds `noCheck`', { 'tsconfig.json': GOOD_TSCONFIG.replace(/\n\}\n$/, ',\n  "compilerOptions": { "noCheck": true }\n}\n') }, /the key "compilerOptions" is written twice/],
+  ['`include` is written twice', { 'tsconfig.json': GOOD_TSCONFIG.replace('{', '{\n  "include": ["src/**/*.ts"],') }, /the key "include" is written twice/],
+  ['`strict` is written twice: false before the exact true', { 'tsconfig.json': GOOD_TSCONFIG.replace('"strict": true,', '"strict": false,\n    "strict": true,') }, /the key "compilerOptions"\."strict" is written twice/],
+  ['`noCheck` is written twice, the second under an escaped name', { 'tsconfig.json': GOOD_TSCONFIG.replace('"strict": true,', '"strict": true,\n    "noCheck": true,\n    "noC\\u0068eck": false,') }, /the key "compilerOptions"\."noCheck" is written twice/],
   ['a comment in the file', { 'tsconfig.json': `// loose\n${GOOD_TSCONFIG}` }, /not plain JSON/],
   ['a trailing comma', { 'tsconfig.json': GOOD_TSCONFIG.replace(/\n\}\n$/, ',\n}\n') }, /not plain JSON/],
   ['the root is a list', { 'tsconfig.json': '[]\n' }, /not an object/],
@@ -191,6 +196,7 @@ const SCRIPT_ROWS: readonly Row[] = [
   ['the script cannot fail', { 'package.json': withScript('tsc --noEmit || true') }, /the script "typecheck" must be exactly/],
   ['the script is removed', { 'package.json': withScript(null) }, /the script "typecheck" must be exactly "tsc --noEmit" \(found undefined\)/],
   ['package.json is removed', { 'package.json': null }, /package\.json: the file is missing/],
+  ['the script is written twice: the first is the driver, the last the exact one', { 'package.json': '{\n  "scripts": { "typecheck": "node scripts/typecheck.ts", "typecheck": "tsc --noEmit" }\n}\n' }, /package\.json: the key "scripts"\."typecheck" is written twice/],
 ];
 
 test('the finished state passes, and so does an unrelated change; the answer names what was checked', () => {
