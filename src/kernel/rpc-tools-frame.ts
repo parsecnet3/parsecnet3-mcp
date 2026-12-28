@@ -7,31 +7,33 @@
 // LIMIT_PROBE — константный пустой результат, которым rpc-tools узнаёт предел кадра БЕЗ сериализации результата исполнителя: measure(LIMIT_PROBE) возвращает размер, вычисленный при создании кадра из литерала
 // и примитивного id (JSON.stringify примитива не обращается к прототипам), поэтому не зависит от глобального Object.prototype.toJSON/Array.prototype.toJSON и от пользовательских значений.
 
+import type { FrameContext, FrameLimitProbe } from '../../contracts/kernel.d.mts';
 import { createFrameContext } from './shared.ts';
 
 export const WORST_CASE_ID_LENGTH = 128;
-export const LIMIT_PROBE = Object.freeze({ content: Object.freeze([]), structuredContent: Object.freeze({}) });
+// Сторожевое значение — отдельный тип `FrameLimitProbe` (пустой content), НЕ `ToolResult`: оно служит только ключом по идентичности для `measure`, исполнитель его не видит.
+export const LIMIT_PROBE: FrameLimitProbe = Object.freeze({ content: Object.freeze<[]>([]), structuredContent: Object.freeze({}) });
 
 /** Одна строка кадра без LF: U+2028/U+2029 экранируются (как в canonical.ts). */
-export function serializeFrameLine(message) {
+export function serializeFrameLine(message: unknown): string {
   return JSON.stringify(message).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 }
 
-const frameBytes = (result, id) => Buffer.byteLength(serializeFrameLine({ jsonrpc: '2.0', id, result }), 'utf8') + 1;
-const validId = (id, maxLength) => (typeof id === 'string' ? id.length <= maxLength : Number.isSafeInteger(id));
+const frameBytes = (result: unknown, id: unknown): number => Buffer.byteLength(serializeFrameLine({ jsonrpc: '2.0', id, result }), 'utf8') + 1;
+const validId = (id: unknown, maxLength: number): boolean => (typeof id === 'string' ? id.length <= maxLength : Number.isSafeInteger(id));
 /** Байты JSON-записи ПРИМИТИВНОГО id в кадре (JSON.stringify примитива не обращается к прототипам; U+2028/U+2029 экранируются, как в кадре). */
-const idBytes = (id) => Buffer.byteLength(JSON.stringify(id).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8');
+const idBytes = (id: unknown): number => Buffer.byteLength(JSON.stringify(id).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8');
 /**
  * Худший допустимый id при длине строкового id не более `maxIdLength`: БОЛЕЕ ДЛИННАЯ запись из «строки максимальной длины, каждый символ которой экранируется шестью байтами» (6·L + 2) и «допустимого числового
  * id максимальной записи» (Number.MIN_SAFE_INTEGER, 17 байт; числовой id допустим при любом `maxIdLength`). При L = 1 и 2 длиннее число, с L ≥ 3 — строка. Запись ЛЮБОГО допустимого id не длиннее худшей.
  */
-const worstIdFor = (maxIdLength) => {
+const worstIdFor = (maxIdLength: number): string | number => {
   const text = '\u0001'.repeat(maxIdLength);
   return idBytes(text) >= idBytes(Number.MIN_SAFE_INTEGER) ? text : Number.MIN_SAFE_INTEGER;
 };
 
 /** FrameContext для ОДНОГО запроса: `maxBytes` — предел кадра (`--max-frame-bytes`), `id` — id запроса, `maxIdLength` — допустимая длина строкового id. */
-export function createRpcFrame({ maxBytes, id, maxIdLength = WORST_CASE_ID_LENGTH }) {
+export function createRpcFrame({ maxBytes, id, maxIdLength = WORST_CASE_ID_LENGTH }: { readonly maxBytes: number; readonly id: unknown; readonly maxIdLength?: number }): FrameContext {
   // Потолок длины id (128) закреплён на стыке: профиль RPC не вправе его поднять, иначе worst-case 770 байт перестанет быть наихудшим.
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || !Number.isSafeInteger(maxIdLength) || maxIdLength <= 0 || maxIdLength > WORST_CASE_ID_LENGTH || !validId(id, maxIdLength)) throw new TypeError('createRpcFrame: недопустимые параметры кадра');
   const worstCaseId = worstIdFor(maxIdLength);

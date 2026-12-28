@@ -13,12 +13,13 @@ const BEGIN = '-----BEGIN CERTIFICATE-----';
 const END = '-----END CERTIFICATE-----';
 const BODY_LINE = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_LINE = 1024;
-const bad = () => { throw new LaunchRefusal({ code: 'config_invalid_value', flag: 'tls-ca-file' }); };
+// Явная подпись `never`: по ней вызовы отказа сужают типы после проверки.
+const bad: () => never = () => { throw new LaunchRefusal({ code: 'config_invalid_value', flag: 'tls-ca-file' }); };
 
 /** Блоки по строкам: конечный автомат без возвратов; любая строка вне блока, кроме пустой, и любая строка тела не из алфавита base64 — отказ. */
-function blocksOf(text) {
-  const blocks = [];
-  let body = null;
+function blocksOf(text: string): string[] {
+  const blocks: string[] = [];
+  let body: string[] | null = null;
   for (const raw of text.split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (line.length > MAX_LINE) bad();
@@ -39,13 +40,13 @@ function blocksOf(text) {
 }
 
 /** Строгий разбор: канонический base64 → DER → X.509. Возвращает замороженный массив PEM (`X509Certificate.toString()`), порядок файла сохраняется. */
-export function parseCaPem(text) {
+export function parseCaPem(text: unknown): readonly string[] {
   if (typeof text !== 'string') bad();
-  const seen = new Set(), out = [];
+  const seen = new Set<string>(), out: string[] = [];
   for (const base64 of blocksOf(text)) {
     const der = Buffer.from(base64, 'base64');
     if (der.length === 0 || der.toString('base64') !== base64) bad();   // не канонический base64 (лишние биты, неверное заполнение)
-    let pem;
+    let pem: string;
     try {
       const x509 = new X509Certificate(der);
       // X509Certificate принимает хвост после DER (проверено на Node 26.14.0): байты разобранного сертификата обязаны совпасть со всем декодированным блоком

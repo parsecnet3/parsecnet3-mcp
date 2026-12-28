@@ -8,26 +8,33 @@
 // Единственный источник настроек — JSON-файл `--config`; командная строка — только `--config`, `--preview`, `--help`, слияния нет. Без `--config` сервер стартует с пустым выбором и без сети
 // (файл по умолчанию не ищется). Предпросмотр НИКОГДА не получает логин и пароль: только статус `present|absent`; рабочую пару получает только запуск serve.
 
+import type { Budgets, CaReader, ConfigReader, Credentials, FrozenSelection, KernelConfig, LaunchResult, Registry, Revision, StartEnv } from '../../contracts/kernel.d.mts';
 import { REVISION } from './revision.ts';
 import { CATALOG, budgetFlags, defaultBudgets, parseCli, refuse } from './config-flags.ts';
+import type { CliOptions } from './config-flags.ts';
 import { endpointRefusal, parseEndpoint } from './config-endpoint.ts';
 import { compileSelection } from './config-policy.ts';
 import { parseConfigObject } from './config-schema.ts';
+import type { ConfigSettings, SettingsBudgets } from './config-schema.ts';
 import { overTotalRefLimit } from './shared.ts';
 // Достижимость: тексты справки, отказов и предупреждений (config-help) читает bootstrap интегратора напрямую; импорт без привязок, побочных эффектов нет.
 import './config-help.ts';
 
-const tlsDisabled = (env) => Object.keys(env).some((key) => key.toUpperCase() === 'NODE_TLS_REJECT_UNAUTHORIZED' && env[key] === '0');
+/** `KernelConfig` в сборке: без `readonly` (поля добавляются по режиму), затем замораживается. */
+type MutableConfig = { -readonly [K in keyof KernelConfig]: KernelConfig[K] };
 
-async function readSettings(path, readConfig) {
+const tlsDisabled = (env: StartEnv): boolean => Object.keys(env).some((key) => key.toUpperCase() === 'NODE_TLS_REJECT_UNAUTHORIZED' && env[key] === '0');
+
+async function readSettings(path: string | undefined, readConfig: ConfigReader): Promise<ConfigSettings> {
   if (path === undefined) return {};
   if (typeof readConfig !== 'function') throw new TypeError('читатель --config не передан');
   return parseConfigObject(await readConfig(path));
 }
 
-function mergeBudgets(file) {
+function mergeBudgets(file: SettingsBudgets | undefined): Budgets {
   const budgets = defaultBudgets();
-  for (const flag of budgetFlags()) if (file?.[flag] !== undefined) budgets[flag] = file[flag];
+  // `as`: ключ — строка таблицы, значение файла уже проверено по её диапазону (`validBudget`); запись по объединению ключей тип не выразит.
+  for (const flag of budgetFlags()) if (file?.[flag] !== undefined) (budgets as { [key: string]: unknown })[flag] = file[flag];
   const over = overTotalRefLimit(budgets);
   if (over !== undefined) refuse('config_invalid_value', over);
   return Object.freeze(budgets);
@@ -37,31 +44,34 @@ function mergeBudgets(file) {
  * Пара логин/пароль: оба ключа вместе либо ни одного. Значения не перечисляются (JSON.stringify, расширение объекта, console и util.inspect их не показывают): читают их только
  * потребители по имени свойства (сеанс и защита от отражения).
  */
-function credentialsOf(file) {
+function credentialsOf(file: ConfigSettings): Credentials {
   const { username, password } = file;
   if ((username === undefined) !== (password === undefined)) refuse('credentials_required', username === undefined ? 'username' : 'password');
   if (username === undefined) return null;
-  return Object.freeze(Object.defineProperties({}, { username: { value: username, enumerable: false }, password: { value: password, enumerable: false } }));
+  // `as`: оба свойства определяются ниже; `password` задан вместе с `username` (проверено выше), значения — строки.
+  return Object.freeze(Object.defineProperties({}, { username: { value: username, enumerable: false }, password: { value: password, enumerable: false } }) as { username: string; password: string });
 }
 
-function assertConnection(endpoint, insecure, remote, env) {
+function assertConnection(endpoint: string | undefined, insecure: boolean, remote: boolean, env: StartEnv): void {
   const refusal = endpointRefusal(endpoint, insecure, remote);
   if (refusal !== null) refuse(refusal.code, refusal.flag);
-  if (endpoint !== undefined && parseEndpoint(endpoint).scheme === 'https' && tlsDisabled(env)) refuse('tls_verification_disabled');
+  // `!`: адрес разобран при проверке выше (`endpointRefusal` отказывает при `null`).
+  if (endpoint !== undefined && parseEndpoint(endpoint)!.scheme === 'https' && tlsDisabled(env)) refuse('tls_verification_disabled');
 }
 
 /** Файл PEM допустим только для HTTPS-адреса: иначе отказ ДО обращения к файлу. Читается один раз на запуск, включая предпросмотр. */
-async function readTrust(cli, file, readCa) {
+async function readTrust(cli: CliOptions, file: ConfigSettings, readCa: CaReader | undefined): Promise<readonly string[] | undefined> {
   const path = file['tls-ca-file'];
   if (path === undefined) return undefined;
-  if (file.endpoint === undefined || parseEndpoint(file.endpoint).scheme !== 'https') refuse('flag_conflict', 'tls-ca-file');
+  // `!`: адрес разобран при проверке подключения (`assertConnection`: недопустимый адрес — отказ раньше).
+  if (file.endpoint === undefined || parseEndpoint(file.endpoint)!.scheme !== 'https') refuse('flag_conflict', 'tls-ca-file');
   if (typeof readCa !== 'function') throw new TypeError('читатель tls-ca-file не передан');
-  return Object.freeze([...await readCa(cli.config, path)]);
+  return Object.freeze([...await readCa(cli.config!, path)]);   // `!`: ключ `tls-ca-file` приходит только из файла `--config`
 }
 
-function buildConfig(file, preview, credentials, tlsCa) {
+function buildConfig(file: ConfigSettings, preview: boolean, credentials: Credentials, tlsCa: readonly string[] | undefined): KernelConfig {
   const insecure = file['allow-insecure-http'] === true, remote = file['allow-remote-http'] === true;
-  const config = {
+  const config: MutableConfig = {
     catalog: CATALOG,
     'allow-rule': file['allow-rule'] ?? Object.freeze([]),
     'deny-rule': file['deny-rule'] ?? Object.freeze([]),
@@ -74,7 +84,8 @@ function buildConfig(file, preview, credentials, tlsCa) {
     'credential-reflection': file['credential-reflection'] ?? 'exact',
     budgets: mergeBudgets(file.budgets),
   };
-  for (const key of ['local', 'domain', 'expect-selection', 'previous-selection']) if (file[key] !== undefined) config[key] = file[key];
+  // `as`: ключи и значения одной проверенной схемы (`ConfigSettings` и `KernelConfig` совпадают по этим четырём ключам); запись по объединению ключей тип не выразит.
+  for (const key of ['local', 'domain', 'expect-selection', 'previous-selection'] as const) if (file[key] !== undefined) (config as { [key: string]: unknown })[key] = file[key];
   if (preview) {
     // Предпросмотр показывает политику, а не адрес и не пару: статус реквизитов и схема соединения (адрес и PEM в нём не хранятся).
     const target = file.endpoint === undefined ? null : parseEndpoint(file.endpoint);
@@ -92,7 +103,7 @@ function buildConfig(file, preview, credentials, tlsCa) {
  * Режим и настройки запуска. `readConfig(path)` — читатель JSON (по умолчанию `readConfigFile`), `readCa(configPath, caPath)` — читатель PEM для ключа `tls-ca-file`
  * (путь относительно каталога файла настроек); оба внедряются, чтобы ядро не обращалось к файловой системе.
  */
-export async function parseLaunch(argv, env, readConfig, readCa) {
+export async function parseLaunch(argv: readonly string[], env: StartEnv, readConfig: ConfigReader, readCa?: CaReader): Promise<LaunchResult> {
   const cli = parseCli(argv);
   if (cli.help) return Object.freeze({ mode: 'help', config: null });
   const file = await readSettings(cli.config, readConfig);
@@ -102,7 +113,7 @@ export async function parseLaunch(argv, env, readConfig, readCa) {
   return Object.freeze({ mode: cli.preview ? 'preview' : 'serve', config });
 }
 
-export function compilePolicy(config, registry, revision = REVISION) {
+export function compilePolicy(config: KernelConfig, registry: Registry, revision: Revision = REVISION): FrozenSelection {
   if (!Array.isArray(registry)) throw new TypeError('registry должен быть массивом записей');
   return compileSelection(config, registry, revision);
 }

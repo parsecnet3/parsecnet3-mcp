@@ -1,9 +1,20 @@
 // Compile-time conformance of the typed kernel modules to contracts/kernel.d.mts. Nothing here runs: `npm run typecheck` is the check, and a module that drifts from the
 // contract (an export of another type, a changed signature, a missing member) fails there with the exact difference. A module joins this file when its typing slice removes
-// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination).
+// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination; slice R: registry, revision, config, config-file, transport, rpc-tools, bootstrap).
 import type * as Contract from '../../contracts/kernel.d.mts';
 import type * as Annotations from '../../src/kernel/annotations.ts';
+import type * as Bootstrap from '../../src/kernel/bootstrap.ts';
+import type * as Config from '../../src/kernel/config.ts';
+import type * as ConfigFile from '../../src/kernel/config-file.ts';
 import type * as Errors from '../../src/kernel/errors.ts';
+import type * as RevisionModule from '../../src/kernel/revision.ts';
+import type * as RegistryModule from '../../src/registry.ts';
+import type * as RpcTools from '../../src/kernel/rpc-tools.ts';
+import type * as TransportModule from '../../src/kernel/transport.ts';
+import type * as ConfigFlags from '../../src/kernel/config-flags.ts';
+import type { LIMIT_PROBE } from '../../src/kernel/rpc-tools-frame.ts';
+import type { LocalTool, ServerDeps, createServer } from '../../src/rpc.ts';
+import type { serveStdio } from '../../src/transport.ts';
 import type * as Limits from '../../src/kernel/limits.ts';
 import type * as Schema from '../../src/kernel/schema.ts';
 import type * as Operation from '../../src/kernel/operation.ts';
@@ -81,13 +92,86 @@ export type ErrorsConforms = Conforms<typeof Errors, Pick<typeof Contract, 'LAUN
 // `ConstructorParameters` reads the last overload, i.e. the public signature.
 export type KernelErrorInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.KernelError>, [init: Contract.KernelErrorInit]>>;
 export type TransportFailureInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.TransportFailure>, [init: Contract.KernelErrorInit & { readonly delivery: 'not_sent' | 'possibly_sent' }]>>;
-export type LaunchRefusalInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.LaunchRefusal>, [init: { readonly code: Contract.LaunchRefusalCode; readonly flag?: string; readonly hint?: Errors.LaunchRefusalHintUsed }]>>;
+export type LaunchRefusalInitIsRequired = MustBeTrue<Equal<ConstructorParameters<typeof Errors.LaunchRefusal>, [init: { readonly code: Contract.LaunchRefusalCode; readonly flag?: string; readonly hint?: Contract.LaunchRefusalHint }]>>;
 
-// FINDING (contract not changed): the code throws `LaunchRefusal` with the hint `path_shape` (config-file.ts, config-help.ts), but `LaunchRefusalHint` of the contract lacks it.
-// The class is checked against the contract for every member but the hint; the hint is pinned by the DIFFERENCE of the types: what the code uses beyond the contract must be exactly `'path_shape'`
-// (a union with a value the contract already holds would hide the change, so the types are not compared as one union). When the contract gains `'path_shape'` the difference becomes `never`, the line
-// below fails, and `LaunchRefusalHintUsed` in src/kernel/errors.ts, the `hint` exclusion of `LaunchRefusalConforms` and this block are removed.
-export type LaunchRefusalConforms = Conforms<Omit<Errors.LaunchRefusal, 'hint'>, Omit<Contract.LaunchRefusal, 'hint'>>;
+// The contract names every `hint` token the code throws, `'path_shape'` (config-file.ts, config-help.ts) included.
+export type LaunchRefusalConforms = Conforms<Errors.LaunchRefusal, Contract.LaunchRefusal>;
 export type LaunchRefusalConstructorConforms = Conforms<typeof Errors.LaunchRefusal, new (init: ConstructorParameters<typeof Contract.LaunchRefusal>[0]) => Errors.LaunchRefusal>;
-export type RemoveLaunchRefusalHintUsedWhenContractHasPathShape = MustBeTrue<Equal<Exclude<Errors.LaunchRefusalHintUsed, Contract.LaunchRefusalHint>, 'path_shape'>>;
-export type LaunchRefusalHintFieldUsesIt = MustBeTrue<Equal<Errors.LaunchRefusal['hint'], Errors.LaunchRefusalHintUsed | undefined>>;
+export type LaunchRefusalHintFieldIsTheContractHint = MustBeTrue<Equal<Errors.LaunchRefusal['hint'], Contract.LaunchRefusalHint | undefined>>;
+export type LaunchRefusalHintIsClosed = MustBeTrue<Equal<Contract.LaunchRefusalHint, 'internal_session_allow' | 'value_shape' | 'path_shape'>>;
+
+// Slice R: registry, revision, configuration, transport, RPC tools and bootstrap. The line `Equal<…>` probes pin what a CALL through the PUBLIC type sees (a wider or narrower parameter, a lost optional flag).
+export type RegistryModuleConforms = Conforms<typeof RegistryModule, Pick<typeof Contract, 'REGISTRY' | 'l0Accepted'>>;
+export type RevisionConforms = Conforms<typeof RevisionModule, Pick<typeof Contract, 'REVISION' | 'RISK_DELTAS'>>;
+export type ConfigConforms = Conforms<typeof Config, Pick<typeof Contract, 'parseLaunch' | 'compilePolicy'>>;
+export type ConfigFileConforms = Conforms<typeof ConfigFile, Pick<typeof Contract, 'readConfigFile' | 'readCaFile'>>;
+export type TransportModuleConforms = Conforms<typeof TransportModule, Pick<typeof Contract, 'createTransport'>>;
+export type RpcToolsConforms = Conforms<typeof RpcTools, Pick<typeof Contract, 'toRpcTool'>>;
+export type BootstrapConforms = Conforms<typeof Bootstrap, Pick<typeof Contract, 'bootstrap' | 'reportLaunchFailure'>>;
+
+/** The registry stays a frozen readonly list; the revision rows carry the closed risk class. */
+export type RegistryIsTheContractRegistry = MustBeTrue<Equal<typeof RegistryModule.REGISTRY, Contract.Registry>>;
+export type RevisionIsTheContractRevision = MustBeTrue<Equal<typeof RevisionModule.REVISION, Contract.Revision>>;
+/** `l0Accepted` reads only the name and the presence of `operation`: a registry (and a name-only list) is accepted, an entry without a name is not. */
+type L0Argument = NonNullable<Parameters<typeof RegistryModule.l0Accepted>[0]>;
+export type L0AcceptsRegistry = MustBeTrue<Extends<Contract.Registry, L0Argument>>;
+export type L0AcceptsNameOnlyEntries = MustBeTrue<Extends<readonly { readonly name: string }[], L0Argument>>;
+export type L0RejectsEntryWithoutName = MustBeTrue<Equal<Extends<readonly { readonly operation: object }[], L0Argument>, false>>;
+export type L0RejectsNonObjectOperation = MustBeTrue<Equal<Extends<readonly { readonly name: string; readonly operation: 1 }[], L0Argument>, false>>;
+
+/** `parseLaunch`: argv is a readonly list of strings, the reader of the CA file is optional; a plain `string[]` of argv is accepted, a single string is not. */
+type ParseLaunchParameters = Parameters<typeof Config.parseLaunch>;
+export type ParseLaunchOptionalReader = MustBeTrue<Equal<ParseLaunchParameters, Parameters<typeof Contract.parseLaunch>>>;
+export type ParseLaunchAcceptsMutableArgv = MustBeTrue<Extends<string[], ParseLaunchParameters[0]>>;
+export type ParseLaunchRejectsStringArgv = MustBeTrue<Equal<Extends<string, ParseLaunchParameters[0]>, false>>;
+export type ParseLaunchResolvesToLaunchResult = MustBeTrue<Equal<Awaited<ReturnType<typeof Config.parseLaunch>>, Contract.LaunchResult>>;
+export type CompilePolicyRevisionIsOptional = MustBeTrue<Equal<Parameters<typeof Config.compilePolicy>, Parameters<typeof Contract.compilePolicy>>>;
+export type CompilePolicyReturnsTheSelection = MustBeTrue<Equal<ReturnType<typeof Config.compilePolicy>, Contract.FrozenSelection>>;
+
+/** The test doubles of the transport are all optional (the production call passes none); a made-up double is not a member. */
+export type CreateTransportDoublesAreOptional = MustBeTrue<Equal<Parameters<typeof TransportModule.createTransport>, Parameters<typeof Contract.createTransport>>>;
+export type CreateTransportReturnsPost = MustBeTrue<Equal<ReturnType<typeof TransportModule.createTransport>, Contract.Post>>;
+export type TransportDoublesRejectUnknownDouble = MustBeTrue<Equal<keyof Contract.TransportDoubles, 'now' | 'httpRequest' | 'httpsRequest'>>;
+
+/** `bootstrap`: the third parameter exists only for in-process tests, is optional and holds only `preflightToolList`; `reportLaunchFailure` answers with a closed pair of exit codes. */
+export type BootstrapTestOptionsAreOptional = MustBeTrue<Equal<Parameters<typeof Bootstrap.bootstrap>, Parameters<typeof Contract.bootstrap>>>;
+export type BootstrapTestOptionsHoldOnlyThePreflightSwitch = MustBeTrue<Equal<keyof Contract.BootstrapTestOptions, 'preflightToolList'>>;
+export type BootstrapRejectsForeignOption = MustBeTrue<Equal<Extends<{ readonly preflightToolList: 1 }, Contract.BootstrapTestOptions>, false>>;
+export type BootstrapResolvesToAnExitCode = MustBeTrue<Equal<Awaited<ReturnType<typeof Bootstrap.bootstrap>>, Contract.ExitCode>>;
+export type ReportLaunchFailureCodes = MustBeTrue<Equal<ReturnType<typeof Bootstrap.reportLaunchFailure>, 1 | 2>>;
+
+/** `serveStdio` (src/transport.ts, outside the kernel contract): the input needs only the stream surface of the host (`unref` is optional), the output is a writable stream. */
+type StdioParams = Parameters<typeof serveStdio>[0];
+export type ServeStdioTakesTheHostStreams = MustBeTrue<Extends<Pick<Contract.BootstrapHost, 'input' | 'output'>, Pick<StdioParams, 'input' | 'output'>>>;
+export type ServeStdioHandlerTakesBytes = MustBeTrue<Equal<StdioParams['handleLine'], (line: Buffer) => Promise<string | null>>>;
+export type ServeStdioResolvesToAnOutcome = MustBeTrue<Equal<Awaited<ReturnType<typeof serveStdio>>, { readonly ok: true } | { readonly ok: false; readonly reason: 'output_error' | 'output_closed' | 'input_error' | 'input_closed' }>>;
+
+/** `createServer` (src/rpc.ts, outside the kernel contract) serves the kernel `RpcTool` and the local tool with a `handler`; an object with neither `invoke` nor `handler` is no tool. */
+type ServedTool = ServerDeps['registry'][number];
+export type ServerServesRpcTool = MustBeTrue<Extends<Contract.RpcTool, ServedTool>>;
+export type ServerServesLocalTool = MustBeTrue<Extends<LocalTool, ServedTool>>;
+export type ServerRejectsToolWithoutEntryPoint = MustBeTrue<Equal<Extends<{ readonly name: string; readonly description: string; readonly inputSchema: object }, ServedTool>, false>>;
+export type ServerLoggerAndProfileAreOptional = MustBeTrue<Equal<Extends<Omit<ServerDeps, 'logger' | 'profile'>, Parameters<typeof createServer>[0]>, true>>;
+export type ServerHandlesBytes = MustBeTrue<Equal<ReturnType<typeof createServer>['handleLine'], (buf: Buffer) => Promise<string | null>>>;
+
+/** The frame-limit marker is a type of its own: not a `ToolResult` (its `content` is empty, a result holds exactly one item), accepted by `measure` only; `fits` and `fitsWorstCase` take results alone. */
+export type LimitProbeIsTheMarkerType = MustBeTrue<Equal<typeof LIMIT_PROBE, Contract.FrameLimitProbe>>;
+export type MarkerIsNotAToolResult = MustBeTrue<Equal<Extends<Contract.FrameLimitProbe, Contract.ToolResult>, false>>;
+/** The content of the marker is exactly the empty tuple: a list type (eadonly never[]) would let a measurer with an inferred parameter read content[0].text unnoticed. */
+export type MarkerContentIsTheEmptyTuple = MustBeTrue<Equal<Contract.FrameLimitProbe['content'], readonly []>>;
+export type MarkerContentHasLengthZero = MustBeTrue<Equal<Contract.FrameLimitProbe['content']['length'], 0>>;
+export type ListContentIsNotTheMarker = MustBeTrue<Equal<Extends<{ readonly content: readonly never[]; readonly structuredContent: object }, Contract.FrameLimitProbe>, false>>;
+export type MeasureTakesResultOrMarker = MustBeTrue<Equal<Parameters<Contract.FrameContext['measure']>[0], Contract.ToolResult | Contract.FrameLimitProbe>>;
+export type FitsTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fits']>[0], Contract.ToolResult>>;
+export type FitsWorstCaseTakesResultsOnly = MustBeTrue<Equal<Parameters<Contract.FrameContext['fitsWorstCase']>[0], Contract.ToolResult>>;
+/** A measurer written for results only (it reads `content[0]`) is no longer a `FrameContext` measurer: the marker must be handled. */
+export type ResultOnlyMeasurerIsRefused = MustBeTrue<Equal<Extends<(result: Contract.ToolResult) => { readonly actual: number; readonly max: number }, Contract.FrameContext['measure']>, false>>;
+
+/** `canonicalEventUrls` promises no first element: an empty input gives an empty list, so the result is a plain readonly list, not a non-empty tuple. */
+export type EventUrlsAreAPlainList = MustBeTrue<Equal<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly string[]>>;
+export type EventUrlsMayBeEmpty = MustBeTrue<Extends<readonly [], ReturnType<typeof ConfigFlags.canonicalEventUrls>>>;
+export type EventUrlsAreNotANonEmptyTuple = MustBeTrue<Equal<Extends<ReturnType<typeof ConfigFlags.canonicalEventUrls>, readonly [string, ...string[]]>, false>>;
+
+/** Measurers with an INFERRED parameter that tell the marker apart compile: by the length of `content` (narrows the union of tuples) and by the identity of the constant. The unguarded read
+ *  `r.content[0].text` is refused by the compiler; that is proved by a run of the compiler in test/kernel-frame-limit-probe.test.ts. */
+export const measureByLength: Contract.FrameContext['measure'] = (r) => ({ actual: r.content.length === 0 ? 0 : r.content[0].text.length, max: 1 });

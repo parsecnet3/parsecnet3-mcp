@@ -10,7 +10,9 @@ export const RPC = Object.freeze({
 
 /** Протокольная ошибка JSON-RPC (уходит клиенту как error-ответ). */
 export class RpcError extends Error {
-  constructor(code, message) {
+  // `declare`: поле только объявлено (стирается без следа); значение задаёт конструктор.
+  declare readonly rpcCode: number;
+  constructor(code: number, message: string) {
     super(message);
     this.name = 'RpcError';
     this.rpcCode = code;
@@ -28,10 +30,13 @@ const TOOL_MESSAGES = Object.freeze({
   version_busy: 'Диагностика версии уже выполняется.',
 });
 
+export type ToolErrorCode = keyof typeof TOOL_MESSAGES;
 /** Ошибка выполнения инструмента (уходит клиенту как результат с isError: true). */
 export class ToolError extends Error {
-  /** @param {keyof typeof TOOL_MESSAGES} code @param {string} [detail] безопасная подсказка без значений аргументов */
-  constructor(code, detail) {
+  declare readonly toolCode: ToolErrorCode;
+  declare readonly detail: string | undefined;
+  /** @param detail безопасная подсказка без значений аргументов */
+  constructor(code: ToolErrorCode, detail?: string) {
     super(TOOL_MESSAGES[code] ?? TOOL_MESSAGES.not_available);
     this.name = 'ToolError';
     this.toolCode = TOOL_MESSAGES[code] ? code : 'not_available';
@@ -41,7 +46,10 @@ export class ToolError extends Error {
 
 /** Ошибка конфигурации запуска: содержит только имя переменной и код, но не значение. reason — необязательная фиксированная категория-подсказка. */
 export class ConfigError extends Error {
-  constructor(key, code, reason) {
+  declare readonly key: string;
+  declare readonly configCode: string;
+  declare readonly reason?: string;
+  constructor(key: string, code: string, reason?: string) {
     super(`${key}: ${code}`);
     this.name = 'ConfigError';
     this.key = key;

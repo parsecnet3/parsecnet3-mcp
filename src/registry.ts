@@ -11,8 +11,13 @@
 // объявления в WSDL, без дублей. Производные типы, не названные в запросе/ответе, сюда не входят (их даёт библиотека типов, WSDL_TYPES).
 // `[]` значит «именованных деклараций нет». Имя элемента запроса равно имени операции, элемента ответа — `<имя>Response`.
 
+import type { L0Entry, Registry, RegistryEntry, WsdlSpec } from '../contracts/kernel.d.mts';
 import { DECLARATIONS } from './operations/index.ts';
 import { bindOperation } from './operations/bind.ts';
+
+/** Строка таблицы реестра: имя операции и именованные типы запроса и ответа. */
+type Row = readonly [name: string, types: readonly string[]];
+
 
 const ACTION_PREFIX = 'http://parsec.ru/Parsec3IntergationService/';
 const PORT_TYPE = 'IntegrationServiceSoap';
@@ -20,7 +25,7 @@ const BINDING_SOAP11 = 'IntegrationServiceSoap';
 const BINDING_SOAP12 = 'IntegrationServiceSoap12';
 
 // [имя операции, именованные типы запроса и ответа (транзитивно, включая базы и элементы; порядок объявления в WSDL, без дублей)]
-const ROWS = [
+const ROWS: readonly Row[] = [
   ['ActivateVisitorRequest',['BaseResult','guid']],
   ['AddBioIdentifier',['BaseObject','GuidResult','BaseResult','BioIdentifier','guid']],
   ['AddPersonIdentifier',['BaseObject','BaseIdentifier','BaseResult','guid']],
@@ -179,27 +184,27 @@ const ROWS = [
   ['ValidateExtraFieldValue',['BaseObject','BaseResult','ExtraFieldValue','guid']],
 ];
 
-const DECLARED = new Map(DECLARATIONS.map((declaration) => [declaration.name, declaration]));
+const DECLARED = new Map<string, (typeof DECLARATIONS)[number]>(DECLARATIONS.map((declaration): [string, (typeof DECLARATIONS)[number]] => [declaration.name, declaration]));
 if (DECLARED.size !== DECLARATIONS.length || [...DECLARED.keys()].some((declared) => !ROWS.some(([name]) => name === declared))) throw new TypeError('registry: декларация операции с повторным именем или без записи реестра');
 
-function entry([name, types]) {
+function entry([name, types]: Row): RegistryEntry {
   const action = ACTION_PREFIX + name;
-  const wsdl = Object.freeze({
+  const wsdl: WsdlSpec = Object.freeze({
     portType: PORT_TYPE, operation: name, request: name, response: `${name}Response`, types: Object.freeze([...types]),
     soap11: BINDING_SOAP11, soap12: BINDING_SOAP12, actions: Object.freeze({ '1.1': action, '1.2': action }),
   });
   return Object.freeze({
     name,
     wsdl,
-    ...(DECLARED.has(name) ? { operation: bindOperation(DECLARED.get(name), wsdl) } : {}),
+    ...(DECLARED.has(name) ? { operation: bindOperation(DECLARED.get(name)!, wsdl) } : {}),
   });
 }
 
-export const REGISTRY = Object.freeze(ROWS.map(entry));
+export const REGISTRY: Registry = Object.freeze(ROWS.map(entry));
 
 // Источник допуска набора операторских сеансов (OpenSession, OpenSessionWithInLocale, ContinueSession, CloseSession): атомарное наличие `operation` у ВСЕХ принятых четырёх вариантов. Инвариант реестра,
 // а не вывод из argv; пока false — S2-пакеты блокируются с причиной blocked_dependency. В этой сборке все четыре сеанса объявлены в operations/index.ts, результат true, S2 не блокируются.
 const L0_NAMES = Object.freeze(['OpenSession', 'OpenSessionWithInLocale', 'ContinueSession', 'CloseSession']);
-export function l0Accepted(entries = REGISTRY) {
+export function l0Accepted(entries: readonly L0Entry[] = REGISTRY): boolean {
   return L0_NAMES.every((name) => entries.some((entry) => entry.name === name && entry.operation !== undefined));
 }

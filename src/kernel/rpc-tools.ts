@@ -7,22 +7,24 @@
 // после проверки формы: неверная форма — ошибка сервера (TypeError → Internal error JSON-RPC), а не Failure и не подмена: ошибки протокола и ошибки инструмента не смешиваются.
 
 // Достижимость: кадр подключает RPC-слой интегратора напрямую; побочных эффектов нет.
+import type { Executor, FrameContext, Operation, RpcTool, ToolResult } from '../../contracts/kernel.d.mts';
 import { LIMIT_PROBE } from './rpc-tools-frame.ts';
 import { assertJsonTree, jsonEquals, parseJsonStrict } from './rpc-tools-json.ts';
+import type { JsonNode } from './rpc-tools-json.ts';
 
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isObject = (value: unknown): value is object => value !== null && typeof value === 'object' && !Array.isArray(value);
 const RESULT_KEYS = new Set(['content', 'structuredContent', 'isError']);
 
-function deepFreeze(value) {
+function deepFreeze<T>(value: T): Readonly<T> {
   if (isObject(value) || Array.isArray(value)) for (const child of Object.values(value)) deepFreeze(child);
   return Object.freeze(value);
 }
-const publicCopy = (value) => deepFreeze(structuredClone(value));
+const publicCopy = <T>(value: T): Readonly<T> => deepFreeze(structuredClone(value));
 
 const FAILURE_FIELDS = ['code', 'phase', 'outcome', 'closeState', 'message'];
 
 /** Строка JSON.stringify либо `null` (глубина вне стека вызовов): тогда равенство решает итеративный строгий разбор — как и для форматированной записи. */
-function canonicalText(value) {
+function canonicalText(value: unknown): string | null {
   try { return JSON.stringify(value); } catch (error) { if (error instanceof RangeError) return null; throw error; }
 }
 
@@ -34,8 +36,9 @@ function canonicalText(value) {
  * и повтор ключа — нет. `isError` — только `true`. Failure — ровно `{error}` с кодом, фазой, исходом, closeState и сообщением и всегда с isError; прочие ветви — `operation`, `mcp`
  * и либо `data`, либо `mcp.dataState:"absent"` без `data`; `mcp.outcome` (rejected|unknown) требует isError, а ошибка без Failure требует `mcp.outcome`.
  */
-function assertToolResult(result, maxText) {
-  const bad = () => { throw new TypeError('rpc-tools: исполнитель вернул недопустимый результат'); };
+function assertToolResult(result: ToolResult, maxText: number): void {
+  // Явная подпись `never`: по ней вызовы отказа сужают типы после проверки.
+  const bad: () => never = () => { throw new TypeError('rpc-tools: исполнитель вернул недопустимый результат'); };
   if (!isObject(result) || !Object.keys(result).every((key) => RESULT_KEYS.has(key)) || !isObject(result.structuredContent)) bad();
   const { content, structuredContent: sc, isError } = result;
   if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text' || typeof content[0].text !== 'string' || Object.keys(content[0]).length !== 2) bad();
@@ -45,7 +48,7 @@ function assertToolResult(result, maxText) {
   if (!Number.isSafeInteger(maxText) || text.length > maxText || Buffer.byteLength(text, 'utf8') > maxText) bad();
   try { assertJsonTree(sc, Buffer.byteLength(text, 'utf8')); } catch { bad(); }
   if (text !== canonicalText(sc)) {
-    let parsed;
+    let parsed: JsonNode;
     try { parsed = parseJsonStrict(text); } catch { bad(); }
     if (!jsonEquals(parsed, sc)) bad();
   }
@@ -60,8 +63,8 @@ function assertToolResult(result, maxText) {
   if (outcome !== undefined && outcome !== 'rejected' && outcome !== 'unknown') bad();
   if ((outcome !== undefined) !== (isError === true)) bad();
 }
-export function toRpcTool(op, execute) {
-  const text = (value) => typeof value === 'string' && value.length > 0;
+export function toRpcTool(op: Operation, execute: Executor): RpcTool {
+  const text = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
   if (!isObject(op) || !text(op.name) || !text(op.title) || !text(op.description) || !isObject(op.annotations) || !isObject(op.inputSchema) || !isObject(op.outputSchema)) {
     throw new TypeError('toRpcTool: описание операции неполно');
   }
@@ -73,7 +76,7 @@ export function toRpcTool(op, execute) {
     annotations: publicCopy(op.annotations),
     inputSchema: publicCopy(op.inputSchema),
     outputSchema: publicCopy(op.outputSchema),
-    async invoke(args, frame) {
+    async invoke(args: unknown, frame: FrameContext): Promise<ToolResult> {
       if (!isObject(frame) || typeof frame.measure !== 'function' || typeof frame.fits !== 'function' || typeof frame.fitsWorstCase !== 'function') throw new TypeError('rpc-tools: нужен FrameContext');
       const result = await execute(op, args, frame);
       assertToolResult(result, frame.measure(LIMIT_PROBE).max);          // предел кадра — из FrameContext по константному пустому результату (без сериализации результата исполнителя)

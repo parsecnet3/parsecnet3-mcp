@@ -89,17 +89,14 @@ export class TransportFailure extends KernelError {
   }
 }
 
-/** Токены `hint`, которые код реально выдаёт. РАСХОЖДЕНИЕ С КОНТРАКТОМ: `LaunchRefusalHint` в contracts/kernel.d.mts не содержит `path_shape` (config-file.ts, config-help.ts его используют); контракт здесь не правится. */
-export type LaunchRefusalHintUsed = LaunchRefusalHint | 'path_shape';
-
 // Отказ запуска: код и (для известного флага) его имя без значения. bootstrap переводит его в код выхода 2 с фиксированной причиной; любое иное исключение — в 1.
 // Необязательный `hint` — токен из закрытого списка (`internal_session_allow` у `unexpected_credentials`; `value_shape` и `path_shape` у `config_invalid_value` по `tls-ca-file`): выбирает вариант фиксированной подсказки, значений не несёт.
-type LaunchRefusalInit = { readonly code: LaunchRefusalCode; readonly flag?: string; readonly hint?: LaunchRefusalHintUsed };
+type LaunchRefusalInit = { readonly code: LaunchRefusalCode; readonly flag?: string; readonly hint?: LaunchRefusalHint };
 export class LaunchRefusal extends Error {
   declare readonly code: LaunchRefusalCode;
   /** Имя известного флага без `--` и без значения. */
   declare readonly flag?: string;
-  declare readonly hint?: LaunchRefusalHintUsed;
+  declare readonly hint?: LaunchRefusalHint;
   constructor(init: LaunchRefusalInit);
   constructor({ code, flag, hint }: LaunchRefusalInit = {} as LaunchRefusalInit) {   // `= {}` — как у KernelError
     super(code ?? 'invalid_value');

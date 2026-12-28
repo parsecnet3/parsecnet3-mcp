@@ -1,4 +1,5 @@
 // Единственная точка входа продукта: ядро напрямую (справка, предпросмотр, serve). Прежняя конфигурация не конвертируется. Командная строка — только `--config`, `--preview`, `--help`; настройки — файл JSON.
+import type { ExitCode, StartEnv } from '../contracts/kernel.d.mts';
 import { assertNoLegacyEnv } from './config.ts';
 import { ConfigError } from './errors.ts';
 // Достижимость всех модулей ядра (index без побочных эффектов); режимы запуска разбирает parseLaunch, исполняет bootstrap.
@@ -8,7 +9,7 @@ import { parseLaunch } from './kernel/config.ts';
 import { readCaFile, readConfigFile } from './kernel/config-file.ts';
 import { LaunchRefusal } from './kernel/errors.ts';
 
-async function run(args, env) {
+async function run(args: readonly string[], env: StartEnv): Promise<ExitCode> {
   try {
     assertNoLegacyEnv(env);
     const launch = await parseLaunch(args, env, readConfigFile, readCaFile);
