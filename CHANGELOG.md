@@ -6,7 +6,14 @@ All notable changes are documented here. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
+The major version is because the launch path in the host configuration changes. The protocol, the tool list (156 operations), the schemas, the command line options, the JSON settings and the selection pins are the same as in 1.0.1. / Основная версия повышена, потому что меняется путь запуска в настройках хоста. Протокол, список инструментов (156 операций), схемы, параметры командной строки, JSON настроек и закрепления выбора те же, что в 1.0.1.
+
 ### Changed
+
+- All own code, tests, scripts and fixtures are TypeScript under the strict compiler settings (`npm run typecheck` is the plain `tsc --noEmit`); a permanent check refuses to loosen the configuration or to bring back an untyped file. Development tooling only: the server still has no runtime dependencies and needs no installation or build. / Весь собственный код, тесты, скрипты и фикстуры написаны на TypeScript со строгими настройками компилятора (`npm run typecheck` — это просто `tsc --noEmit`); постоянная проверка не даёт ослабить настройки или вернуть нетипизированный файл. Это касается только разработки: у сервера по-прежнему нет runtime-зависимостей, установка и сборка не нужны.
+- The DCO check of pull requests is a TypeScript script (`scripts/check-dco.ts`) with the same exit codes. / Проверка DCO для pull request — скрипт на TypeScript (`scripts/check-dco.ts`) с теми же кодами выхода.
 
 - The server is now TypeScript run directly by the pinned Node.js 26.14.0 (erased types, no build). **The launch path changes from `src/server.mjs` to `src/server.ts`**: update the `args` of the MCP host configuration. Command-line options, the JSON settings, the protocol, the tool list and schemas, and the selection pins are unchanged. / Сервер теперь написан на TypeScript и исполняется закреплённым Node.js 26.14.0 напрямую (типы стираются, сборки нет). **Путь запуска меняется с `src/server.mjs` на `src/server.ts`**: обновите `args` в настройках MCP-хоста. Параметры командной строки, JSON настроек, протокол, список инструментов и схемы, закрепления выбора не меняются.
 

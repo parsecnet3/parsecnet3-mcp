@@ -9,7 +9,7 @@
 [![MCP stdio](https://img.shields.io/badge/MCP-stdio-6554c0?style=flat-square)](docs/en/protocol.md)
 [![SDK 2026.09](https://img.shields.io/badge/SDK-2026.09-0e7490?style=flat-square)](docs/en/catalog.md)
 [![156 operations](https://img.shields.io/badge/operations-156-0e7490?style=flat-square)](docs/en/implementation-matrix.md)
-[![Status 1.0.1](https://img.shields.io/badge/status-1.0.1-3178c6?style=flat-square)](CHANGELOG.md)
+[![Status 2.0.0](https://img.shields.io/badge/status-2.0.0-3178c6?style=flat-square)](CHANGELOG.md)
 [![CI](https://github.com/parsecnet3/parsecnet3-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsecnet3/parsecnet3-mcp/actions/workflows/ci.yml)
 
 <a href="docs/en/index.md"><img src="https://img.shields.io/badge/Documentation-read-0969da?style=for-the-badge" alt="Documentation" height="34"></a>
@@ -202,7 +202,7 @@ These are selection labels, not permissions or guarantees about everything an op
 
 ## Project status & roadmap
 
-**1.0.1** covers the full SDK 2026.09 catalog. Adapter coverage and verified behavior are separate: see [limitations](docs/en/limitations.md) for what has not been verified. See the [release notes](CHANGELOG.md) for changes and the [roadmap](docs/en/roadmap.md) for possible next steps, not release commitments.
+**2.0.0** covers the full SDK 2026.09 catalog. Adapter coverage and verified behavior are separate: see [limitations](docs/en/limitations.md) for what has not been verified. See the [release notes](CHANGELOG.md) for changes and the [roadmap](docs/en/roadmap.md) for possible next steps, not release commitments.
 
 ## Contributing, security & license
 
