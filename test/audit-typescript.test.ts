@@ -1,5 +1,6 @@
-// Аудит публичного дерева знает файлы `.ts` так же, как `.mjs` (scripts/lib/public-audit.ts): нарушение в файле `.ts` и в имени пути ловится, чистый `.ts` проходит, lock-файл npm
-// не принимается за метку пакета работ, а ссылка-файл `.git` рабочего дерева Git не считается частью публикации. Нарушения собираются из фрагментов, чтобы в этом файле их не было.
+// Аудит публичного дерева (scripts/lib/public-audit.ts) знает исходники только `.ts`: нарушение в файле `.ts` и в имени пути ловится, чистый `.ts` проходит, любой файл `.js`, `.mjs`, `.cjs`
+// (а также `.jsx`, `.tsx` и `.mts`/`.cts`, не являющиеся декларациями) отвергается по имени и при этом всё равно читается, lock-файл npm не принимается за метку пакета работ, а ссылка-файл
+// `.git` рабочего дерева Git не считается частью публикации. Нарушения собираются из фрагментов, чтобы в этом файле их не было.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,9 +12,24 @@ import { auditFiles, auditPaths, auditTree, isTextPath, walkTree } from '../scri
 const glue = (...parts: string[]): string => parts.join('');
 const repository = fileURLToPath(new URL('../', import.meta.url));
 
-test('расширения: `.ts`, `.mjs` и файлы деклараций — текст, `.tsx` и `.js` без перечисления — нет; lock-файл и настройки компилятора — обычный текст', () => {
-  for (const path of ['src/a.ts', 'src/a.mjs', 'test/a.test.ts', 'contracts/kernel.d.mts', 'src/a.d.ts', 'tsconfig.json', 'package-lock.json', 'scripts/lib/x.ts']) assert.equal(isTextPath(path), true, path);
-  for (const path of ['src/a.tsx', 'src/a.coffee', 'src/a.ts.bak', 'src/a.exe']) assert.equal(isTextPath(path), false, path);
+test('расширения: `.ts` и файлы деклараций — текст, `.js`, `.mjs`, `.cjs` и `.tsx` — нет; lock-файл и настройки компилятора — обычный текст', () => {
+  for (const path of ['src/a.ts', 'test/a.test.ts', 'contracts/kernel.d.mts', 'src/a.d.ts', 'tsconfig.json', 'package-lock.json', 'scripts/lib/x.ts']) assert.equal(isTextPath(path), true, path);
+  for (const path of ['src/a.mjs', 'src/a.js', 'src/a.cjs', 'src/a.tsx', 'src/a.coffee', 'src/a.ts.bak', 'src/a.exe']) assert.equal(isTextPath(path), false, path);
+});
+
+test('файл JavaScript в дереве — нарушение по имени, где бы он ни лежал и что бы ни содержал; его текст всё равно читается, а декларации `.d.ts` и `.d.mts` проходят', async () => {
+  const stray = ['a.js', 'a.mjs', 'a.cjs', 'a.jsx', 'a.tsx', 'a.mts', 'a.cts', 'A.MJS', 'x.test.mjs', 'a.d.mjs', 'a.d.js'];
+  for (const place of ['src', 'test', 'acceptance', 'scripts', 'contracts', 'docs', 'examples', '.github']) {
+    const paths = stray.map((name) => `${place}/${name}`);
+    const found = await auditFiles(paths, async () => 'export const a = 1;\n');
+    for (const path of paths) assert.ok(found.violations.some((line) => line.startsWith(`${path}: the project has no JavaScript sources`)), `${path}: ${found.violations.join(' | ')}`);
+    assert.ok(!found.violations.some((line) => line.includes('unexpected binary file')), 'не «двоичный файл»: это скрипт');
+  }
+  // Файл JavaScript читается как текст: частный маркер и BOM в нём тоже видны.
+  const marked = await auditFiles(['src/a.mjs'], async () => `\ufeff// ${glue('SDK', '_PN3')} folder\n`);
+  assert.ok(marked.violations.some((line) => line.includes('private marker')) && marked.violations.some((line) => line.includes('BOM')), marked.violations.join(' | '));
+  const declarations = ['contracts/kernel.d.mts', 'contracts/x.d.cts', 'src/a.d.ts', 'src/a.ts', 'test/a.test.ts'];
+  assert.deepEqual((await auditFiles(declarations, async () => 'export {};\n')).violations.filter((line) => line.includes('no JavaScript sources')), [], 'декларации — не скрипты');
 });
 
 test('файл `.ts`: частный маркер, BOM, CR, внутренняя метка, след процесса и метка требования в заголовке теста ловятся; чистый `.ts` проходит', async () => {

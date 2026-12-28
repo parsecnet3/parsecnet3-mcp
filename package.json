@@ -12,12 +12,12 @@
   "engines": { "node": "26.14.0" },
   "scripts": {
     "start": "node src/server.ts",
-    "typecheck": "node scripts/typecheck.ts",
-    "test": "node --test --test-concurrency=8 --test-timeout=240000 \"test/*.test.{mjs,ts}\"",
-    "test:acceptance": "node --test --test-concurrency=8 --test-timeout=240000 \"acceptance/*.test.{mjs,ts}\"",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=8 --test-timeout=240000 \"test/*.test.ts\"",
+    "test:acceptance": "node --test --test-concurrency=8 --test-timeout=240000 \"acceptance/*.test.ts\"",
     "test:sdk": "node scripts/test-sdk.ts",
     "test:excerpts": "node scripts/test-excerpts.ts",
-    "test:docs": "node --test --test-timeout=240000 \"test/docs/*.test.{mjs,ts}\"",
+    "test:docs": "node --test --test-timeout=240000 \"test/docs/*.test.ts\"",
     "docs:check": "node scripts/gen-reference.ts --check && node scripts/gen-catalog.ts --check && node scripts/gen-implementation-matrix.ts --check",
     "docs:generate": "node scripts/gen-reference.ts --write && node scripts/gen-catalog.ts --write && node scripts/gen-implementation-matrix.ts --write",
     "release:check": "node scripts/release-check.ts"

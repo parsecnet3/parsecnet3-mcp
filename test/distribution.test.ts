@@ -4,7 +4,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { SERVER_VERSION } from '../src/meta.ts';
-import { moduleReferences } from './helpers/module-syntax.ts';
 import { loadSourceTree, localImports } from './helpers/source-gates.ts';
 import { copyRegularFiles, linkInside, listWorkTreeFiles, makeTempDir, mkdirInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
@@ -37,7 +36,7 @@ type LabelException = string[] & [where: string, anchor: string, reason: string]
 type LabelHitsWithExceptions = (text: string, exceptions: readonly string[]) => string[];
 
 test('в поставке нет альтернативных входов, все модули src достижимы из штатного входа', async () => {
-  // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл); штатный вход — тот из двух файлов `src/server`, который существует.
+  // Модули src/ — файлы `.ts`; штатный вход — `src/server.ts`.
   const files = listSourceFiles(root, { area: 'src' }).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
   assert.ok(files.length > 0);
   const visited = new Set<string>();
@@ -75,12 +74,10 @@ test('package.json: лицензия, закрытый пакет, без runtim
   assert.match(pkg.description,/independent local MCP server/i);
   assert.match(pkg.description,/not affiliated/i);
   for (const name of ['start','typecheck','test','test:acceptance','test:sdk','test:excerpts','test:docs','docs:check','docs:generate','release:check']) assert.equal(typeof pkg.scripts[name],'string',name);
-  // Проверка типов — собственный сценарий проекта на локальном компиляторе из node_modules (не npx): он запускает его на tsconfig.json и не выводит ошибки только тех файлов, что поимённо перечислены в typing-backlog.txt (маски там нет).
-  assert.equal(pkg.scripts.typecheck,'node scripts/typecheck.ts','проверка типов — сценарий проекта, компилятор локальный из node_modules, не npx');
-  assert.ok(moduleReferences(await read('scripts/typecheck.ts')).some(reference => reference.kind === 'import' && reference.spec === 'typescript' && reference.shape === 'default' && reference.defaultName === 'ts' && !reference.typeOnly),'сценарий берёт локальный пакет typescript');
-  assert.match(await read('scripts/typecheck.ts'),/runTypecheck\(.*, ts\)/,'сценарий запускает общую проверку scripts/lib/typecheck.ts с локальным компилятором');
-  assert.doesNotMatch(await read('tsconfig.json'),/"exclude"/,'очередь типизации — typing-backlog.txt, а не маска в tsconfig.json');
-  // Одна проверенная маска на оба расширения в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).
+  // Проверка типов — прямой запуск закреплённого компилятора из node_modules/.bin (npm добавляет его в PATH; не npx) по tsconfig.json: ни драйвера, ни очереди, ни маски исключений.
+  // Строгие настройки и охват tsconfig.json проверяет test/typescript-strictness.test.ts, возврат очереди в pull request — scripts/check-backlog-ratchet.ts.
+  assert.equal(pkg.scripts.typecheck,'tsc --noEmit','проверка типов — прямой запуск tsc по tsconfig.json: без драйвера и без очереди');
+  // Одна проверенная маска `.test.ts` в каждом контуре (release:check запускает файлы по этой же маске и отказывает, если её нет).
   for (const [name,mask] of Object.entries(CONTOUR_MASKS)) assert.ok(pkg.scripts[name].includes(`"${mask}"`),`${name}: маска ${mask}`);
   assert.doesNotMatch(pkg.scripts.test,/test\/sdk|test\/docs|test\/excerpts/,'основной контур не загружает второй контур и контур документации');
   // Without these flags the runner starts one file per core minus one and waits for a hung test forever: the suite is bound by process start-up and loopback
@@ -91,10 +88,10 @@ test('package.json: лицензия, закрытый пакет, без runtim
   assert.match(pkg.scripts['docs:generate'],/gen-reference\.ts --write/);
 });
 
-test('второй контур не попадает в основной набор: в test/*.test.{mjs,ts} и acceptance/*.test.{mjs,ts} нет обращений к SDK и docs', async () => {
+test('второй контур не попадает в основной набор: в test/*.test.ts и acceptance/*.test.ts нет обращений к SDK и docs', async () => {
   const dirs = ['test/','acceptance/'];
   for (const dir of dirs) {
-    for (const file of (await readdir(new URL(dir,root))).filter(name => /\.test\.(?:mjs|ts)$/.test(name) && name !== 'distribution.test.ts')) {
+    for (const file of (await readdir(new URL(dir,root))).filter(name => /\.test\.ts$/.test(name) && name !== 'distribution.test.ts')) {
       const text = await readFile(new URL(`${dir}${file}`,root),'utf8');
       assert.doesNotMatch(text,/PARSECNET_SDK_WSDL|PARSECNET_EXCERPT_SOURCE|check-excerpts|\.\.\/docs\/|\.\.\/README|IntegrationService\.wsdl|SDK_Interation/,`${dir}${file}`);
     }
@@ -159,88 +156,88 @@ test('аудит публичного дерева: нет следов част
 test('аудит имён путей: этапные коды, слова review/slice в именах тестов и частные маркеры в имени отвергаются, поведенческие имена проходят', () => {
   const join = (...parts: string[]) => parts.join('');
   const bad = {
-    [join('test/kernel-', 'k', '2-re', 'view-10.test.mjs')]: 'review',
-    [join('test/operations-sessions-re', 'view-fixes.test.mjs')]: 'review',
-    [join('acceptance/operations-sli', 'ce-loopback.test.mjs')]: 'slice',
-    [join('test/helpers/', 'y', '1-kit.mjs')]: 'stage code',
-    [join('test/operations-pack', 'age-', 'l5-pins.test.mjs')]: 'stage code',
-    [join('test/kernel-', 'r', '4b-credentials.test.mjs')]: 'stage code',
-    [join('test/', 'ya', '11-output.test.mjs')]: 'stage code',
-    [join('scripts/lib/', 'rou', 'nd-', '2.mjs')]: 'stage code',
-    [join('test/fixtures/kernel-', 'k', '1/wsdl.mjs')]: 'stage code',
+    [join('test/kernel-', 'k', '2-re', 'view-10.test.ts')]: 'review',
+    [join('test/operations-sessions-re', 'view-fixes.test.ts')]: 'review',
+    [join('acceptance/operations-sli', 'ce-loopback.test.ts')]: 'slice',
+    [join('test/helpers/', 'y', '1-kit.ts')]: 'stage code',
+    [join('test/operations-pack', 'age-', 'l5-pins.test.ts')]: 'stage code',
+    [join('test/kernel-', 'r', '4b-credentials.test.ts')]: 'stage code',
+    [join('test/', 'ya', '11-output.test.ts')]: 'stage code',
+    [join('scripts/lib/', 'rou', 'nd-', '2.ts')]: 'stage code',
+    [join('test/fixtures/kernel-', 'k', '1/wsdl.ts')]: 'stage code',
     [join('docs/', 'SDK', '_PN3', '/x.md')]: 'private marker',
     [join('docs/', 'parsec', '-net-', 'sdk', '.md')]: 'private marker',
-    [join('test/operations-create-visitor-request-', 'c', '2.test.mjs')]: 'stage code',
-    [join('src/', 'y', '7', '-tag.mjs')]: 'work tag',
-    [join('src/', 'standard', '-v2', '.mjs')]: 'work tag',
+    [join('test/operations-create-visitor-request-', 'c', '2.test.ts')]: 'stage code',
+    [join('src/', 'y', '7', '-tag.ts')]: 'work tag',
+    [join('src/', 'standard', '-v2', '.ts')]: 'work tag',
   };
   const found = auditPaths(Object.keys(bad));
   for (const [path, what] of Object.entries(bad)) assert.ok(found.some((line) => line.startsWith(`${path}:`) && line.includes(what.split(' ')[0]!)), `${path}: ${what}`);
-  const good = ['test/xml-parser.test.mjs', 'test/event-history-read.test.mjs', 'test/helpers/event-history-kit.mjs', 'test/preview-selection.test.mjs', 'test/overview-table.test.mjs',
-    'acceptance/helpers/stdio-child.mjs', 'src/operations/GetEvents.mjs', 'src/registry.mjs', 'data/notes/part-1.json', 'docs/en/reference/GetPerson.md', 'docs/ru/catalog.md',
-    'scripts/lib/public-audit.mjs', 'test/sha256-digest.test.mjs', 'test/fixtures/wsdl-golden-requests.json', '.gitignore', 'package.json', 'DCO'];
+  const good = ['test/xml-parser.test.ts', 'test/event-history-read.test.ts', 'test/helpers/event-history-kit.ts', 'test/preview-selection.test.ts', 'test/overview-table.test.ts',
+    'acceptance/helpers/stdio-child.ts', 'src/operations/GetEvents.ts', 'src/registry.ts', 'data/notes/part-1.json', 'docs/en/reference/GetPerson.md', 'docs/ru/catalog.md',
+    'scripts/lib/public-audit.ts', 'test/sha256-digest.test.ts', 'test/fixtures/wsdl-golden-requests.json', '.gitignore', 'package.json', 'DCO'];
   assert.deepEqual(auditPaths(good), []);
   // The words are an error only in the names of tests; a documentation page or a script may use them.
-  assert.deepEqual(auditPaths([join('docs/en/re', 'view-process.md'), join('scripts/sli', 'ce-report.mjs')]), []);
+  assert.deepEqual(auditPaths([join('docs/en/re', 'view-process.md'), join('scripts/sli', 'ce-report.ts')]), []);
   // Exceptions are narrow and explained: every entry names an existing kind of path and carries a reason.
   for (const [path, reason] of Object.entries(NAME_EXCEPTIONS)) { assert.match(path, /^(test|acceptance)\//, path); assert.ok(typeof reason === 'string' && reason.length >= 20, `${path}: reason`); }
   // A path that is not listed stays a violation.
-  assert.ok(auditPaths([join('test/helpers/', 'y', '9-kit.mjs')]).length > 0);
+  assert.ok(auditPaths([join('test/helpers/', 'y', '9-kit.ts')]).length > 0);
 });
 
 // Process traces (names of reviewers and models, stage codes, edit labels, words about the history of checks, package labels) are rejected; behavioural wording passes.
 async function assertProcessTraces() {
   const join = (...parts: string[]) => parts.join('');
   const bad: Readonly<Record<string, string>> = {
-    'a.mjs': join('// Regressions by the independent ', 'So', 'l and ', 'Astr', 'a.\n'),
-    'b.mjs': join('// ', 'G', 'PT found it; ', 'Clau', 'de fixed it; ', 'Op', 'us, ', 'Sonn', 'et, ', 'Cod', 'ex, ', 'Gemi', 'ni.\n'),
-    'c.mjs': join('// ', 'K', '2 executor.\n'),
-    'd.mjs': join("test('", 'Y', "1 events', () => {});\n"),
-    'e.mjs': join('// ', 'R', '13 round.\n'),
-    'f.mjs': join('// the ', 'R', '4-b file\n'),
-    'g.mjs': join('// ', 'L', '11 write.\n'),
-    'h.mjs': join('// the second fix ', 're', 'v.2 of the loader\n'),
-    'i.mjs': join('// ', 'Package', ' I: hardware commands\n'),
-    'j.mjs': join('// ', 'Па', 'кет ', 'Y', '1: события\n'),
-    'k.mjs': join('// после ', 'ре', 'вью замечание принято\n'),
-    'l.mjs': join('// ', 'ра', 'унд 3\n'),
-    'm.mjs': join('// ', 'финальный па', 'тч\n'),
-    'n.mjs': join('// ', 'пакет', ' M: чтения\n'),
+    'a.ts': join('// Regressions by the independent ', 'So', 'l and ', 'Astr', 'a.\n'),
+    'b.ts': join('// ', 'G', 'PT found it; ', 'Clau', 'de fixed it; ', 'Op', 'us, ', 'Sonn', 'et, ', 'Cod', 'ex, ', 'Gemi', 'ni.\n'),
+    'c.ts': join('// ', 'K', '2 executor.\n'),
+    'd.ts': join("test('", 'Y', "1 events', () => {});\n"),
+    'e.ts': join('// ', 'R', '13 round.\n'),
+    'f.ts': join('// the ', 'R', '4-b file\n'),
+    'g.ts': join('// ', 'L', '11 write.\n'),
+    'h.ts': join('// the second fix ', 're', 'v.2 of the loader\n'),
+    'i.ts': join('// ', 'Package', ' I: hardware commands\n'),
+    'j.ts': join('// ', 'Па', 'кет ', 'Y', '1: события\n'),
+    'k.ts': join('// после ', 'ре', 'вью замечание принято\n'),
+    'l.ts': join('// ', 'ра', 'унд 3\n'),
+    'm.ts': join('// ', 'финальный па', 'тч\n'),
+    'n.ts': join('// ', 'пакет', ' M: чтения\n'),
     'docs/o.md': join('See ', 'Clau', 'de for details.\n'),
     // Real misses of the earlier pattern: a letter glued to the digits, a capital suffix, codes inside names and temporary-directory prefixes, numbered findings.
-    'p.mjs': join('test(`', 'L', '13a stdio/TLS SOAP ${version}: tools/call`, async () => {});\n'),
-    'q.mjs': join("const MARK = 'SYNTH-", 'R', "4B-MARK-3';\n"),
-    'r.mjs': join("mkdtempSync(join(tmpdir(), 'pn3-", 'r', "5-s2-'));\n"),
-    's.mjs': join("assert.deepEqual(a, b, '", 'L', "13_DELETE_EXPECTS_OPERATION');\n"),
-    't.mjs': join('// the ', 'K', '2b layer\n'),
-    'u.mjs': join('// the ', 'Y', '1c file\n'),
-    'v.mjs': join("test('", 'G', "1: a long series is assembled', () => {});\n"),
-    'w.mjs': join('// ', 'F', '8: the second child stays alive\n'),
-    'x.mjs': join('// ───────── ', 'P', '1: outer wrapper ─────────\n'),
-    'y.mjs': join("test('internal_session_denied (", 'F', "01): the text names the key', () => {});\n"),
-    'z.mjs': join('const BEFORE_', 'K', '1 = [];\n'),
-    'aa.mjs': join("test(`${name}: ", 'A', '2 — a declared type is compatible`, () => {});\n'),
+    'p.ts': join('test(`', 'L', '13a stdio/TLS SOAP ${version}: tools/call`, async () => {});\n'),
+    'q.ts': join("const MARK = 'SYNTH-", 'R', "4B-MARK-3';\n"),
+    'r.ts': join("mkdtempSync(join(tmpdir(), 'pn3-", 'r', "5-s2-'));\n"),
+    's.ts': join("assert.deepEqual(a, b, '", 'L', "13_DELETE_EXPECTS_OPERATION');\n"),
+    't.ts': join('// the ', 'K', '2b layer\n'),
+    'u.ts': join('// the ', 'Y', '1c file\n'),
+    'v.ts': join("test('", 'G', "1: a long series is assembled', () => {});\n"),
+    'w.ts': join('// ', 'F', '8: the second child stays alive\n'),
+    'x.ts': join('// ───────── ', 'P', '1: outer wrapper ─────────\n'),
+    'y.ts': join("test('internal_session_denied (", 'F', "01): the text names the key', () => {});\n"),
+    'z.ts': join('const BEFORE_', 'K', '1 = [];\n'),
+    'aa.ts': join("test(`${name}: ", 'A', '2 — a declared type is compatible`, () => {});\n'),
     // Two-letter codes, a letter in parentheses after the number, a title that continues after the label with a space, and a label named by the noun that points at it.
-    'bb.mjs': join("test('", 'YA', "11 codec: the receipt', () => {});\n"),
-    'cc.mjs': join("test('", 'B', "4(a): one policy for nil', () => {});\n"),
-    'dd.mjs': join('test(`', 'C', '2 ${label}`, () => {});\n'),
-    'ee.mjs': join('// the project ', 'решение ', 'C', '2 about the receipt\n'),
-    'ff.mjs': join('// see the ', 'finding ', 'AB', '12 of the second pass\n'),
+    'bb.ts': join("test('", 'YA', "11 codec: the receipt', () => {});\n"),
+    'cc.ts': join("test('", 'B', "4(a): one policy for nil', () => {});\n"),
+    'dd.ts': join('test(`', 'C', '2 ${label}`, () => {});\n'),
+    'ee.ts': join('// the project ', 'решение ', 'C', '2 about the receipt\n'),
+    'ff.ts': join('// see the ', 'finding ', 'AB', '12 of the second pass\n'),
   };
   // `as string` in the readers below: the paths come from the keys of the same record, so every one of them has its text.
   const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path] as string);
   for (const path of Object.keys(bad)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: process trace`)), path);
   const good: Readonly<Record<string, string>> = {
-    'ok1.mjs': '// Session classes S0…S3; the SHA-256 of the file; U+2028; HTTP 400; K is a key, L is a length.\n',
-    'ok2.mjs': "test('the preview lists names; a revision of the selection; rounds up to the byte', () => {});\n",
-    'ok3.mjs': join('// Версия R1234 и колонка L1234 в данных не метки; пре', 'вью страницы; кандидат; ревизия выбора.\n'),
-    'ok4.mjs': "const frame = 'xK1y Lx10z';\n",
+    'ok1.ts': '// Session classes S0…S3; the SHA-256 of the file; U+2028; HTTP 400; K is a key, L is a length.\n',
+    'ok2.ts': "test('the preview lists names; a revision of the selection; rounds up to the byte', () => {});\n",
+    'ok3.ts': join('// Версия R1234 и колонка L1234 в данных не метки; пре', 'вью страницы; кандидат; ревизия выбора.\n'),
+    'ok4.ts': "const frame = 'xK1y Lx10z';\n",
     // Vocabulary of the product and ordinary variables are not labels: session classes, the operator-session set identifiers, control-character classes, loop variables.
-    'ok6.mjs': "test('S2: the opener needs a ref', () => {});\nconst r3 = a(), l2 = b(); // C0 and C1 control characters; (S3: no sessionID); forms(P12)\n",
-    'ok7.mjs': join('const ', 'L', '0_NAMES = [];\nconst BEFORE_', 'L', '0 = [];\nconst ', 'L', "0_BENCH_NAMES = [];\n"),
+    'ok6.ts': "test('S2: the opener needs a ref', () => {});\nconst r3 = a(), l2 = b(); // C0 and C1 control characters; (S3: no sessionID); forms(P12)\n",
+    'ok7.ts': join('const ', 'L', '0_NAMES = [];\nconst BEFORE_', 'L', '0 = [];\nconst ', 'L', "0_BENCH_NAMES = [];\n"),
     // Identifiers of the SDK, hex, HTTP and the product vocabulary are not labels: they are not at the label position or are in the vocabulary.
-    'ok8.mjs': "// the V8 stack; HTTP2 framing; 0xAB12 and 5E3 as numbers\nconst ns = ENVELOPE_NS['1.1'], NS11 = ns, T00 = 'T00:00:00';\ntest('SHA256 digest of the S1 session (S2: explicit) and C1 controls', () => {});\n",
-    'ok9.mjs': "/** the codes of Windows-1251 and CP437 are encodings; (C0 and C1) are control characters */\ntest('S0: no ready session', () => {});\n",
+    'ok8.ts': "// the V8 stack; HTTP2 framing; 0xAB12 and 5E3 as numbers\nconst ns = ENVELOPE_NS['1.1'], NS11 = ns, T00 = 'T00:00:00';\ntest('SHA256 digest of the S1 session (S2: explicit) and C1 controls', () => {});\n",
+    'ok9.ts': "/** the codes of Windows-1251 and CP437 are encodings; (C0 and C1) are control characters */\ntest('S0: no ready session', () => {});\n",
     'docs/ok5.md': 'The package of the release and a package manager. Package a: lowercase prose.\n',
   };
   const clean = await auditFiles(Object.keys(good), async (path: string) => good[path] as string);
@@ -277,11 +274,11 @@ test('аудит чувствителен: каждое правило сраб�
     'docs/e.md': join('AI', '-Work', 'space', '\n'),
     'docs/f.md': 'bom\n'.replace(/^/, '\ufeff'),
     'docs/g.md': 'a\r\nb\n',
-    'src/h.mjs': join('// ', 'y', '7', ' tag\n'),
-    'test/i.mjs': join('// ', 'R', '2', ' tag\n'),
-    'scripts/j.mjs': join('// ', 'standard', '-v2', '\n'),
+    'src/h.ts': join('// ', 'y', '7', ' tag\n'),
+    'test/i.ts': join('// ', 'R', '2', ' tag\n'),
+    'scripts/j.ts': join('// ', 'standard', '-v2', '\n'),
   };
-  const clean: Readonly<Record<string, string>> = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.mjs': '// Round 2 of the pager. Version 20.\n' };
+  const clean: Readonly<Record<string, string>> = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.ts': '// Round 2 of the pager. Version 20.\n' };
   const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(path)), path);
   assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
@@ -305,11 +302,11 @@ test('аудит бинарных файлов: допустимы ровно д
   // The allow-list is by exact path: the same file name elsewhere is not allowed.
   assert.ok((await auditFiles(['docs/logo-512.png'], spy)).violations.some((line) => line.includes('unexpected binary')));
   // Text files of the tree pass; a text file with a NUL or a replacement character is refused.
-  const texts: Readonly<Record<string, string>> = { 'a.mjs': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
+  const texts: Readonly<Record<string, string>> = { 'a.ts': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.d.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
   assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path] as string)).violations, []);
-  const broken: Readonly<Record<string, string>> = { 'a.mjs': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
+  const broken: Readonly<Record<string, string>> = { 'a.ts': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
   const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path] as string);
-  assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['a.mjs', 'b.md']);
+  assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['a.ts', 'b.md']);
   // The ignore rules keep such files out of the repository in the first place.
   const rules = (await read('.gitignore')).split('\n');
   for (const rule of ['*.pdf', '*.wsdl', '*.zip', '*.7z', '*.tar*']) assert.ok(rules.includes(rule), rule);
@@ -364,7 +361,7 @@ test('аудит: частный путь находится при любой �
   for (const text of clean) assert.equal(hit(text), false, text);
   const files = Object.fromEntries(clean.map((text, index): [string, string] => [`docs/clean-${index}.md`, `${text}\n`]));
   assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path] as string)).violations, []);
-  const dirty: Readonly<Record<string, string>> = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.mjs': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
+  const dirty: Readonly<Record<string, string>> = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.ts': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
   const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: private marker`)), path);
 });
@@ -381,7 +378,7 @@ test('аудит меток требований и тестов: метка в 
       `throw new Error(\`\${x} ${label}: wrong\`);\n`);
     if (index === 0) bad.push(`// (see ${label})\n`, `// codes: UTF-16 and ${label}\n`);
   }
-  const files = Object.fromEntries(bad.map((text, index): [string, string] => [`test/bad-${index}.mjs`, text]));
+  const files = Object.fromEntries(bad.map((text, index): [string, string] => [`test/bad-${index}.ts`, text]));
   const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
   for (const path of Object.keys(files)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:`) && line.includes(': requirement or test label in a')), `${path}: ${files[path]}`);
   // Documentation prose is not code: the rule is for code, tests and scripts.
@@ -402,11 +399,11 @@ test('аудит меток требований и тестов: метка в 
     '// the dates follow ISO-8601 and the text is ISO-8859-1; see RFC-2616, IEEE-754 and ECMA-262; the class is A-Z0-9\n',
     "test('ISO-8601 dates and RFC-2616 headers are parsed', () => {});\n",
   ];
-  const clean = Object.fromEntries(good.map((text, index): [string, string] => [`test/ok-${index}.mjs`, text]));
+  const clean = Object.fromEntries(good.map((text, index): [string, string] => [`test/ok-${index}.ts`, text]));
   assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
   // A word that merely starts like a standard is still a label; the allowed names match whole tokens only.
   for (const text of [join('// UTF', '-1X: x\n'), join('// SHA', '-2FA text\n'), join('// JSON', '-RPC2 text\n'), join('// SOAP', '-ENVX text\n'), join('// UTF', '-16LEX text\n')]) {
-    assert.ok((await auditFiles(['test/p.mjs'], async () => text)).violations.some((line) => line.includes('requirement or test label')), text);
+    assert.ok((await auditFiles(['test/p.ts'], async () => text)).violations.some((line) => line.includes('requirement or test label')), text);
   }
   // The tokens are checked one by one: an allowed name next to a label does not hide it (checked above with the comment that lists an encoding and a label).
   // Exceptions are narrow and explained: the path exists, the anchor is literally in a line of it, there is a reason.
@@ -446,9 +443,9 @@ test('аудит меток, сканер по токенам: заголово�
   // The first argument of the call is the title; a label in another argument or in an ordinary string in the body is not.
   assert.deepEqual(kinds(`test('plain title', () => { run('inside ${label} text'); });\n`), []);
   // The audit names the place and never the label, on every line.
-  const files: Readonly<Record<string, string>> = { 'test/a.mjs': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.mjs': `/*\n ${other} a\n*/\n` };
+  const files: Readonly<Record<string, string>> = { 'test/a.ts': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.ts': `/*\n ${other} a\n*/\n` };
   const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
-  assert.deepEqual(found.violations.map((line) => line.split(':').slice(0, 2).join(':')), ['test/a.mjs:2', 'test/b.mjs:2']);
+  assert.deepEqual(found.violations.map((line) => line.split(':').slice(0, 2).join(':')), ['test/a.ts:2', 'test/b.ts:2']);
   assert.ok(found.violations.every((line) => !line.includes(label) && !line.includes(other)));
 });
 
@@ -592,8 +589,8 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-dco\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
   assert.doesNotMatch(hygiene, /check-dco\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-dco/g) ?? []).length, 1);
-  // The ratchet of the typing backlog: the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
-  assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
+  // The typing ratchet (the typing queue stays closed, the strictness of the compiler configuration stays): the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
+  assert.match(hygiene, /(?:^|\n) {6}- name: Typing ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
   assert.doesNotMatch(hygiene, /check-backlog-ratchet\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-backlog-ratchet/g) ?? []).length, 1);
   assert.ok(hygiene.indexOf('check-dco.ts') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
@@ -656,7 +653,7 @@ test('адреса репозитория: приватный канал в ан
   }
   // A sentence that ends with an address is not part of it, and the code areas (tests list wrong addresses on purpose) are not scanned.
   assert.deepEqual(await run({ 'docs/en/index.md': `${originals['docs/en/index.md']}\nSee ${ADVISORY_URL}.\n(${DISCUSSIONS_URL}), and "${ADVISORY_URL}".\n` }), []);
-  assert.deepEqual(await run({ 'test/x.mjs': 'const u = "https://github.com/other/x"; const v = "https://github.com/parsecnet3/wrong";\n' }), []);
+  assert.deepEqual(await run({ 'test/x.ts': 'const u = "https://github.com/other/x"; const v = "https://github.com/parsecnet3/wrong";\n' }), []);
 });
 
 test('release:check --skip-tests (задача hygiene) находит подмену русской ссылки на приватный приём и правку config.yml в копии дерева', async () => {

@@ -91,6 +91,18 @@ export function mkdirInside(temp: string, path: string): string {
   return destination;
 }
 
+/**
+ * Creates one new folder inside `temp` (its parents are created as in `mkdirInside`) and refuses a folder that already exists (EEXIST), a file of that name included: for a test whose folder
+ * must start empty, so that a leftover of an earlier step cannot be taken for the folder that the test made. A path that leaves `temp` is refused as there.
+ */
+export function mkdirInsideStrict(temp: string, path: string): string {
+  const destination = insideTemp(temp, path);
+  mkdirSync(join(destination, '..'), { recursive: true });
+  mkdirSync(destination);
+  if (!within(real(temp), real(destination))) throw new Error(`${path}: leads outside the temporary directory`);
+  return destination;
+}
+
 /** Writes a file inside `temp` (parents are created); refuses a path that leaves it. */
 export function writeInside(temp: string, path: string, content: string | Uint8Array): string {
   const destination = insideTemp(temp, path);

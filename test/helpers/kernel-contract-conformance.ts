@@ -1,6 +1,6 @@
 // Compile-time conformance of the typed kernel modules to contracts/kernel.d.mts. Nothing here runs: `npm run typecheck` is the check, and a module that drifts from the
-// contract (an export of another type, a changed signature, a missing member) fails there with the exact difference. A module joins this file when its typing slice removes
-// it from typing-backlog.txt (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination; slice R: registry, revision, config, config-file, transport, rpc-tools, bootstrap).
+// contract (an export of another type, a changed signature, a missing member) fails there with the exact difference. The kernel modules joined this file one slice at a time while
+// the project was typed (slice K: shared, errors, limits, annotations; slice W: xml, soap, types, schema, wsdl-types; slice E: operation, refs, session, pagination; slice R: registry, revision, config, config-file, transport, rpc-tools, bootstrap).
 import type * as Contract from '../../contracts/kernel.d.mts';
 import type * as Annotations from '../../src/kernel/annotations.ts';
 import type * as Bind from '../../src/operations/bind.ts';

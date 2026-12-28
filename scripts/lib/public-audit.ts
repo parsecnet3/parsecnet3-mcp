@@ -2,6 +2,7 @@
 // Patterns are assembled from fragments so that this file does not match its own rules. Pure over an injected file list; the walker is separate.
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
+import { FOREIGN_SOURCE } from './source-files.ts';
 
 const join2 = (...parts: string[]): string => parts.join('');
 /** A review dump may be named only in `.gitignore`, where the rule keeps it out of the repository; anywhere else the name is a leak. */
@@ -314,7 +315,12 @@ const SKIP_DIRS = new Set(['.git', 'node_modules']);
 /** The only binary files of the tree, by exact path: the two PNG images of the repository page. They are not read; every other binary or unknown file is refused by its path. */
 export const ALLOWED_BINARY = Object.freeze(['assets/logo-512.png', 'assets/social-preview.png']);
 /** Extensions and exact names of the plain-text files the tree may hold; anything else (PDF, WSDL, archives, images, unknown extensions) is an unexpected binary and is refused without being read. */
-export const TEXT_EXTENSIONS = Object.freeze(['.mjs', '.mts', '.js', '.cjs', '.ts', '.md', '.json', '.yml', '.yaml', '.txt', '.svg', '.sh']);
+export const TEXT_EXTENSIONS = Object.freeze(['.mts', '.ts', '.md', '.json', '.yml', '.yaml', '.txt', '.svg', '.sh']);
+/**
+ * The project has no JavaScript sources: a `.js`, `.mjs` or `.cjs` file (also `.jsx`, `.tsx`, and `.mts`/`.cts` that is not a declaration file, which the compiler configuration does not include)
+ * anywhere in the tree is a violation by its name (`FOREIGN_SOURCE`), whatever it holds. Such a file is not a text extension of the tree (`TEXT_EXTENSIONS`), but its text is still read and audited
+ * like any other, so a stray script can neither pass nor hide a private marker. The one `.mts` file is the declaration `contracts/kernel.d.mts`.
+ */
 export const TEXT_NAMES = Object.freeze(['LICENSE', 'NOTICE', 'DCO', 'CODEOWNERS', '.gitignore', '.gitattributes', '.editorconfig', '.node-version']);
 export const isTextPath = (path: string): boolean => {
   const name = path.slice(path.lastIndexOf('/') + 1);
@@ -380,14 +386,17 @@ export async function auditFiles(paths: readonly string[], read: (path: string) 
   const subject: string[] = [];
   for (const path of paths) {
     if (ALLOWED_BINARY.includes(path)) continue;
-    if (!isTextPath(path)) { violations.push(`${path}: unexpected binary file (refused by its path, not read)`); continue; }
+    const script = FOREIGN_SOURCE.test(path);
+    if (script) violations.push(`${path}: the project has no JavaScript sources (a .js, .mjs, .cjs, .jsx, .tsx, .cts or .mts file that is not a declaration is refused by its name; sources are .ts files)`);
+    else if (!isTextPath(path)) { violations.push(`${path}: unexpected binary file (refused by its path, not read)`); continue; }
     const text = await read(path);
     if (text.includes('\u0000') || text.includes('\ufffd')) violations.push(`${path}: not valid UTF-8 text (NUL or replacement character)`);
     if (text.charCodeAt(0) === 0xfeff) violations.push(`${path}: BOM`);
     if (text.includes('\r')) violations.push(`${path}: CR in text (LF required)`);
     const inCode = CODE_AREAS.includes(path.split('/')[0] as string);
     const lines = text.split('\n');
-    if (inCode && /\.(?:mjs|mts|js|cjs|ts)$/.test(path)) {
+    // The labels are looked for in every script of the code areas, a refused JavaScript file included (it is read above for the same reason).
+    if (inCode && /\.(?:mjs|mts|js|cjs|ts)$/i.test(path)) {
       const anchors = LABEL_EXCEPTIONS.filter(([where]) => where === path).map(([, anchor]) => anchor);
       for (const key of new Set(labelFindings(text, anchors).map(({ line, kind }) => `${line}\u0000${kind}`))) {
         const [line, kind] = key.split('\u0000');

@@ -1,6 +1,6 @@
 // Shared reading of the source tree for the hygiene gates (test/hygiene.test.ts, test/kernel-hygiene.test.ts, test/operations-graph.test.ts) and the rules that need a
-// synthetic tree to be proven. The tree is read with the one discovery module (scripts/lib/source-files.ts): `.mjs` and `.ts` files are the same kind of source, a module that
-// exists in both is an error, and every rule is written over logical names (the path without its extension), so a renamed file stays under the same rule.
+// synthetic tree to be proven. The tree is read with the one discovery module (scripts/lib/source-files.ts): the sources are `.ts` files, a JavaScript file in the tree is an error, and
+// every rule is written over logical names (the path without its extension), so a renamed file stays under the same rule.
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { listSourceFiles, logicalName } from '../../scripts/lib/source-files.ts';
@@ -19,7 +19,7 @@ export interface SourceTree {
 }
 
 /**
- * The sources below `root` (refuses a module that exists in two extensions). A tree of the project is read as `loadSourceTree(<repository root>, 'src')`: `area` is the path below the
+ * The sources below `root` (refuses names that differ only in case, and a JavaScript file). A tree of the project is read as `loadSourceTree(<repository root>, 'src')`: `area` is the path below the
  * trusted root, and every folder of it (`src` itself included) is checked, so a link or a junction in the place of `src/` is refused. A synthetic tree is the root itself.
  */
 export function loadSourceTree(root: string, area = ''): SourceTree {
@@ -32,7 +32,7 @@ export function loadSourceTree(root: string, area = ''): SourceTree {
 /** The file of a logical name (`kernel/transport`), or undefined. */
 export const fileOf = (tree: SourceTree, name: string): string | undefined => tree.files.find((file) => logicalName(file) === name);
 
-/** The specifier of a relative import without its source extension (`./declare.ts` and `./declare.mjs` are both `./declare`). */
+/** The specifier of a relative import without its source extension (`./declare.ts` is `./declare`; a specifier with another extension stays as it is). */
 export const logicalSpecifier = (spec: string): string => logicalName(spec);
 
 /** The specifiers of the static imports and re-exports of a text, imports first, then re-exports (the syntax tree is read by test/helpers/module-syntax.ts; no text search is made). */
@@ -189,7 +189,7 @@ export const operationModules = (tree: SourceTree): string[] => tree.files.filte
 
 /**
  * Problems of the layer rule: an operation module is named after an SDK name (capital letter, no subfolders) and imports only `./declare`, written with the extension of the
- * file that exists (`./declare.mjs` when the tree has `declare.mjs`, `./declare.ts` when it has `declare.ts`): a path to a file that is not there, or without an extension, is an error.
+ * file that exists (`./declare.ts`): a path to a file that is not there, or without an extension, is an error.
  */
 export function operationModuleProblems(tree: SourceTree): string[] {
   const problems: string[] = [];
@@ -197,7 +197,7 @@ export function operationModuleProblems(tree: SourceTree): string[] {
   if (declareFile === undefined) problems.push('operations/declare: the module is missing');
   const expected = declareFile === undefined ? undefined : `./${declareFile.slice('operations/'.length)}`;
   for (const name of operationModules(tree)) {
-    if (!/^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/.test(name)) problems.push(`operations/${name}: not an <SdkName> module`);
+    if (!/^[A-Z][A-Za-z0-9]*\.ts$/.test(name)) problems.push(`operations/${name}: not an <SdkName> module`);
     const found = staticSpecifiers(tree.text(`operations/${name}`));
     if (expected !== undefined && (found.length !== 1 || found[0] !== expected)) problems.push(`operations/${name}: imports ${JSON.stringify(found)} instead of only ${expected}`);
   }
@@ -238,12 +238,12 @@ function resolveRelative(tree: SourceTree, file: string, spec: string): Edge {
     if (!last && !folderExists(tree, stack.join('/'))) return refuse(`the folder ${stack.join('/')}/ does not exist`);
   }
   const path = stack.join('/');
-  return tree.files.includes(path) ? { spec, target: logicalName(path) } : refuse('no such file, or the other extension of an existing module');
+  return tree.files.includes(path) ? { spec, target: logicalName(path) } : refuse('no such file, or the name of an existing module with another extension');
 }
 
 /**
  * The local imports and re-exports of a file, resolved against the files that really exist (see `resolveRelative`). A specifier that names a missing file, or the other extension of an
- * existing module (`./errors.ts` when the tree has `errors.mjs`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
+ * existing module (`./errors.mjs` when the tree has `errors.ts`), has no target: Node would fail to load it, so no gate may compare it with an expectation after dropping the extension.
  * An absolute file address is an edge without a target as well, so that it cannot be an import that every rule overlooks. Built-in and package specifiers (`node:fs`, `undici`) are no
  * local edges and are handled by the rules about built-in modules, as before. The one exception is `import type … from '<…>/contracts/kernel.d.mts'` (see `isContractTypeImport`): it is
  * no edge, because the declaration file holds no code and the import is erased before Node loads the module; any other import of that file is an edge without a target.

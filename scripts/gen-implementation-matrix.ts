@@ -75,7 +75,7 @@ export const DICTIONARY: Readonly<Record<'en' | 'ru', MatrixText>> = Object.free
     howTo: '**How to read the summary.** It counts distinct names, not adapter files.',
     legend: '"State" and "Risk" follow admission and the labels of the pinned revision. `implemented` — an operation with a module in `src/operations/`; `blocked` — a required dependency is missing; `no adapter` — there is no direct handler. "Session" is the class S0–S3. "Effect" is the `effect` field of the declaration. "Changes data" is about business data, not session state.',
     dependencies: '"Dependencies" concern the method call, not the choice of a name or reading a local page. For S2/S3 the required input references are listed; the server does not obtain them automatically. For S1 the reference is optional: without it an internal sign-in is possible only when the settings allow it. Internal steps and blocking are marked separately.',
-    mentions: '"Files mentioning" is the number of `*.test.mjs` and `*.test.ts` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.',
+    mentions: '"Files mentioning" is the number of `*.test.ts` files in `test/` and `acceptance/` where the exact name occurs, also in a comment. The test of the matrix itself is excluded. A non-zero number does not prove coverage and a zero does not exclude a parameterised test.',
     summary: 'Summary',
     summaryHeader: ['Indicator', 'Count'],
     total: 'SDK names in total', implemented: 'Implemented', blocked: 'Blocked', missing: 'No adapter',
@@ -102,7 +102,7 @@ export const DICTIONARY: Readonly<Record<'en' | 'ru', MatrixText>> = Object.free
     howTo: '**Как читать сводку.** Она считает разные имена, а не файлы адаптеров.',
     legend: '«Состояние» и «Риск» — по допуску и меткам закреплённой редакции. `реализовано` — операция с модулем в `src/operations/`; `заблокирована` — нет необходимой зависимости; `нет адаптера` — прямого обработчика нет. «Сеанс» — класс S0–S3. «Эффект» — поле `effect` декларации. «Изменяет данные» описывает бизнес-данные, а не состояние сеанса.',
     dependencies: '«Зависимости» относится к вызову метода, не к выбору имени и не к чтению локальной страницы. У S2/S3 указаны обязательные входные ссылки; сервер не получает их автоматически. У S1 ссылка необязательна: без неё внутренний вход возможен лишь при разрешении в настройках. Внутренние шаги и блокировка отмечаются отдельно.',
-    mentions: '«Файлов с упоминанием» — число файлов `*.test.mjs` и `*.test.ts` в `test/` и `acceptance/`, где встречается точное имя, в том числе в комментарии. Тест самой матрицы исключён. Ненулевое число не доказывает покрытие, а ноль не исключает параметризованного теста.',
+    mentions: '«Файлов с упоминанием» — число файлов `*.test.ts` в `test/` и `acceptance/`, где встречается точное имя, в том числе в комментарии. Тест самой матрицы исключён. Ненулевое число не доказывает покрытие, а ноль не исключает параметризованного теста.',
     summary: 'Сводка',
     summaryHeader: ['Показатель', 'Число'],
     total: 'Имён SDK всего', implemented: 'Реализовано', blocked: 'Заблокировано', missing: 'Нет адаптера',
@@ -124,8 +124,8 @@ export const DICTIONARY: Readonly<Record<'en' | 'ru', MatrixText>> = Object.free
 });
 
 /**
- * The test files counted by the matrix: `*.test.mjs` and `*.test.ts` under test/ and acceptance/ (recursively), except the matrix test itself, as `/`-separated paths, sorted.
- * A test or helper that exists in both extensions is an error (a logical name has exactly one file).
+ * The test files counted by the matrix: `*.test.ts` under test/ and acceptance/ (recursively), except the matrix test itself, as `/`-separated paths, sorted.
+ * Names that differ only in case, and a JavaScript file, are errors of the listing.
  */
 export function listTestFiles(root: string | URL = ROOT): string[] {
   const files: string[] = [];
@@ -133,7 +133,7 @@ export function listTestFiles(root: string | URL = ROOT): string[] {
     // The repository root and the area below it: `test/` and `acceptance/` are checked as folders too (a junction in their place is refused, like in the contours of the release check).
     for (const name of listSourceFiles(root, { area: dir })) {
       const path = `${dir}/${name}`;
-      if (/\.test\.(?:mjs|ts)$/.test(path) && logicalName(path) !== SELF_TEST) files.push(path);
+      if (/\.test\.ts$/.test(path) && logicalName(path) !== SELF_TEST) files.push(path);
     }
   }
   return files.sort(compare);
@@ -161,7 +161,7 @@ export interface CollectOptions {
  */
 export async function collect({ lang, registry = REGISTRY, revision = REVISION, tests, verification = new Map(), referenceExists = (name) => exists(`docs/${lang}/reference/${name}.md`), root = ROOT }: CollectOptions = {}): Promise<MatrixRow[]> {
   const sets = tests ?? await testTokenSets(root);
-  // The path of an operation module is the one of the file that exists: `src/operations/<name>.mjs` or `.ts` (exactly one), never a path that is not there.
+  // The path of an operation module is the one of the file that exists: `src/operations/<name>.ts`, never a path that is not there.
   // The two fields that the type adds to the rows are set for every row by the loop below, before the rows leave this function.
   const rows = await collectRows({ registry, revision, exists: referenceExists, modulePath: (name) => resolveSourceModule(root, `src/operations/${name}`) }) as MatrixRow[];
   for (const row of rows) {

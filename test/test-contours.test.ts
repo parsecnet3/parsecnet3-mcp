@@ -1,6 +1,6 @@
-// Контуры тестов в двух расширениях: маска `<каталог>/*.test.{mjs,ts}` в сценариях package.json и запуск тех же файлов проверкой выпуска (scripts/release-check.ts).
-// Проверено на закреплённом Node: раннер понимает маску с фигурными скобками и находит оба расширения, но пустую маску принимает молча (код 0) — поэтому проверка выпуска сама
-// перечисляет файлы массивом аргументов и отказывает при пустом списке, пропавшем каталоге, дубликате и чужой маске. Деревья синтетические, во временном каталоге теста.
+// Контуры тестов: маска `<каталог>/*.test.ts` в сценариях package.json и запуск тех же файлов проверкой выпуска (scripts/release-check.ts).
+// Проверено на закреплённом Node: раннер принимает пустую маску молча (код 0) и не видит тест в другом расширении — поэтому проверка выпуска сама перечисляет файлы массивом
+// аргументов и отказывает при пустом списке, пропавшем каталоге, тесте `.test.mjs` и чужой маске. Деревья синтетические, во временном каталоге теста.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -18,9 +18,9 @@ const failing = (name: string): string => `import test from 'node:test';\nimport
 
 const withDirectory = <T>(files: Record<string, string>, run: (dir: string) => Promise<T>): Promise<T> => withTempTreeAsync(files, run, 'pn3-contours-');
 
-test('сценарии package.json: каждый контур запускает ровно одну маску на оба расширения, остальные флаги прежние', async () => {
+test('сценарии package.json: каждый контур запускает ровно одну маску `.test.ts`, остальные флаги прежние', async () => {
   const scripts: Record<string, string> = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8')).scripts;
-  assert.deepEqual(CONTOUR_MASKS, { test: 'test/*.test.{mjs,ts}', 'test:acceptance': 'acceptance/*.test.{mjs,ts}', 'test:docs': 'test/docs/*.test.{mjs,ts}' });
+  assert.deepEqual(CONTOUR_MASKS, { test: 'test/*.test.ts', 'test:acceptance': 'acceptance/*.test.ts', 'test:docs': 'test/docs/*.test.ts' });
   for (const [name, mask] of Object.entries(CONTOUR_MASKS)) {
     const script = scripts[name] ?? '';
     assert.ok(script.startsWith('node --test '), name);
@@ -32,17 +32,17 @@ test('сценарии package.json: каждый контур запускае�
   assert.match(scripts['test:acceptance'] ?? '', /--test-concurrency=8\b/);
 });
 
-test('раннер Node на закреплённой версии: маска с фигурными скобками находит `.mjs` и `.ts` вместе, без `.ts` и без `.mjs` тоже работает; пустая маска даёт код 0 без единого теста', async () => {
-  const run = (cwd: string) => spawnSync(process.execPath, ['--test', 'test/*.test.{mjs,ts}'], { cwd, encoding: 'utf8', env: freshEnv(), timeout: 120_000 });
+test('раннер Node на закреплённой версии: маска `.test.ts` находит файлы `.ts` и не видит тест в другом расширении; пустая маска даёт код 0 без единого теста', async () => {
+  const run = (cwd: string) => spawnSync(process.execPath, ['--test', 'test/*.test.ts'], { cwd, encoding: 'utf8', env: freshEnv(), timeout: 120_000 });
   const tests = (stdout: string): string => /^ℹ tests (\d+)$/m.exec(stdout)?.[1] ?? 'нет строки итога';
-  await withDirectory({ 'test/a.test.mjs': PASSING, 'test/b.test.ts': "import test from 'node:test';\nconst n: number = 1;\ntest('typed', () => { if (n !== 1) throw new Error('n'); });\n", 'test/c.txt': 'x', 'test/d.js': 'x' }, async (dir) => {
+  await withDirectory({ 'test/a.test.ts': PASSING, 'test/b.test.ts': "import test from 'node:test';\nconst n: number = 1;\ntest('typed', () => { if (n !== 1) throw new Error('n'); });\n", 'test/c.txt': 'x', 'test/d.js': 'x' }, async (dir) => {
     const both = run(dir);
     assert.equal(both.status, 0, both.stdout + both.stderr);
-    assert.equal(tests(both.stdout), '2', 'оба расширения, и только они');
+    assert.equal(tests(both.stdout), '2', 'оба файла `.ts`, и только они');
     assert.match(both.stdout, /typed/);
   });
-  await withDirectory({ 'test/only.test.ts': PASSING }, async (dir) => assert.equal(tests(run(dir).stdout), '1', 'только `.ts`'));
-  await withDirectory({ 'test/only.test.mjs': PASSING }, async (dir) => assert.equal(tests(run(dir).stdout), '1', 'только `.mjs`'));
+  // Тест `.test.mjs` раннер по маске не запускает и ничего не сообщает: именно поэтому проверка выпуска и перечисление контура такой файл отвергают (ниже), а не пропускают.
+  await withDirectory({ 'test/only.test.ts': PASSING, 'test/stray.test.mjs': PASSING }, async (dir) => assert.equal(tests(run(dir).stdout), '1', 'только `.ts`'));
   await withDirectory({ 'test/readme.txt': 'x' }, async (dir) => {
     const empty = run(dir);
     // Именно поэтому проверки выпуска мало маски в сценарии: пустой запуск раннера не отличить от успеха по коду выхода.
@@ -72,10 +72,10 @@ async function releaseRoot(files: Record<string, string>, mutatePackage: (script
 const release = (dir: string) => spawnSync(process.execPath, ['scripts/release-check.ts'], { cwd: dir, encoding: 'utf8', env: freshEnv(), timeout: 600_000 });
 const contourLine = (stdout: string, name: string): string => stdout.split('\n').find((line) => line.includes(name)) ?? `нет строки «${name}»`;
 
-test('проверка выпуска запускает файлы `.ts` и `.mjs` контуров: падение теста в `.ts` видно, а прохождение обоих расширений — PASS', async () => {
+test('проверка выпуска запускает файлы `.ts` контуров: падение теста видно и названо, прохождение — PASS', async () => {
   const dir = await releaseRoot({
-    'test/passes.test.mjs': PASSING, 'test/typed.test.ts': PASSING,
-    'acceptance/broken.test.ts': failing('acceptance fails only in a ts file'), 'acceptance/fine.test.mjs': PASSING,
+    'test/passes.test.ts': PASSING, 'test/typed.test.ts': PASSING,
+    'acceptance/broken.test.ts': failing('acceptance fails only in a ts file'), 'acceptance/fine.test.ts': PASSING,
     'test/docs/page.test.ts': PASSING,
   });
   try {
@@ -88,7 +88,7 @@ test('проверка выпуска запускает файлы `.ts` и `.m
   } finally { removeTempDir(dir); }
 });
 
-test('проверка выпуска отказывает, а не молчит: нет каталога, пустой список, тест в двух расширениях, чужая маска и маска вместе с ещё одной — по FAIL с причиной на контур', async () => {
+test('проверка выпуска отказывает, а не молчит: нет каталога, пустой список, тест `.test.mjs`, чужая маска и маска вместе с ещё одной — по FAIL с причиной на контур', async () => {
   const fail = async (files: Record<string, string>, expected: Record<string, RegExp>, mutate?: (scripts: Record<string, string>) => void): Promise<void> => {
     const dir = await releaseRoot(files, mutate);
     try {
@@ -102,10 +102,10 @@ test('проверка выпуска отказывает, а не молчит
     } finally { removeTempDir(dir); }
   };
   await fail({}, { 'main contour': /The test directory test\/ does not exist/, 'acceptance contour': /The test directory acceptance\/ does not exist/, 'documentation contour': /The test directory test\/docs\/ does not exist/ });
-  await fail({ 'test/helper.mjs': '', 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.mjs': PASSING }, { 'main contour': /The mask test\/\*\.test\.\{mjs,ts\} matches no test file/ });
-  await fail({ 'test/a.test.mjs': PASSING, 'test/a.test.ts': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.mjs': PASSING }, { 'main contour': /test\/: the same module exists in two extensions: test\/a\.test\.mjs \+ test\/a\.test\.ts/ });
-  await fail({ 'test/a.test.mjs': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.mjs': PASSING }, { 'main contour': /package\.json: script test must name exactly the mask test\/\*\.test\.\{mjs,ts\}/ },
+  await fail({ 'test/helper.ts': '', 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.ts': PASSING }, { 'main contour': /The mask test\/\*\.test\.ts matches no test file/ });
+  await fail({ 'test/a.test.mjs': PASSING, 'test/a.test.ts': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.ts': PASSING }, { 'main contour': /test\/: ambiguous test file names[^\n]*a\.test\.mjs/ });
+  await fail({ 'test/a.test.ts': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.ts': PASSING }, { 'main contour': /package\.json: script test must name exactly the mask test\/\*\.test\.ts/ },
     (scripts) => { scripts['test'] = 'node --test --test-concurrency=8 --test-timeout=240000 "test/*.test.mjs"'; });
-  await fail({ 'test/a.test.mjs': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.mjs': PASSING }, { 'main contour': /package\.json: script test must name exactly the mask/ },
-    (scripts) => { scripts['test'] = 'node --test "test/*.test.{mjs,ts}" "acceptance/*.test.{mjs,ts}"'; });
+  await fail({ 'test/a.test.ts': PASSING, 'acceptance/x.test.ts': PASSING, 'test/docs/p.test.ts': PASSING }, { 'main contour': /package\.json: script test must name exactly the mask/ },
+    (scripts) => { scripts['test'] = 'node --test "test/*.test.ts" "acceptance/*.test.ts"'; });
 });
