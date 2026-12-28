@@ -8,7 +8,7 @@ import { fileOf, forbiddenCodeProblems, loadSourceTree, processEnvReads, specifi
 // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл, иначе загрузка дерева отказывает); правила записаны по логическим именам, без расширения.
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = tree.files;
-const read = (f) => {
+const read = (f: string): string => {
   const file = fileOf(tree, logicalName(f));
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return tree.read(file);
@@ -19,7 +19,7 @@ const textOf = (f: string): string => {
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return tree.text(file);
 };
-const importsOf = (f) => {
+const importsOf = (f: string) => {
   const file = fileOf(tree, logicalName(f));
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return specifiers(tree.text(file));

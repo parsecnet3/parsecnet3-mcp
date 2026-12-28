@@ -3,25 +3,32 @@ import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import { LIMITS } from '../src/limits.ts';
 import { RPC, ToolError } from '../src/errors.ts';
+import type { RpcTool } from '../contracts/kernel.d.mts';
+import type { LocalTool, Server } from '../src/rpc.ts';
+import type { SchemaNode } from '../src/schema.ts';
 import { serveStdio } from '../src/transport.ts';
 import { makeServer, ready, send, INIT, req, call } from './helpers/server.ts';
 
 const MAX = LIMITS.maxResponseBytes;
-const NO_ARGS = { type: 'object', properties: {}, additionalProperties: false };
-const frameBytes = (line) => Buffer.byteLength(line, 'utf8') + 1; // + LF
-const tool = (name, handler, extra = {}) => ({ name, title: 't', description: 'RPC test tool', annotations: {}, inputSchema: NO_ARGS, handler, ...extra });
+const NO_ARGS: SchemaNode = { type: 'object', properties: {}, additionalProperties: false };
+const frameBytes = (line: string) => Buffer.byteLength(line, 'utf8') + 1; // + LF
+/** Инструмент без обработчика нужен только листингу: вызванный, он падает (в сценариях файла такие вызовы не происходят). */
+const tool = (name: string, handler: () => unknown = () => { throw new Error('обработчик не предусмотрен сценарием'); }, extra: { description?: string } = {}) => ({ name, title: 't', description: 'RPC test tool', annotations: {}, inputSchema: NO_ARGS, handler, ...extra });
 
-async function session(registry, logger) {
+async function session(registry: readonly (RpcTool | LocalTool)[], logger?: (message: string) => void) {
   const { server } = await ready({ registry, logger });
   return server;
 }
-const raw = (server, msg) => server.handleLine(Buffer.from(JSON.stringify(msg)));
+const raw = (server: Server, msg: unknown) => server.handleLine(Buffer.from(JSON.stringify(msg))) as Promise<string>;   // `as`: у каждого запроса файла есть id, значит ответ — строка, не null
+
+/** Запись листинга: поле, которое читают проверки этого файла. */
+type Named = { readonly name: string };
 
 test('кадр ответа ограничен по UTF-8 байтам вместе с LF: структурный ответ + дубль в тексте + id + обёртка', async () => {
   let n = 0;
   const server = await session([tool('pad', () => ({ p: 'я'.repeat(n) }))]);
   for (const id of [1, 'x', 'x'.repeat(128), '\u0001'.repeat(128), 'я'.repeat(128), '😀'.repeat(60)]) {
-    const attempt = async (len) => {
+    const attempt = async (len: number) => {
       n = len;
       const line = await raw(server, call(id, 'pad', {}));
       assert.ok(frameBytes(line) <= MAX, `кадр ${frameBytes(line)} > ${MAX} при n=${len}`);
@@ -30,9 +37,9 @@ test('кадр ответа ограничен по UTF-8 байтам вмес�
       assert.deepEqual(msg.id, id);
       return { msg, line };
     };
-    const isFull = (m) => m.result?.structuredContent !== undefined;
+    const isFull = (m: { result?: { structuredContent?: unknown } }) => m.result?.structuredContent !== undefined;
     let lo = 0;
-    let hi = MAX; // верхняя оценка заведомо больше предела
+    let hi: number = MAX; // верхняя оценка заведомо больше предела
     while (hi - lo > 1) {
       const mid = Math.floor((lo + hi) / 2);
       if (isFull((await attempt(mid)).msg)) lo = mid; else hi = mid;
@@ -76,7 +83,7 @@ test('tools/list: на последней странице ровно 200000 б�
   const registry = [tool('A', undefined, { description: mark }), tool('B')];
   // Эти две короткие записи дают эталон публичной формы и реального обрамления stdio.
   const base = await raw(await session(registry), req(id, 'tools/list'));
-  registry[0].description += 'x'.repeat(MAX - frameBytes(base));
+  registry[0]!.description += 'x'.repeat(MAX - frameBytes(base));   // `!`: в реестре две записи
   const server = await session(registry);
   const edge = await raw(server, req(id, 'tools/list'));
   assert.equal(frameBytes(edge), MAX);
@@ -85,22 +92,22 @@ test('tools/list: на последней странице ровно 200000 б�
   assert.ok(frameBytes(over) <= MAX);
   const { tools, nextCursor } = JSON.parse(over).result;
   assert.equal(typeof nextCursor, 'string');
-  assert.deepEqual(tools.map(t => t.name), ['A']);
+  assert.deepEqual(tools.map((t: Named) => t.name), ['A']);
   const tail = await send(server, req(12, 'tools/list', { cursor: nextCursor }));
   assert.deepEqual(tail.result, { tools: [JSON.parse(base).result.tools[1]] });
 });
 
 test('tools/list: нефинальная страница измеряется с выданным курсором и меняющимся экранированным id', async () => {
-  const stub = (name, description) => tool(name, undefined, { description });
+  const stub = (name: string, description: string) => tool(name, undefined, { description });
   const b = stub('B', 'я😀\u2028\n'.repeat(4000)), c = stub('C', 'x');
   const plain = await raw(await session([b, c]), req('', 'tools/list'));
   c.description += 'x'.repeat(MAX - frameBytes(plain) - 320);
   const server = await session([stub('A', 'a'.repeat(180_000)), b, c, stub('D', 'd'.repeat(1000))]);
   const start = (await send(server, req(1, 'tools/list'))).result.nextCursor;
-  const page = id => raw(server, req(id, 'tools/list', { cursor: start }));
+  const page = (id: string) => raw(server, req(id, 'tools/list', { cursor: start }));
   const measured = await page('');
   const expected = JSON.parse(measured).result;
-  assert.deepEqual(expected.tools.map(t => t.name), ['B', 'C']);
+  assert.deepEqual(expected.tools.map((t: Named) => t.name), ['B', 'C']);
   assert.equal(typeof expected.nextCursor, 'string');
   const remaining = MAX - frameBytes(measured);
   assert.ok(remaining > 0 && remaining < 700);
@@ -111,22 +118,22 @@ test('tools/list: нефинальная страница измеряется �
   const smallerPage = await page(id + 'z');
   assert.ok(frameBytes(smallerPage) <= MAX);
   const smaller = JSON.parse(smallerPage).result;
-  assert.deepEqual(smaller.tools.map(t => t.name), ['B']);
+  assert.deepEqual(smaller.tools.map((t: Named) => t.name), ['B']);
   assert.notEqual(smaller.nextCursor, expected.nextCursor);
-  assert.deepEqual((await send(server, req(4, 'tools/list', { cursor: smaller.nextCursor }))).result.tools.map(t => t.name), ['C', 'D']);
-  assert.deepEqual((await send(server, req('новый id', 'tools/list', { cursor: expected.nextCursor }))).result.tools.map(t => t.name), ['D']);
+  assert.deepEqual((await send(server, req(4, 'tools/list', { cursor: smaller.nextCursor }))).result.tools.map((t: Named) => t.name), ['C', 'D']);
+  assert.deepEqual((await send(server, req('новый id', 'tools/list', { cursor: expected.nextCursor }))).result.tools.map((t: Named) => t.name), ['D']);
 });
 
 test('ответы небольших размеров не затронуты: ping, ошибки, обычные вызовы', async () => {
   const server = await session([tool('GetVersion', () => ({ version: '9.9.9.9-test' }))]);
   for (const m of [req(1, 'ping'), req(2, 'nope/method'), call(3, 'GetVersion', {}), req(4, 'tools/list', {})]) {
-    const line = await server.handleLine(Buffer.from(JSON.stringify(m)));
+    const line = await server.handleLine(Buffer.from(JSON.stringify(m))) as string;   // `as`: у каждого запроса есть id — ответ строка
     assert.ok(frameBytes(line) <= MAX);
   }
   assert.deepEqual((await send(server, call(5, 'GetVersion', {}))).result.structuredContent, { version: '9.9.9.9-test' });
 });
 
-async function errorCall(thrower, logs) {
+async function errorCall(thrower: () => unknown, logs: string[]) {
   const server = await session([tool('GetVersion', thrower)], (m) => logs.push(m));
   return send(server, call(1, 'GetVersion', {}));
 }
@@ -135,7 +142,7 @@ const normalizedMessage = 'Служба версии недоступна или
 
 test('типизированный ToolError → безопасное isError, без результата, RPC-ошибки и записи в журнал', async () => {
   for (const detail of [undefined, 'Повтор не выполнялся.']) {
-    const logs = [];
+    const logs: string[] = [];
     const r = await errorCall(() => { throw new ToolError('version_unavailable', detail); }, logs);
     assert.deepEqual(r, {
       jsonrpc: '2.0', id: 1, result: {
@@ -160,13 +167,13 @@ test('неизвестные ошибки маскируются как Internal
     () => { throw null; },
   ];
   for (const thrower of variants) {
-    const logs = [];
+    const logs: string[] = [];
     const r = await errorCall(thrower, logs);
     assert.deepEqual(r, { jsonrpc: '2.0', id: 1, error: { code: RPC.INTERNAL_ERROR, message: 'Internal error' } });
     assert.equal(JSON.stringify(r).includes('SYNTHETIC'), false);
     assert.equal(logs.length, 1);
-    assert.equal(logs[0].includes('SYNTHETIC'), false);
-    assert.equal(logs[0].includes(normalizedMessage), false);
+    assert.equal(logs[0]!.includes('SYNTHETIC'), false);   // `!`: длина проверена строкой выше
+    assert.equal(logs[0]!.includes(normalizedMessage), false);
   }
 });
 
@@ -193,7 +200,7 @@ test('входной stdio-кадр: ровно предел UTF-8 допуст�
   const frame = Buffer.from('{"jsonrpc":"2.0","id":9,"method":"ping","params":{"tag":"я"}}');
   const edge = Buffer.concat([frame, Buffer.alloc(limit - frame.length, 0x20)]);
   const input = Readable.from([edge, Buffer.from('\n'), edge, Buffer.from(' '), Buffer.from('\n'), Buffer.from('{"jsonrpc":"2.0","id":10,"method":"ping"}\n')]);
-  const chunks = [];
+  const chunks: Buffer[] = [];
   const output = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
   const result = await serveStdio({ input, output, handleLine: server.handleLine, oversize: server.oversize, internalError: server.internalError, maxLineBytes: limit });
   assert.deepEqual(result, { ok: true });

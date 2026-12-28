@@ -9,23 +9,28 @@ import { launchArgv } from './helpers/launch-file.ts';
 
 const SERVER = fileURLToPath(new URL('../src/server.ts', import.meta.url));
 const baseEnv = Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH'].filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
-const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+/** Кадр ответа сервера: поля, которые читают проверки этого файла (в каждом кадре присутствует только часть из них). */
+type Frame = { readonly id?: number; readonly result?: {
+  readonly serverInfo?: { readonly title: string }; readonly tools?: readonly { readonly name: string }[];
+  readonly structuredContent?: { readonly catalog?: string; readonly operations?: string[]; readonly count?: number; readonly internalSession?: string };
+} };
+const rpc = (id: number, method: string, params?: unknown) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
 const HANDSHAKE = [rpc(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'entry', version: '1' } }), { jsonrpc: '2.0', method: 'notifications/initialized' }];
-function run(args, messages = [], env = {}, { raw = false } = {}) {
+function run(args: readonly string[], messages: readonly unknown[] = [], env: Readonly<Record<string, string>> = {}, { raw = false }: { raw?: boolean } = {}) {
   const input = messages.map((message) => `${JSON.stringify(message)}\n`).join('');
   const out = spawnSync(process.execPath, [SERVER, ...(raw ? args : launchArgv(args).args)], { input, encoding: 'utf8', env: { ...baseEnv, ...env }, timeout: 30_000, windowsHide: true });
-  return { code: out.status, stdout: out.stdout, stderr: out.stderr, frames: out.stdout.split('\n').filter((line) => line.startsWith('{"jsonrpc"')).map((line) => JSON.parse(line)) };
+  return { code: out.status, stdout: out.stdout, stderr: out.stderr, frames: out.stdout.split('\n').filter((line) => line.startsWith('{"jsonrpc"')).map((line): Frame => JSON.parse(line)) };
 }
-const byId = (result, id) => result.frames.find((frame) => frame.id === id);
+const byId = (result: { readonly frames: readonly Frame[] }, id: number) => result.frames.find((frame) => frame.id === id);
 const HINT = /^Ошибка запуска \[config_invalid_value\]: ключ catalog: каталог не соответствует редакции сборки\. Подсказка: каталог — 2026\.09; ключ catalog можно не указывать[^\r\n]*\r?\n$/;
 const UNKNOWN = /^Ошибка запуска \[unknown_flag\]: неизвестный флаг или позиционный аргумент\. Подсказка: [^\r\n]*--config[^\r\n]*--preview[^\r\n]*--help[^\r\n]*\r?\n$/;
 
 test('без аргументов и с ключом catalog=2026.09 в файле: сервер ядра с пустым списком инструментов (файл по умолчанию не ищется), код 0, stderr пуст', () => {
-  for (const [args, raw] of [[[], true], [['--catalog=2026.09'], false]]) {
+  for (const [args, raw] of [[[], true], [['--catalog=2026.09'], false]] satisfies [string[], boolean][]) {
     const result = run(args, [...HANDSHAKE, rpc(2, 'tools/list')], {}, { raw });
     assert.deepEqual([result.code, result.stderr], [0, ''], args.join(' '));
-    assert.equal(byId(result, 1).result.serverInfo.title, 'ParsecNET 3 — каталог SDK');
-    assert.deepEqual(byId(result, 2).result, { tools: [] });
+    assert.equal(byId(result, 1)!.result!.serverInfo!.title, 'ParsecNET 3 — каталог SDK');
+    assert.deepEqual(byId(result, 2)!.result, { tools: [] });
   }
 });
 
@@ -68,8 +73,8 @@ test('--preview без каталога печатает выбор ядра: к
 test('--local=matrix_status: одна форма ответа ядра — каталог 2026.09, пустой выбор, без сети', () => {
   const result = run(['--local=matrix_status'], [...HANDSHAKE, rpc(2, 'tools/list'), rpc(3, 'tools/call', { name: 'matrix_status', arguments: {} })]);
   assert.deepEqual([result.code, result.stderr], [0, '']);
-  assert.deepEqual(byId(result, 2).result.tools.map((tool) => tool.name), ['matrix_status']);
-  const status = byId(result, 3).result.structuredContent;
+  assert.deepEqual(byId(result, 2)!.result!.tools!.map((tool) => tool.name), ['matrix_status']);   // `!`: кадр листинга с полем tools есть
+  const status = byId(result, 3)!.result!.structuredContent!;   // `!`: кадр вызова с structuredContent есть
   assert.deepEqual(Object.keys(status).sort(), ['catalog', 'count', 'internalSession', 'operations', 'selection']);
   assert.deepEqual([status.catalog, status.operations, status.count, status.internalSession], ['2026.09', [], 0, 'deny']);
 });

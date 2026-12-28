@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { staticReferences, stripComments } from './helpers/module-syntax.ts';
-import { copyRegularFiles, insideTemp, linkInside, makeTempDir, mkdirInside, removeInside, removeTempDir, trackedFilesOf, withTempTree, writeInside } from './helpers/temp-tree.ts';
+import { copyRegularFiles, insideTemp, linkInside, makeTempDir, mkdirInside, removeInside, removeInsideStrict, removeTempDir, trackedFilesOf, withTempTree, writeInside } from './helpers/temp-tree.ts';
 
 /** Хеш содержимого каталога: имена и тексты всех файлов, в порядке имён. */
 function digest(directory: string): string {
@@ -34,6 +34,32 @@ test('запись внутри временного каталога: файл�
     for (const bad of ['../outside.txt', 'a/../../outside.txt', '/abs.txt', 'C:/abs.txt', 'a\\b.txt', './a.txt']) assert.throws(() => writeInside(root, bad, 'x'), /not a plain relative path/, bad);
     assert.throws(() => removeInside(root, ''), /removeTempDir/);
     assert.throws(() => insideTemp(root, '../x'), /not a plain relative path/);
+  });
+});
+
+test('строгое удаление: существующий файл удаляется, отсутствующий и папка — ошибка (в отличие от `removeInside`), путь вне каталога и пустой отвергаются, соседние файлы целы', () => {
+  withTempTree({ 'a/b.txt': 'one', 'a/keep.txt': 'keep', 'top.txt': 'top' }, (root) => {
+    removeInsideStrict(root, 'a/b.txt');
+    assert.deepEqual(readdirSync(join(root, 'a')), ['keep.txt']);
+    assert.throws(() => removeInsideStrict(root, 'a/b.txt'), { code: 'ENOENT' }, 'файл уже удалён: второе удаление — ошибка');
+    assert.throws(() => removeInsideStrict(root, 'missing/x.txt'), { code: 'ENOENT' });
+    removeInside(root, 'a/b.txt');   // обычная форма отсутствие файла пропускает
+    assert.throws(() => removeInsideStrict(root, 'a'), { code: 'ERR_FS_EISDIR' }, 'папка не удаляется');
+    assert.equal(readFileSync(join(root, 'a', 'keep.txt'), 'utf8'), 'keep');
+    assert.throws(() => removeInsideStrict(root, ''), /removeTempDir/);
+    assert.throws(() => removeInsideStrict(root, '../x'), /not a plain relative path/);
+    assert.throws(() => removeInsideStrict(root, '/abs.txt'), /not a plain relative path/);
+    assert.equal(readFileSync(join(root, 'top.txt'), 'utf8'), 'top');
+  });
+});
+
+test('строгое удаление не идёт по ссылке: файл за junction остаётся, отказ с понятным сообщением', (t) => {
+  withTempTree({ 'kernel/index.mjs': 'keep' }, (target) => {
+    withTempTree({ 'plain.txt': 'plain' }, (root) => {
+      if (!linkInside(root, 'src', target, 'dir', t)) return;
+      assert.throws(() => removeInsideStrict(root, 'src/kernel/index.mjs'), /leads outside the temporary directory/);
+      assert.equal(readFileSync(join(target, 'kernel', 'index.mjs'), 'utf8'), 'keep');
+    });
   });
 });
 

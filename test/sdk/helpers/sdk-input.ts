@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 
 export const PATH_VARIABLE = 'PARSECNET_SDK_WSDL';
 export const HASH_VARIABLE = 'PARSECNET_SDK_WSDL_SHA256';
-export const PINNED = JSON.parse(readFileSync(new URL('../../../data/sdk-release.json', import.meta.url), 'utf8'));
+export const PINNED: { readonly release: string; readonly operationCount: number; readonly wsdlSha256: string } = JSON.parse(readFileSync(new URL('../../../data/sdk-release.json', import.meta.url), 'utf8'));
 
 /** Reads and verifies the SDK contract file. Throws an Error with an actionable message (never prints file content). */
 export function loadWsdl() {

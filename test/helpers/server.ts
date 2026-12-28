@@ -2,7 +2,7 @@
 import type { JsonObject, RpcTool } from '../../contracts/kernel.d.mts';
 import { SERVER_VERSION } from '../../src/meta.ts';
 import { createServer } from '../../src/rpc.ts';
-import type { LocalTool } from '../../src/rpc.ts';
+import type { LocalTool, ServerIdentity } from '../../src/rpc.ts';
 
 export const TEST_IDENTITY = Object.freeze({
   name: 'rpc-test', title: 'Проверка RPC', version: SERVER_VERSION,
@@ -11,7 +11,7 @@ export const TEST_IDENTITY = Object.freeze({
 
 /** Параметры тестового сервера: реестр инструментов, включённые имена, идентичность и логгер. */
 export type ServerOptions = {
-  registry?: readonly (RpcTool | LocalTool)[]; enabled?: readonly string[]; identity?: typeof TEST_IDENTITY; logger?: (message: string) => void;
+  registry?: readonly (RpcTool | LocalTool)[] | undefined; enabled?: readonly string[] | undefined; identity?: ServerIdentity | undefined; logger?: ((message: string) => void) | undefined;
 };
 
 export function makeServer({

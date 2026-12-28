@@ -2,8 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validate, describeErrors, assertValidSchema } from '../src/schema.ts';
+import type { SchemaNode } from '../src/schema.ts';
 
-const pairSchema = {
+const pairSchema: SchemaNode = {
   type: 'object',
   properties: { id: { type: 'string' }, a: { type: 'string' }, b: { type: 'string' } },
   required: ['id'],
@@ -12,7 +13,7 @@ const pairSchema = {
 };
 const plain = { ...pairSchema };
 delete plain.dependentRequired;
-const codes = (schema, value) => validate(schema, value).map((e) => `${e.path}:${e.code}`);
+const codes = (schema: SchemaNode, value: unknown) => validate(schema, value).map((e) => `${e.path}:${e.code}`);
 
 test('dependentRequired: двусторонняя зависимость присутствия — обычный и полный объект проходят, одиночные поля отклоняются', () => {
   assert.deepEqual(codes(pairSchema, { id: 'x' }), []);
@@ -30,7 +31,7 @@ test('dependentRequired: считаются только собственные 
   assert.deepEqual(codes(pairSchema, inherited), ['$.b:dependentRequired']);
   const proto = JSON.parse('{"id":"x","a":"1","__proto__":{"b":"2"}}');
   assert.deepEqual(codes(pairSchema, proto).sort(), ['$.b:dependentRequired', '$:additionalProperty'].sort());
-  const s = { type: 'object', properties: { toString: { type: 'string' }, v: { type: 'string' } }, dependentRequired: { v: ['toString'] } };
+  const s: SchemaNode = { type: 'object', properties: { toString: { type: 'string' } satisfies SchemaNode, v: { type: 'string' } }, dependentRequired: { v: ['toString'] } };
   assert.deepEqual(codes(s, { v: '1' }), ['$.toString:dependentRequired'], 'toString как имя поля — не унаследованный метод');
 });
 
@@ -39,10 +40,10 @@ test('dependentRequired: без слова поведение прежнее; с
   assert.deepEqual(codes(plain, { id: 'x', b: '2' }), []);
   assert.deepEqual(codes(pairSchema, null), ['$:type']);
   assert.deepEqual(codes(pairSchema, 'a'), ['$:type']);
-  const nested = { type: 'object', properties: { item: pairSchema, other: plain }, additionalProperties: false };
+  const nested: SchemaNode = { type: 'object', properties: { item: pairSchema, other: plain }, additionalProperties: false };
   assert.deepEqual(codes(nested, { item: { id: 'x' }, other: { id: 'y', a: '1' } }), []);
   assert.deepEqual(codes(nested, { item: { id: 'x', a: '1' }, other: { id: 'y', a: '1' } }), ['$.item.b:dependentRequired']);
-  const listed = { type: 'array', items: pairSchema };
+  const listed: SchemaNode = { type: 'array', items: pairSchema };
   assert.deepEqual(codes(listed, [{ id: 'x' }, { id: 'y', b: '2' }]), ['$[1].a:dependentRequired']);
 });
 
@@ -57,7 +58,7 @@ test('dependentRequired: ошибки не содержат значений д�
 test('assertValidSchema: словарь зависимостей — объект со ссылками на объявленные свойства и массивы уникальных строк', () => {
   assert.equal(assertValidSchema(pairSchema), true);
   assert.equal(assertValidSchema({ type: 'object', properties: { a: {}, b: {} }, dependentRequired: { a: [] } }), true);
-  const bad = (dependentRequired, properties = { a: {}, b: {} }, pattern) => assert.throws(
+  const bad = (dependentRequired: unknown, properties: unknown = { a: {}, b: {} }, pattern?: RegExp) => assert.throws(
     () => assertValidSchema({ type: 'object', properties, dependentRequired }), pattern ?? /dependentRequired/);
   bad(null);
   bad([]);

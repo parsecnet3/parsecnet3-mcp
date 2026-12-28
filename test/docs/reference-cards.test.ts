@@ -5,19 +5,21 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { RevisionRow } from '../../contracts/kernel.d.mts';
 import { REGISTRY } from '../../src/registry.ts';
 import { REVISION } from '../../src/kernel/revision.ts';
-import { LANGS, ROOT, readText } from './_lib.ts';
+import { LANGS, ROOT, readText, type Lang } from './_lib.ts';
 
 const NAMES = REGISTRY.map((entry) => entry.name).sort();
-const cards = {};
+type CardSet = Map<string, string> & { extra?: string[] };
+const cards: Record<Lang, CardSet> = { en: new Map(), ru: new Map() };   // both are replaced in the loop below; the initial values only give the record its type
 for (const lang of LANGS) {
   cards[lang] = new Map();
   const present = new Set((await readdir(join(ROOT, 'docs', lang, 'reference')).catch(() => [])).filter((file) => file.endsWith('.md')).map((file) => file.slice(0, -3)));
   for (const name of NAMES) if (present.has(name)) cards[lang].set(name, await readText(`docs/${lang}/reference/${name}.md`));
   cards[lang].extra = [...present].filter((name) => !NAMES.includes(name));
 }
-const sections = (text) => text.split('\n').filter((line) => /^## /.test(line)).length;
+const sections = (text: string) => text.split('\n').filter((line) => /^## /.test(line)).length;
 
 for (const lang of LANGS) {
   test(`docs/${lang}/reference: a card for each of the 156 names and no card for an unknown name`, () => {
@@ -27,9 +29,9 @@ for (const lang of LANGS) {
   });
 
   test(`docs/${lang}/reference: title names the operation; the labels of the pinned revision are stated; language matches the directory`, () => {
-    const problems = [];
+    const problems: string[] = [];
     for (const [name, text] of cards[lang]) {
-      const row = REVISION.rowFor(name);
+      const row = REVISION.rowFor(name) as RevisionRow;   // as: the revision has a row for every registry name
       if (!new RegExp(`^# ${name}(?:\\s|$)`).test(text)) problems.push(`${name}: first line must start with "# ${name}"`);
       for (const label of [row.risk, row.domain, ...row.data]) if (!text.includes(`\`${label}\``)) problems.push(`${name}: label \`${label}\` is not stated`);
       const cyrillic = /[\u0400-\u04FF]/.test(text);
@@ -43,7 +45,7 @@ for (const lang of LANGS) {
 }
 
 test('both languages describe each operation with the same number of sections', () => {
-  const problems = [];
+  const problems: string[] = [];
   for (const name of NAMES) {
     const [en, ru] = [cards.en.get(name), cards.ru.get(name)];
     if (en !== undefined && ru !== undefined && sections(en) !== sections(ru)) problems.push(`${name}: ${sections(en)} sections in en, ${sections(ru)} in ru`);

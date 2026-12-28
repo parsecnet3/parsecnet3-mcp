@@ -5,33 +5,38 @@ import { makeServer, send, INIT, READY, req, call, ready, TEST_IDENTITY } from '
 import { validate, assertValidSchema } from '../src/schema.ts';
 import { LIMITS } from '../src/limits.ts';
 import { RPC } from '../src/errors.ts';
+import type { LocalTool, Server, ServerIdentity } from '../src/rpc.ts';
+import type { SchemaNode } from '../src/schema.ts';
 
 const TAG = 'SYNTHETIC_NORETURN_9001';
 const VERSION = { operation: 'GetVersion', version: '9.9.9.9-test' };
-const NO_ARGS = { type: 'object', properties: {}, additionalProperties: false };
+const NO_ARGS: SchemaNode = { type: 'object', properties: {}, additionalProperties: false };
 
 /**
  * Синтетические инструменты с обработчиком (форма локального инструмента rpc-слоя, как у matrix_status): «версия» без аргументов с outputSchema и «справочник»
  * с обязательным целым аргументом. Прежние сетевые адаптеры удалены; сети нет — обработчик только записывает вызов.
  */
 function adapters() {
-  const calls = [];
+  const calls: string[] = [];
   const version = {
     name: 'GetVersion', title: 'Версия службы (синтетика)', description: 'Синтетический инструмент версии для проверки RPC-слоя.',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true }, inputSchema: NO_ARGS,
     outputSchema: { type: 'object', properties: { operation: { type: 'string' }, version: { type: 'string' } }, required: ['operation', 'version'], additionalProperties: false },
     handler: () => { calls.push('GetVersion'); return { ...VERSION }; },
-  };
+  } satisfies LocalTool;
   const types = {
     name: 'GetTransactionTypes', title: 'Типы транзакций (синтетика)', description: 'Синтетический справочник с обязательной маской для проверки RPC-слоя.',
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: { type: 'object', properties: { classMask: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } }, required: ['classMask'], additionalProperties: false },
-    handler: ({ classMask }) => { calls.push('GetTransactionTypes'); return { classMask }; },
-  };
+    handler: ({ classMask }: { classMask: number }) => { calls.push('GetTransactionTypes'); return { classMask }; },
+  } satisfies LocalTool;
   return { calls, registry: [version, types] };
 }
 
-async function listTools(server) {
+/** Инструмент из ответа `tools/list`: поля, которые читают проверки этого файла. */
+type Listed = { readonly name: string; readonly description: string; readonly inputSchema: SchemaNode; readonly outputSchema?: SchemaNode; readonly annotations: Readonly<Record<string, boolean>> };
+
+async function listTools(server: Server): Promise<Listed[]> {
   return (await send(server, req(2, 'tools/list', {}))).result.tools;
 }
 
@@ -109,7 +114,7 @@ test('уведомления никогда не получают ответа; 
 
 test('конверт JSON-RPC: ошибки разбора и формы без падений', async () => {
   const { server } = await ready();
-  const err = async (msg, code, id = null) => {
+  const err = async (msg: unknown, code: number, id: number | null = null) => {
     const r = await send(server, msg);
     assert.equal(r.error.code, code, String(msg).slice(0, 40));
     assert.deepEqual(r.id, id);
@@ -162,8 +167,8 @@ test('tools/list: публичная форма, валидные схемы, у
   const { registry, calls } = adapters();
   const { server } = await ready({ registry });
   const tools = await listTools(server);
-  assert.equal(tools[0].name, 'GetVersion');
-  assert.deepEqual(tools[0].inputSchema, { type: 'object', properties: {}, additionalProperties: false });
+  assert.equal(tools[0]!.name, 'GetVersion');   // `!`: реестр адаптеров не пуст
+  assert.deepEqual(tools[0]!.inputSchema, { type: 'object', properties: {}, additionalProperties: false });
   const names = tools.map((t) => t.name);
   assert.equal(new Set(names).size, names.length);
   for (const t of tools) {
@@ -189,7 +194,7 @@ test('tools/list: публичная форма, валидные схемы, у
 });
 
 test('tools/list: непрозрачный nextCursor продолжает неизменный снимок без пропусков и вызовов', async () => {
-  const calls = [];
+  const calls: string[] = [];
   const registry = ['first', 'hidden', 'middle', 'last'].map(name => ({
     ...testTool(name, () => { calls.push(name); return { name }; }),
     description: 'я'.repeat(60_000),
@@ -201,8 +206,8 @@ test('tools/list: непрозрачный nextCursor продолжает не�
   assert.deepEqual((await send(server, call(2, 'last', {}))).result.structuredContent, { name: 'last' });
   assert.deepEqual((await send(server, call(3, 'hidden', {}))).error, { code: -32602, message: 'Unknown tool' });
   enabled.push('hidden');
-  registry[2].description = 'после создания сервера';
-  const list = (id, cursor) => send(server, req(id, 'tools/list', cursor === undefined ? {} : { cursor }));
+  registry[2]!.description = 'после создания сервера';   // `!`: в реестре четыре инструмента
+  const list = (id: number, cursor?: unknown) => send(server, req(id, 'tools/list', cursor === undefined ? {} : { cursor }));
   const a = await list(4);
   assert.equal(typeof a.result?.nextCursor, 'string', 'нет nextCursor большого снимка');
   assert.deepEqual(await list(4), a, 'второй обход с начала не меняет первый');
@@ -238,7 +243,7 @@ test('tools/call: пустые/опущенные arguments, structuredContent �
     assert.equal(result.content[0].type, 'text');
     assert.deepEqual(result.structuredContent, VERSION);
     assert.deepEqual(JSON.parse(result.content[0].text), VERSION);
-    assert.deepEqual(validate(tool.outputSchema, result.structuredContent), []);
+    assert.deepEqual(validate(tool!.outputSchema!, result.structuredContent), []);   // `!`: GetVersion идёт первым и объявляет outputSchema
     assert.ok(result.content[0].text.length < LIMITS.maxResponseBytes);
   }
 });
@@ -246,11 +251,11 @@ test('tools/call: пустые/опущенные arguments, structuredContent �
 test('tools/call: ошибки аргументов — isError, без отражения значений и имён полей', async () => {
   const { registry, calls } = adapters();
   const { server } = await ready({ registry });
-  const cases = [
+  const cases: [string, unknown][] = [
     ['GetVersion', { [TAG]: TAG }],
     ['GetVersion', { unexpected: TAG }],
     ...[{}, { classMask: 0 }, { classMask: -1 }, { classMask: Number.MAX_SAFE_INTEGER + 1 },
-      { classMask: 1.5 }, { classMask: TAG }, { classMask: 1, [TAG]: TAG }].map((args) => ['GetTransactionTypes', args]),
+      { classMask: 1.5 }, { classMask: TAG }, { classMask: 1, [TAG]: TAG }].map((args): [string, unknown] => ['GetTransactionTypes', args]),
   ];
   for (const [name, args] of cases) {
     const r = await send(server, call(40, name, args));
@@ -281,7 +286,7 @@ test('точное разрешение имён: неизвестный, оши
   const a = await send(active.server, call(7, TAG, {}));
   assert.equal(a.error.code, RPC.INVALID_PARAMS);
   for (const [server, name] of [[active.server, 'getVersion'], [active.server, 'GetVersion '],
-    [denied.server, 'GetVersion'], [empty.server, 'GetVersion']]) {
+    [denied.server, 'GetVersion'], [empty.server, 'GetVersion']] satisfies [Server, string][]) {
     assert.deepEqual(await send(server, call(7, name, {})), a);
   }
   assert.equal(JSON.stringify(a).includes(TAG), false);
@@ -308,13 +313,13 @@ test('params._meta (в т.ч. от OpenCode) не влияет на права, 
   assert.equal(calls.length, 1);
 });
 
-const testTool = (name, handler) => ({
+const testTool = (name: string, handler: () => unknown) => ({
   name, title: name, description: `${name} tool for tests`, annotations: {},
   inputSchema: NO_ARGS, handler,
 });
 
 test('внутренняя ошибка обработчика: -32603 без текста исключения; в журнал — только имя класса', async () => {
-  const logged = [];
+  const logged: string[] = [];
   const registry = [
     testTool('boom', () => { throw new TypeError(`SECRET_${TAG}`); }),
     testTool('big', () => ({ blob: 'x'.repeat(LIMITS.maxResponseBytes) })),
@@ -325,7 +330,7 @@ test('внутренняя ошибка обработчика: -32603 без т
   const r = await send(server, call(1, 'boom', {}));
   assert.equal(r.error.code, RPC.INTERNAL_ERROR);
   assert.equal(JSON.stringify(r).includes('SECRET'), false);
-  assert.ok(logged.length === 1 && !logged[0].includes('SECRET') && logged[0].includes('TypeError'));
+  assert.ok(logged.length === 1 && !logged[0]!.includes('SECRET') && logged[0]!.includes('TypeError'));   // `!`: длина проверена первой частью условия
   const big = await send(server, call(2, 'big', {}));
   assert.equal(big.result.isError, true);
   assert.ok(JSON.stringify(big).length < 2000);
@@ -336,7 +341,7 @@ test('внутренняя ошибка обработчика: -32603 без т
 test('итоговый policy.enabled действует одинаково в tools/list и tools/call; пустой набор закрывает всё', async () => {
   const names = ['GetVersion', 'GetDomains', 'GetTransactionClasses'];
   const registry = names.map((name) => testTool(name, () => ({ ok: name })));
-  const cases = [
+  const cases: [string[], string[]][] = [
     [['GetTransactionClasses', 'GetVersion'], ['GetVersion', 'GetTransactionClasses']],
     [['GetDomains', 'GetDomains'], ['GetDomains']],
     [[], []],
@@ -373,7 +378,7 @@ test('oversize(): ошибка с id null и фиксированным текс
 test('ответ всегда одна строка без переводов строк и с экранированием U+2028/2029', async () => {
   const registry = [testTool('ls', () => ({ text: 'a\u2028b\u2029c\nd' }))];
   const { server } = await ready({ registry });
-  const line = await server.handleLine(Buffer.from(JSON.stringify(call(1, 'ls', {}))));
+  const line = await server.handleLine(Buffer.from(JSON.stringify(call(1, 'ls', {})))) as string;   // `as`: у запроса с id ответ всегда есть (не null)
   assert.equal(/[\n\r\u2028\u2029]/.test(line), false);
   assert.equal(JSON.parse(line).result.structuredContent.text, 'a\u2028b\u2029c\nd');
 });
@@ -381,7 +386,7 @@ test('ответ всегда одна строка без переводов с
 test('допуск и инструкции захватываются при создании: поздние изменения не меняют листинг и вызов', async () => {
   const { registry, calls } = adapters();
   const enabled = ['GetVersion'];
-  const identity = { ...TEST_IDENTITY };
+  const identity: { -readonly [K in keyof ServerIdentity]: ServerIdentity[K] } = { ...TEST_IDENTITY };
   const { server } = makeServer({ registry, enabled, identity });
   enabled[0] = 'GetTransactionTypes';
   identity.instructions = TAG;
