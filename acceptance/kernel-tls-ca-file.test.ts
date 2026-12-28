@@ -4,35 +4,43 @@
 // независимыми одноразовыми сертификатами OpenSSL (A — через среду, B — через файл, C — нигде, W — неверный SAN). При REQUIRE_LOOPBACK_TLS=1 пропуск TLS — провал.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import { call, KERNEL_ENTRY, KERNEL_FLAGS, listAllTools, runKernelObserved, runKernelStdio } from './helpers/kernel-stdio.ts';
+import type { StdioRun, ToolCallFrame } from './helpers/kernel-stdio.ts';
+import type { CycleFrame } from '../test/helpers/op-cycles.ts';
 import { FixtureUnavailableError } from '../test/helpers/soap-fixture.ts';
 import { makeCertificates, startTlsServer } from '../test/helpers/tls-fixture.ts';
+import type { CertMaterial, CertName, Certificates } from '../test/helpers/tls-fixture.ts';
 
 const MARK = 'SYNTH-CA-MARK-3';
-async function withTls(t, body) {
-  let material;
+type TlsServer = Awaited<ReturnType<typeof startTlsServer>>;
+/** Сертификаты четырёх макетов и сами макеты (все четыре запущены до вызова `body`). */
+type TlsEnv = Certificates<Record<CertName, CertMaterial>> & { servers: Record<CertName, TlsServer> };
+async function withTls(t: TestContext, body: (env: TlsEnv) => Promise<void>) {
+  let material: Certificates<Record<CertName, CertMaterial>>;
   try { material = await makeCertificates(['A', 'B', 'C', 'W']); } catch (error) { if (error instanceof FixtureUnavailableError) { t.skip(error.message); return undefined; } throw error; }
-  const servers = {};
+  const servers: Partial<Record<CertName, TlsServer>> = {};
   try {
-    for (const name of ['A', 'B', 'C', 'W']) servers[name] = await startTlsServer(material.certs[name]);
-    return await body({ ...material, servers });
+    for (const name of ['A', 'B', 'C', 'W'] as const) servers[name] = await startTlsServer(material.certs[name]);
+    return await body({ ...material, servers } as TlsEnv);   // `as`: цикл выше запустил макеты всех четырёх имён (иначе до `body` не дойти)
   } finally {
     for (const server of Object.values(servers)) await server.close();
     await material.cleanup();
   }
 }
 /** Файл настроек в каталоге сертификатов; `ca` — относительное имя PEM (от каталога файла). Возвращает аргументы запуска и право чтения каталога. */
-async function settings(env, name, config) {
+async function settings(env: TlsEnv, name: string, config: Record<string, unknown>) {
   const file = await env.write(name, JSON.stringify(config));
   return { args: [`--config=${file}`], flags: [...KERNEL_FLAGS, `--allow-fs-read=${env.dir}`], rawArgs: true };
 }
-const ping = async ({ args, flags, cert }) => {
-  let answer;
-  const run = await runKernelStdio({ args, rawArgs: true, script: KERNEL_ENTRY, flags, cert, forbidden: ['127.0.0.1', MARK], exchange: async (io) => { await listAllTools(io); io.send(call(5, 'BenchPing')); answer = (await io.read(5)).result; } });
+const ping = async ({ args, flags, cert }: { args: readonly string[]; flags: readonly string[]; cert: string | null }): Promise<{ run: StdioRun; answer: CycleFrame | undefined }> => {
+  let answer: CycleFrame | undefined;
+  const run = await runKernelStdio({ args, rawArgs: true, script: KERNEL_ENTRY, flags, cert, forbidden: ['127.0.0.1', MARK], exchange: async (io) => { await listAllTools(io); io.send(call(5, 'BenchPing')); answer = (await io.read(5) as ToolCallFrame).result; } });   // `as`: ответ `tools/call`
   return { run, answer };
 };
-const delivered = (answer) => [answer.isError, answer.structuredContent.data?.status];
-const rejectedNotSent = (answer) => assert.deepEqual(answer.structuredContent.error, { code: 'transport_failed', phase: 'method', outcome: 'not_sent', closeState: 'not_attempted', message: 'доставка: not_sent' });
+// `!`: ответ BenchPing получен; `as`: data ответа — { status }
+const delivered = (answer: CycleFrame | undefined) => [answer!.isError, (answer!.structuredContent.data as { status?: number } | undefined)?.status];
+const rejectedNotSent = (answer: CycleFrame | undefined) => assert.deepEqual(answer!.structuredContent.error, { code: 'transport_failed', phase: 'method', outcome: 'not_sent', closeState: 'not_attempted', message: 'доставка: not_sent' });
 
 test('extra_and_file_ca_both_work: макет A доверен через NODE_EXTRA_CA_CERTS, макет B — через tls-ca-file, оба при одной настройке процесса; без файла и без среды доверие отсутствует', async (t) => {
   await withTls(t, async (env) => {
@@ -63,7 +71,7 @@ test('wrong_san_zero_post: сертификат без доверия (C) и с�
     const toC = await settings(env, 'to-c.json', { endpoint: servers.C.endpoint, 'tls-ca-file': 'B-cert.pem' });
     const toWTrusted = await settings(env, 'to-w.json', { endpoint: servers.W.endpoint, 'tls-ca-file': 'W-cert.pem' });
     const toWOthers = await settings(env, 'to-w-b.json', { endpoint: servers.W.endpoint, 'tls-ca-file': 'B-cert.pem' });
-    for (const [name, entry, cert] of [['C: нигде не доверен', toC, certs.A.certFile], ['W: в файле, но неверный SAN', toWTrusted, certs.A.certFile], ['W: не в файле', toWOthers, certs.A.certFile]]) {
+    for (const [name, entry, cert] of [['C: нигде не доверен', toC, certs.A.certFile], ['W: в файле, но неверный SAN', toWTrusted, certs.A.certFile], ['W: не в файле', toWOthers, certs.A.certFile]] as const) {
       const { run, answer } = await ping({ ...entry, cert });
       rejectedNotSent(answer);
       assert.equal(run.code, 0, name);
@@ -93,7 +101,7 @@ test('отказы запуска по tls-ca-file на процессе: HTTP �
   await withTls(t, async (env) => {
     const { certs, servers } = env;
     const flags = [...KERNEL_FLAGS, `--allow-fs-read=${env.dir}`];
-    const run = async (name, config, pattern) => {
+    const run = async (name: string, config: Record<string, unknown>, pattern: RegExp) => {
       const file = await env.write(name, JSON.stringify(config));
       const result = await runKernelObserved({ args: [`--config=${file}`], rawArgs: true, script: KERNEL_ENTRY, flags, input: '' });
       assert.equal(result.code, 2, `${name}: ${result.stderr}`);

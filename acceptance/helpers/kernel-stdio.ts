@@ -18,6 +18,7 @@ import { serializeLine } from '../../src/canonical.ts';
 import { launchArgv } from '../../test/helpers/launch-file.ts';
 import { OBSERVER_FILE, parseObserverReport, runObserved } from './observed-child.ts';
 import type { ObserverReport } from './observed-child.ts';
+import type { CycleFrame } from '../../test/helpers/op-cycles.ts';
 
 /** Сообщение JSON-RPC, которое тест посылает ребёнку: `id` и `params` проверяют и намеренно неверные значения. */
 export type RpcOut = { jsonrpc: '2.0'; id?: unknown; method: string; params?: unknown };
@@ -27,10 +28,12 @@ export type WireTool = { readonly name: string; readonly [key: string]: unknown 
 export type ParsedResult = { capabilities?: { tools?: unknown; [key: string]: unknown }; tools?: WireTool[]; nextCursor?: string; [key: string]: unknown };
 /** Разобранный кадр ответа ребёнка (jsonrpc и id проверены `read`). */
 export type ParsedFrame = { jsonrpc: string; id: unknown; result?: ParsedResult; error?: { code: number; message: string; data?: unknown }; [key: string]: unknown };
+/** Кадр ответа на `tools/call` (тест приводит `read(id)` к нему там, где ждёт результат вызова): `result` — структурированный кадр результата ядра (сценарий, где кадр помещается в предел; текстовый отказ без `structuredContent` при превышении кадра — `TextResult` в exercise-operation.ts), а `ParsedResult` описывает `tools/list` и `initialize`. */
+export type ToolCallFrame = ParsedFrame & { result: CycleFrame };
 /** Интерактивный обмен с ребёнком (параметр `exchange`). */
 export type StdioExchange = {
   send: (...messages: unknown[]) => boolean; sendRaw: (text: string) => boolean; pauseOutput: () => unknown; resumeOutput: () => unknown;
-  read: (id: number) => Promise<ParsedFrame>; attemptsSoFar: () => number; rawFrames: Buffer[];
+  read: (id: number | string | null) => Promise<ParsedFrame>; attemptsSoFar: () => number; rawFrames: Buffer[];
 };
 /** Параметры запуска, из которых строится частный снимок (`readFiles`, `cert: null` и `env` уже готовы у самого снимка). */
 export type LaunchInput = {
@@ -174,7 +177,7 @@ async function runLaunched(launch: LaunchSnapshot, { exchange = async () => {}, 
       /** Приостановка и возобновление чтения stdout ребёнка родителем: при полном pipe запись ребёнка блокируется (обратное давление на его стороне). */
       pauseOutput: () => proc.stdout!.pause(),
       resumeOutput: () => proc.stdout!.resume(),
-      read: async (id: number) => {
+      read: async (id: number | string | null) => {
         const { done, value } = await reader.next();
         assert.ok(!done, `процесс закрыл stdout до ответа ${id}`);
         assertNoLeaks(value, forbidden);

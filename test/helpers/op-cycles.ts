@@ -27,7 +27,7 @@ const MS_XS = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"';
 export type CycleFrame = {
   readonly isError?: boolean | undefined;
   readonly content: readonly [{ readonly type: string; readonly text: string }];
-  readonly structuredContent: { readonly data?: Json | undefined; readonly mcp?: { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: 'closed' | 'unconfirmed' | undefined; readonly dataState?: string | undefined; readonly page?: Page | undefined }; readonly error?: Failure['error'] };
+  readonly structuredContent: { readonly operation?: string | undefined; readonly data?: Json | undefined; readonly mcp?: { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: 'closed' | 'unconfirmed' | undefined; readonly dataState?: string | undefined; readonly page?: Page | undefined }; readonly error?: Failure['error'] };
 };
 // `as` у вызова `validateJson` (тип `ValidateJson` ниже): у ещё не типизированного src/ вывод требует четвёртый аргумент (`omittableNullIssues`), по контракту он необязателен.
 type ValidateJson = (schema: JsonSchema, value: unknown, budget: ValidationBudget) => readonly Issue[];
