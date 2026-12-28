@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetFreeStockIdentifier and GetFreeStockIdentifierResponse, types BaseResult, StringResult, guid; reference docs/en/reference/GetFreeStockIdentifier.md and docs/ru/reference/GetFreeStockIdentifier.md.
 // Результат — StringResult (Result, ErrorMessage?, Value?): Result≠0 — отказ службы (isError, outcome rejected). Резервирует ли вызов код, источник не определяет [не проверено].
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetFreeStockIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetFreeStockIdentifier', [SESSION_ID, field('expectedAccessGroupID', GUID)], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

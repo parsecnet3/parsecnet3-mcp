@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateWorktimeSchedule and CreateWorktimeScheduleResponse, types BaseObject, ScheduleDay, ArrayOfTimeInterval, TimeInterval, Schedule, AccessSchedule, WorktimeSchedule, GuidResult, BaseResult, ArrayOfScheduleDay, guid; reference docs/en/reference/CreateWorktimeSchedule.md and docs/ru/reference/CreateWorktimeSchedule.md.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateWorktimeSchedule',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

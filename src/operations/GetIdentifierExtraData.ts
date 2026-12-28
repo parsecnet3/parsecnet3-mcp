@@ -4,7 +4,7 @@
 // Результат — запись IdentifierExData БЕЗ поля Result (resultPolicy value): отсутствие элемента — Absent (не {} и не null), xsi:nil — ошибка разбора квитанции. Крупная запись (OWNED_COMPONENT_IDS
 // без верхней границы) выдаётся фрагментами json-bytes от полного data. Метка data — access-policy (редакция совпадает с базовой строкой).
 
-import { S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetIdentifierExtraData',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('GetIdentifierExtraData', [SESSION_ID, field('cardCode', STRING, { min: 0 })], q('IdentifierExData')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

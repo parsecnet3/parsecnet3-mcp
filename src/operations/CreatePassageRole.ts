@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreatePassageRole and CreatePassageRoleResponse, types PassageRole, BaseObject, GuidResult, BaseResult, guid; reference docs/en/reference/CreatePassageRole.md and docs/ru/reference/CreatePassageRole.md.
 // Результат — GuidResult (Result, ErrorMessage?, Value): Value обязателен по WSDL; Result≠0 — отказ службы (outcome rejected, Value выдаётся как пришёл и ключом созданной роли не является); без квитанции исход неизвестен.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreatePassageRole',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreatePassageRole', [SESSION_ID, field('role', q('PassageRole'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteSchedule and DeleteScheduleResponse, types BaseResult, guid; reference docs/en/reference/DeleteSchedule.md and docs/ru/reference/DeleteSchedule.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Откат и каскады MCP не выполняет.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteSchedule',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteSchedule', [SESSION_ID, field('scheduleID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

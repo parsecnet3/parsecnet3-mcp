@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GenerateParsecQRCode and GenerateParsecQRCodeResponse, types BaseResult, StringResult, guid; reference docs/en/reference/GenerateParsecQRCode.md and docs/ru/reference/GenerateParsecQRCode.md.
 // Value результата — реквизит доступа: выдаётся в data как пришёл, но MCP не пишет его в stderr, журналы и собственные ошибки. changesData:null — изменение данных службы документацией не установлено; без квитанции исход неизвестен.
 
-import { S1_CREDENTIAL, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_CREDENTIAL, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GenerateParsecQRCode',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GenerateParsecQRCode', [SESSION_ID, field('cardCode', STRING, { min: 0 })], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

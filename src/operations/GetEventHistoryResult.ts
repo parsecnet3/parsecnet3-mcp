@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetEventHistoryResult and GetEventHistoryResultResponse, types BaseObject, ArrayOfGuid, ArrayOfAnyType, ArrayOfEventObject, EventObject, guid; reference docs/en/reference/GetEventHistoryResult.md and docs/ru/reference/GetEventHistoryResult.md.
 // Постраничность нативная: `fields`, `offset`, `count` уходят службе буквально (без сортировки, дедупликации, поправок), локального курсора нет; значения `Values` — xs:anyType по фактическому xsi:type, позиции nil сохраняются.
 
-import { INT, REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, field, q, record } from './declare.ts';
+import { type Declaration, INT, REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, field, q, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetEventHistoryResult',
@@ -18,4 +18,4 @@ export const declaration = Object.freeze({
   projection: Object.freeze({ result: 'GetEventHistoryResultResult', replace: Object.freeze([]) }),
   resultPolicy: 'value',
   paging: 'native',
-});
+} satisfies Declaration);

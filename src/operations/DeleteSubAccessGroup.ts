@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteSubAccessGroup and DeleteSubAccessGroupResponse, types BaseResult, guid; reference docs/en/reference/DeleteSubAccessGroup.md and docs/ru/reference/DeleteSubAccessGroup.md.
 // Порядок полей WSDL: accessGroupID, затем subGroupID. Результат объявлен BaseResult; Result≠0 — отказ службы; без квитанции исход неизвестен. Откат MCP не выполняет.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteSubAccessGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteSubAccessGroup', [SESSION_ID, field('accessGroupID', GUID), field('subGroupID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);
