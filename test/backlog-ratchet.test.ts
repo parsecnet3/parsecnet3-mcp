@@ -113,6 +113,11 @@ const QUEUE_ROWS: readonly Row[] = [
   ['a queue with another name', { 'scripts/typing_queue.json': '[]\n' }, /scripts\/typing_queue\.json: a typing queue file/],
   ['the driver of the earlier type check', { 'scripts/typecheck.ts': 'export {};\n' }, /scripts\/typecheck\.ts: the driver of the earlier type check/],
   ['the library of the driver', { 'scripts/lib/typecheck.ts': 'export {};\n' }, /scripts\/lib\/typecheck\.ts: the driver of the earlier type check/],
+  ['a declaration under a nested node_modules (the ambient hiding of a type error)', { 'scripts/node_modules/local-types/index.d.ts': "declare module 'x' { const v: string }\n" }, /scripts\/node_modules\/local-types\/index\.d\.ts: a file below a node_modules folder/],
+  ['a source under a nested node_modules', { 'test/node_modules/x.ts': 'export {};\n' }, /test\/node_modules\/x\.ts: a file below a node_modules folder/],
+  ['a tracked root node_modules', { 'node_modules/x/index.d.ts': 'export {};\n' }, /node_modules\/x\/index\.d\.ts: a file below a node_modules folder/],
+  ['node_modules under another letter case', { 'src/Node_Modules/y.d.ts': 'export {};\n' }, /src\/Node_Modules\/y\.d\.ts: a file below a node_modules folder/],
+  ['a package.json in a nested node_modules', { 'scripts/node_modules/p/package.json': '{}\n' }, /scripts\/node_modules\/p\/package\.json: a file below a node_modules folder/],
   ['a .ts file in the root', { 'rogue.ts': 'export {};\n' }, /rogue\.ts: a \.ts file outside src\/, test\/, acceptance\/, scripts\//],
   ['a .ts file in a folder outside the program', { 'tools/rogue.ts': 'export {};\n' }, /tools\/rogue\.ts: a \.ts file outside/],
   ['a .ts file in contracts', { 'contracts/rogue.ts': 'export {};\n' }, /contracts\/rogue\.ts: a \.ts file outside/],
@@ -131,22 +136,46 @@ const CONFIG_ROWS: readonly Row[] = [
   ['`include` narrowed to one file of a zone', { 'tsconfig.json': tsconfig((config) => { config.include = config.include.map((pattern) => (pattern === 'src/**/*.ts' ? 'src/server.ts' : pattern)); }) }, /include lacks "src\/\*\*\/\*\.ts"/],
   ['`include` is not a list', { 'tsconfig.json': tsconfig((config) => { Reflect.set(config, 'include', 'src'); }) }, /include is not a list of patterns/],
   ['`strict` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['strict'] = false; }) }, /compilerOptions\.strict must be true/],
-  ['`strict` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['strict']; }) }, /compilerOptions\.strict must be true/],
+  ['`strict` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['strict']; }) }, /compilerOptions\.strict is missing/],
   ['`noUncheckedIndexedAccess` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noUncheckedIndexedAccess'] = false; }) }, /compilerOptions\.noUncheckedIndexedAccess must be true/],
-  ['`noUncheckedIndexedAccess` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['noUncheckedIndexedAccess']; }) }, /compilerOptions\.noUncheckedIndexedAccess must be true/],
+  ['`noUncheckedIndexedAccess` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['noUncheckedIndexedAccess']; }) }, /compilerOptions\.noUncheckedIndexedAccess is missing/],
   ['`exactOptionalPropertyTypes` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['exactOptionalPropertyTypes'] = false; }) }, /compilerOptions\.exactOptionalPropertyTypes must be true/],
-  ['`exactOptionalPropertyTypes` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['exactOptionalPropertyTypes']; }) }, /compilerOptions\.exactOptionalPropertyTypes must be true/],
+  ['`exactOptionalPropertyTypes` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['exactOptionalPropertyTypes']; }) }, /compilerOptions\.exactOptionalPropertyTypes is missing/],
   ['`skipLibCheck` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['skipLibCheck'] = true; }) }, /compilerOptions\.skipLibCheck must be false/],
-  ['`skipLibCheck` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['skipLibCheck']; }) }, /compilerOptions\.skipLibCheck must be false/],
+  ['`skipLibCheck` is removed', { 'tsconfig.json': tsconfig((config) => { delete config.compilerOptions['skipLibCheck']; }) }, /compilerOptions\.skipLibCheck is missing/],
   ['`allowJs` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['allowJs'] = true; }) }, /compilerOptions\.allowJs must be false/],
   ['`verbatimModuleSyntax` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['verbatimModuleSyntax'] = false; }) }, /compilerOptions\.verbatimModuleSyntax must be true/],
   ['`erasableSyntaxOnly` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['erasableSyntaxOnly'] = false; }) }, /compilerOptions\.erasableSyntaxOnly must be true/],
   ['`noEmit` is false', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noEmit'] = false; }) }, /compilerOptions\.noEmit must be true/],
-  ['`strictNullChecks` is false next to `strict`', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['strictNullChecks'] = false; }) }, /compilerOptions\.strictNullChecks is false/],
-  ['`noImplicitAny` is false next to `strict`', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noImplicitAny'] = false; }) }, /compilerOptions\.noImplicitAny is false/],
-  ['`suppressImplicitAnyIndexErrors` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['suppressImplicitAnyIndexErrors'] = true; }) }, /compilerOptions\.suppressImplicitAnyIndexErrors is true/],
-  ['`noCheck` is true (the compiler reports nothing)', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noCheck'] = true; }) }, /compilerOptions\.noCheck is true/],
-  ['`allowUnreachableCode` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['allowUnreachableCode'] = true; }) }, /compilerOptions\.allowUnreachableCode is true/],
+  ['`strictNullChecks` is false next to `strict`', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['strictNullChecks'] = false; }) }, /the option "strictNullChecks" is not allowed/],
+  ['`noImplicitAny` is false next to `strict`', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noImplicitAny'] = false; }) }, /the option "noImplicitAny" is not allowed/],
+  ['`suppressImplicitAnyIndexErrors` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['suppressImplicitAnyIndexErrors'] = true; }) }, /the option "suppressImplicitAnyIndexErrors" is not allowed/],
+  ['`noCheck` is true (the compiler reports nothing)', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noCheck'] = true; }) }, /the option "noCheck" is not allowed/],
+  ['`allowUnreachableCode` is true', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['allowUnreachableCode'] = true; }) }, /the option "allowUnreachableCode" is not allowed/],
+  ['`outDir` takes the files of a folder out of the program (no `exclude` needed)', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['outDir'] = 'test/helpers'; }) }, /the option "outDir" is not allowed/],
+  ['`outDir` is set at all', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['outDir'] = 'dist'; }) }, /the option "outDir" is not allowed/],
+  ['`declarationDir` takes the files of a folder out of the program', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['declarationDir'] = 'test/helpers'; }) }, /the option "declarationDir" is not allowed/],
+  ['`rootDir` narrows the root', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['rootDir'] = 'src'; }) }, /the option "rootDir" is not allowed/],
+  ['`checkJs` is set', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['checkJs'] = true; }) }, /the option "checkJs" is not allowed/],
+  ['`paths` redirects modules', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['paths'] = { '*': ['x/*'] }; }) }, /the option "paths" is not allowed/],
+  ['`baseUrl` redirects modules', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['baseUrl'] = 'src'; }) }, /the option "baseUrl" is not allowed/],
+  ['`typeRoots` adds declarations of its own', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['typeRoots'] = ['stubs']; }) }, /the option "typeRoots" is not allowed/],
+  ['`plugins` loads a plugin', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['plugins'] = [{ name: 'x' }]; }) }, /the option "plugins" is not allowed/],
+  ['`noImplicitOverride` is an option more (even a stricter one)', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['noImplicitOverride'] = true; }) }, /the option "noImplicitOverride" is not allowed/],
+  ['`allowUmdGlobalAccess` is an option more', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['allowUmdGlobalAccess'] = true; }) }, /the option "allowUmdGlobalAccess" is not allowed/],
+  ['`target` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['target'] = 'ES2025'; }) }, /compilerOptions\.target must be .*\(found "ES2025"\)/],
+  ['`lib` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['lib'] = ['ES2025']; }) }, /compilerOptions\.lib must be .*\(found \["ES2025"\]\)/],
+  ['`types` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['types'] = ['node', 'local-types']; }) }, /compilerOptions\.types must be .*\(found \["node","local-types"\]\)/],
+  ['`types` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['types'] = []; }) }, /compilerOptions\.types must be .*\(found \[\]\)/],
+  ['`moduleResolution` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['moduleResolution'] = 'Bundler'; }) }, /compilerOptions\.moduleResolution must be .*\(found "Bundler"\)/],
+  ['`module` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['module'] = 'ESNext'; }) }, /compilerOptions\.module must be .*\(found "ESNext"\)/],
+  ['`isolatedModules` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['isolatedModules'] = false; }) }, /compilerOptions\.isolatedModules must be .*\(found false\)/],
+  ['`allowImportingTsExtensions` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['allowImportingTsExtensions'] = false; }) }, /compilerOptions\.allowImportingTsExtensions must be .*\(found false\)/],
+  ['`forceConsistentCasingInFileNames` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['forceConsistentCasingInFileNames'] = false; }) }, /compilerOptions\.forceConsistentCasingInFileNames must be .*\(found false\)/],
+  ['`skipLibCheck` changed', { 'tsconfig.json': tsconfig((config) => { config.compilerOptions['skipLibCheck'] = true; }) }, /compilerOptions\.skipLibCheck must be .*\(found true\)/],
+  ['`include` holds one more pattern', { 'tsconfig.json': tsconfig((config) => { config.include = [...config.include, 'examples/**/*.ts']; }) }, /include holds "examples\/\*\*\/\*\.ts", which is not one of the five patterns/],
+  ['`include` holds a pattern twice', { 'tsconfig.json': tsconfig((config) => { config.include = [...config.include, 'src/**/*.ts']; }) }, /include holds a pattern twice/],
+  ['`compilerOptions` is not an object', { 'tsconfig.json': tsconfig((config) => { Reflect.set(config, 'compilerOptions', []); }) }, /compilerOptions is not an object/],
   ['`strict` is set again in capitals after the exact one', { 'tsconfig.json': GOOD_TSCONFIG.replace('"strict": true,', '"strict": true,\n    "STRICT": false,') }, /the option "STRICT" is "strict" in another case/],
   ['a comment in the file', { 'tsconfig.json': `// loose\n${GOOD_TSCONFIG}` }, /not plain JSON/],
   ['a trailing comma', { 'tsconfig.json': GOOD_TSCONFIG.replace(/\n\}\n$/, ',\n}\n') }, /not plain JSON/],
@@ -195,6 +224,7 @@ test('allowed changes pass: a .ts file in a zone or a declaration file anywhere,
       ['the ratchet files themselves', { 'scripts/check-backlog-ratchet.ts': 'export {};\n', 'test/backlog-ratchet.test.ts': 'export {};\n' }],
       ['a word of the policy in a text file', { 'docs/note.md': 'typing backlog\n' }],
       ['the typing policy library', { 'scripts/lib/typing-policy.ts': 'export {};\n' }],
+      ['names that merely contain the words node_modules', { 'docs/node_modules.md': 'x\n', 'scripts/node_modules_notes/a.ts': 'export {};\n' }],
     ];
     for (const [name, head] of allowed) {
       const result = scenario(head);
@@ -214,17 +244,19 @@ test('a weaker tsconfig.json is refused: exclude and files and extends, a narrow
   });
 });
 
-test('a configuration change that does not weaken anything passes: a wider include, a stricter option, another target', () => {
+test('the configuration is exact, but its spelling is not: another order of the keys, another indentation, one line and CRLF pass', () => {
   withScenarios(FINISHED, (scenario) => {
-    const allowed: readonly (readonly [string, (config: Config) => void])[] = [
-      ['another target and library', (config) => { config.compilerOptions['target'] = 'ES2025'; config.compilerOptions['lib'] = ['ES2025']; }],
-      ['one more pattern in include', (config) => { config.include = [...config.include, 'examples/**/*.ts']; }],
-      ['one more strict option', (config) => { config.compilerOptions['noImplicitOverride'] = true; config.compilerOptions['noFallthroughCasesInSwitch'] = true; }],
-      ['a member of strict written as true', (config) => { config.compilerOptions['strictNullChecks'] = true; }],
-      ['unreachable code reported as an error', (config) => { config.compilerOptions['allowUnreachableCode'] = false; }],
+    const reversed = tsconfig((config) => { config.compilerOptions = Object.fromEntries(Object.entries(config.compilerOptions).reverse()); });
+    const swapped = tsconfig((config) => { config.include = config.include.toReversed(); });
+    const allowed: readonly (readonly [string, string])[] = [
+      ['the options in the opposite order', reversed],
+      ['the include in the opposite order', swapped],
+      ['one line without indentation', JSON.stringify(JSON.parse(GOOD_TSCONFIG))],
+      ['tabs and CRLF', GOOD_TSCONFIG.replaceAll('  ', '\t').replaceAll('\n', '\r\n')],
+      ['the include before the options', JSON.stringify({ include: REAL_CONFIG.include, compilerOptions: REAL_CONFIG.compilerOptions }, null, 4)],
     ];
-    for (const [name, change] of allowed) {
-      const result = scenario({ 'tsconfig.json': tsconfig(change) });
+    for (const [name, text] of allowed) {
+      const result = scenario({ 'tsconfig.json': text });
       assert.equal(result.code, 0, `${name}: ${result.stderr}`);
     }
   });

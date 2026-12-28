@@ -4,22 +4,22 @@
 //  - test/typescript-strictness.test.ts reads the same texts from the working tree and proves each rule on synthetic variants.
 // Ruling: a rule names what is forbidden, never what happens to be there today, so a weaker configuration is refused whether a pull request weakens it or the target branch already did.
 
-/** The zones of own sources that `tsconfig.json` must include, as the patterns it holds. `contracts/` holds the declaration file only. */
+/** The `include` of `tsconfig.json`: exactly these five patterns (the zones of own sources; `contracts/` holds the declaration file only), no other and none missing. */
 export const REQUIRED_INCLUDE: readonly string[] = Object.freeze(['src/**/*.ts', 'test/**/*.ts', 'acceptance/**/*.ts', 'scripts/**/*.ts', 'contracts/**/*.d.mts']);
 /** The folders in which a `.ts` file is part of the program; a `.ts` file anywhere else would be outside the check. */
 export const SOURCE_ZONES: readonly string[] = Object.freeze(['src', 'test', 'acceptance', 'scripts']);
 /** The one script of `npm run typecheck`: the compiler of `node_modules/.bin` (npm puts it on the PATH), no wrapper, no project flag. */
 export const TYPECHECK_SCRIPT = 'tsc --noEmit';
-/** The compiler options that must hold exactly these values. */
-export const REQUIRED_OPTIONS: Readonly<Record<string, boolean>> = Object.freeze({
-  strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, verbatimModuleSyntax: true, erasableSyntaxOnly: true, noEmit: true, skipLibCheck: false, allowJs: false,
+/**
+ * The `compilerOptions` of `tsconfig.json`: exactly these keys with exactly these values (the order does not matter), no key more and none less. A list of what is forbidden cannot be complete:
+ * `outDir` and `declarationDir` take files out of the program without an `exclude`, `checkJs`, `rootDir`, `paths`, `typeRoots`, `plugins` and `baseUrl` change what is checked or how it is resolved,
+ * and a new option of a later compiler would be silent. So a key that is not here is refused; a change of the compiler options is a change of this table, made on purpose and visible in the diff of this table.
+ */
+export const ALLOWED_OPTIONS: Readonly<Record<string, string | boolean | readonly string[]>> = Object.freeze({
+  target: 'ES2024', lib: Object.freeze(['ES2024']), module: 'NodeNext', moduleResolution: 'NodeNext', types: Object.freeze(['node']),
+  strict: true, noUncheckedIndexedAccess: true, exactOptionalPropertyTypes: true, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+  allowImportingTsExtensions: true, isolatedModules: true, forceConsistentCasingInFileNames: true, noEmit: true, skipLibCheck: false, allowJs: false,
 });
-/** The members of `strict`: one of them set to `false` switches that part of the strictness off even when `strict` is `true`. */
-export const STRICT_FAMILY: readonly string[] = Object.freeze([
-  'alwaysStrict', 'noImplicitAny', 'noImplicitThis', 'strictBindCallApply', 'strictBuiltinIteratorReturn', 'strictFunctionTypes', 'strictNullChecks', 'strictPropertyInitialization', 'useUnknownInCatchVariables',
-]);
-/** Options that silence diagnostics when they are `true`. */
-export const SILENCING_OPTIONS: readonly string[] = Object.freeze(['noCheck', 'suppressExcessPropertyErrors', 'suppressImplicitAnyIndexErrors', 'noStrictGenericChecks', 'allowUnreachableCode', 'allowUnusedLabels']);
 /** The files of the earlier type check (a driver that did not report the diagnostics of the listed files); they must not come back. */
 export const DRIVER_FILES: readonly string[] = Object.freeze(['scripts/typecheck.ts', 'scripts/lib/typecheck.ts']);
 /** A path that names a typing queue (a list, a snapshot of it, an exemption file) at any depth and in any case: `typing-backlog.txt`, `typing-backlog.initial.txt`, `docs/Typing_Queue.md`. */
@@ -33,6 +33,9 @@ export function pathProblems(paths: readonly string[]): string[] {
   for (const path of paths) {
     if (QUEUE_NAME.test(path)) problems.push(`${path}: a typing queue file; the typing backlog is closed for good, so no list, snapshot or mask of files that escape the type check may exist`);
     if (DRIVER_FILES.includes(path)) problems.push(`${path}: the driver of the earlier type check, which left files out of the report; the type check is plain \`${TYPECHECK_SCRIPT}\``);
+    // A file below a `node_modules` folder (any depth, any case) would be taken for an installed package: its declarations change the types of the program, and the checks that leave `node_modules` out
+    // of their lists would never see it. The installed packages of the root are not tracked at all (`.gitignore`), so nothing of the kind is allowed in the tree.
+    if (path.split('/').some((segment) => segment.toLowerCase() === 'node_modules')) problems.push(`${path}: a file below a node_modules folder; only the packages that npm installs into the root node_modules (which is not tracked) may be there, and no tracked declaration may change the types of the program that way`);
     if (/\.ts$/i.test(path) && !/\.d\.ts$/i.test(path) && !SOURCE_ZONES.includes(path.split('/')[0] ?? '')) problems.push(`${path}: a .ts file outside ${SOURCE_ZONES.map((zone) => `${zone}/`).join(', ')}, so outside the type check`);
   }
   return problems;
@@ -50,18 +53,26 @@ export function tsconfigProblems(text: string | undefined): string[] {
   }
   const include = config['include'];
   if (!Array.isArray(include) || !include.every((entry): entry is string => typeof entry === 'string')) problems.push('tsconfig.json: include is not a list of patterns');
-  else for (const required of REQUIRED_INCLUDE) if (!include.includes(required)) problems.push(`tsconfig.json: include lacks "${required}" (the zone would escape the type check)`);
+  else {
+    for (const required of REQUIRED_INCLUDE) if (!include.includes(required)) problems.push(`tsconfig.json: include lacks "${required}" (the zone would escape the type check)`);
+    for (const extra of include) if (!REQUIRED_INCLUDE.includes(extra)) problems.push(`tsconfig.json: include holds "${extra}", which is not one of the five patterns (include is exactly ${REQUIRED_INCLUDE.join(', ')})`);
+    if (new Set(include).size !== include.length) problems.push('tsconfig.json: include holds a pattern twice');
+  }
   const options = config['compilerOptions'];
   if (!isRecord(options)) { problems.push('tsconfig.json: compilerOptions is not an object'); return problems; }
-  // The compiler reads an option name in any case (`"STRICT"` is `strict`), so a protected name written in another case is refused: it could override the exact spelling checked below.
-  const protectedNames = [...Object.keys(REQUIRED_OPTIONS), ...STRICT_FAMILY, ...SILENCING_OPTIONS];
+  // The compiler reads an option name in any case (`"STRICT"` is `strict`), so a name that is an allowed one in another case gets its own message; any other key is simply not allowed.
+  const allowedNames = Object.keys(ALLOWED_OPTIONS);
   for (const key of Object.keys(options)) {
-    const canonical = protectedNames.find((name) => name.toLowerCase() === key.toLowerCase());
-    if (canonical !== undefined && canonical !== key) problems.push(`tsconfig.json: the option "${key}" is "${canonical}" in another case (spell it exactly)`);
+    if (Object.hasOwn(ALLOWED_OPTIONS, key)) continue;
+    const canonical = allowedNames.find((name) => name.toLowerCase() === key.toLowerCase());
+    problems.push(canonical === undefined
+      ? `tsconfig.json: the option "${key}" is not allowed (compilerOptions are exactly ${allowedNames.join(', ')}; a key more can hide a file or a diagnostic)`
+      : `tsconfig.json: the option "${key}" is "${canonical}" in another case (spell it exactly)`);
   }
-  for (const [name, value] of Object.entries(REQUIRED_OPTIONS)) if (options[name] !== value) problems.push(`tsconfig.json: compilerOptions.${name} must be ${String(value)}`);
-  for (const name of STRICT_FAMILY) if (options[name] === false) problems.push(`tsconfig.json: compilerOptions.${name} is false (it switches off a part of strict)`);
-  for (const name of SILENCING_OPTIONS) if (options[name] === true) problems.push(`tsconfig.json: compilerOptions.${name} is true (it silences diagnostics)`);
+  for (const [name, value] of Object.entries(ALLOWED_OPTIONS)) {
+    if (!Object.hasOwn(options, name)) problems.push(`tsconfig.json: compilerOptions.${name} is missing (it must be ${JSON.stringify(value)})`);
+    else if (JSON.stringify(options[name]) !== JSON.stringify(value)) problems.push(`tsconfig.json: compilerOptions.${name} must be ${JSON.stringify(value)} (found ${JSON.stringify(options[name])})`);
+  }
   return problems;
 }
 

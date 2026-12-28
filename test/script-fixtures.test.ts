@@ -267,7 +267,7 @@ const ALLOWED: Readonly<Record<string, Allowance>> = {
   'test/kernel-dead-code-removed.test.ts': { reason: 'проверка отсутствия файла в обоих расширениях исходников: ничего не создаёт и не запускает', uses: { 'script-name': 1 } },
   'acceptance/kernel-stdio-observed-helper.test.ts': { reason: 'данные сравнения снимков запуска: имя скрипта в снимке, процесс по нему не запускается', uses: { 'script-name': 1 } },
   'test/source-files.test.ts': { reason: 'проверка единственного расширения `.ts`: имена `.js`, `.mjs`, `.cjs` и другие — данные отказа (файлы создаются пустыми и только перечисляются, ничего не исполняется)', uses: { 'script-name': 28 } },
-  'test/test-contours.test.ts': { reason: 'проверка контуров `*.test.ts`: тест `.test.mjs` и чужая маска — данные отказа, раннер и release-check отвергают их и не исполняют', uses: { 'script-name': 3 } },
+  'test/test-contours.test.ts': { reason: 'проверка контуров `*.test.ts`: тест `.test.mjs` и чужая маска — данные отказа: раннер Node по маске `*.test.ts` такой файл молча пропускает и не исполняет, а отказ по имени даёт перечисление контура и `release-check`', uses: { 'script-name': 3 } },
   'test/kernel-doubles-hook.test.ts': { reason: 'хук подмены модулей ядра: путь `.mjs` — данные отказа, файл JavaScript не загружается', uses: { 'script-name': 2 } },
 };
 

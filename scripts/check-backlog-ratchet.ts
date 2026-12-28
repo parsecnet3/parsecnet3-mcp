@@ -4,13 +4,16 @@
 //  - a typing queue file (`typing-backlog*`: a list, a snapshot, any file that names files exempt from the type check) or a file of the earlier driver of the type check (`scripts/typecheck.ts`,
 //    `scripts/lib/typecheck.ts`);
 //  - a `.ts` file outside `src/`, `test/`, `acceptance/`, `scripts/` (it would be outside the program of `tsconfig.json`);
-//  - a `tsconfig.json` that is not plain JSON, holds a key other than `compilerOptions` and `include` (`exclude`, `files`, `extends`, `references` narrow or replace the program), lacks one of the five
-//    include patterns, or relaxes an option (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noEmit`, `skipLibCheck`, `allowJs`, a member of
-//    `strict` set to `false`, an option that silences diagnostics);
+//  - a tracked file below a `node_modules` folder at any depth and in any case (a declaration there changes the types of the program, and the lists that leave `node_modules` out never show it);
+//  - a `tsconfig.json` that is not plain JSON, holds a key other than `compilerOptions` and `include` (`exclude`, `files`, `extends`, `references` narrow or replace the program), has an `include`
+//    other than exactly the five patterns, or has `compilerOptions` other than exactly the table `ALLOWED_OPTIONS` of scripts/lib/typing-policy.ts (every key with its value, the order does not matter):
+//    a key more (`outDir`, `declarationDir`, `rootDir`, `checkJs`, `paths`, `types` of another list, a member of `strict`, an option of a later compiler, ...), a key less or another value is refused;
 //  - a `package.json` whose script `typecheck` is not exactly `tsc --noEmit`.
+// A change of the compiler options is a change of the table in scripts/lib/typing-policy.ts, made on purpose and visible in its diff, never a silent extra key.
 // The target branch (the base) is read with the same rules, only to say for every problem whether the pull request introduces it or the target branch already holds it; it is a failure either way.
 // What this script does not do: it runs from the commit that it checks, so a pull request that rewrites this script is stopped only by the review of its owner (`.github/CODEOWNERS`); the directives
-// `// @ts-nocheck`, `@ts-ignore`, `@ts-expect-error` and the keyword `any` are refused by test/typescript-strictness.test.ts (`npm test`), which reads the syntax of every source.
+// `@ts-nocheck`, `@ts-ignore`, `@ts-expect-error` and `@ts-check` (read as the compiler reads them), the keyword `any` and a cast through `unknown`, `any` or `never` are refused by
+// test/typescript-strictness.test.ts (`npm test`), which reads the syntax of every source.
 // Usage: node scripts/check-backlog-ratchet.ts [BASE_REF [HEAD_REF]]   (defaults when an argument is not passed: refs/remotes/origin/main, HEAD)
 //
 // References. A name such as `origin/main` is ambiguous: a TAG of that name wins over the remote branch, and anyone who can push a tag could then point the base at an old commit.
