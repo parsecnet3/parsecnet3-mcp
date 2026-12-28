@@ -23,7 +23,7 @@ function profileRegistry(profile: string | undefined) {
     const { domain, data } = REVISION.rowFor(entry.name)!;   // `!`: имя взято из реестра; пустой ответ дал бы то же TypeError при разборе
     const op = bindOperation({
       name: entry.name, titleStem: 'Образец чтения', description: 'Синтетическое определение для проверки листинга.',
-      domain: domain!, data, ...S1_READ,   // `!` у domain: kernel/revision.ts ещё не типизирован (выведено `string | undefined`); метка области есть у каждой строки редакции
+      domain, data, ...S1_READ,
       ...wire(entry.name, [SESSION_ID, field(arg, GUID)], q(resultType)),
       resultPolicy: 'value', paging: 'local',
     }, entry.wsdl);
