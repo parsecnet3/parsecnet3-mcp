@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements PersonSearch and PersonSearchResponse, types BaseObject, BasePerson, Person, ArrayOfPerson, guid; reference docs/en/reference/PersonSearch.md and docs/ru/reference/PersonSearch.md.
 
-import { ANY_TYPE, GUID, INT, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, ANY_TYPE, GUID, INT, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'PersonSearch',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
     field('value1', ANY_TYPE, { min: 0 })], q('ArrayOfPerson')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetScheduleDetails and GetScheduleDetailsResponse, types BaseObject, ScheduleDay, ArrayOfTimeInterval, TimeInterval, ArrayOfScheduleDay, guid; reference docs/en/reference/GetScheduleDetails.md and docs/ru/reference/GetScheduleDetails.md.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetScheduleDetails',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetScheduleDetails', [SESSION_ID, field('scheduleID', GUID)], q('ArrayOfScheduleDay')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SendVerificationCommand and SendVerificationCommandResponse, types BaseResult, guid; reference docs/en/reference/SendVerificationCommand.md and docs/ru/reference/SendVerificationCommand.md.
 // PDF в описании результата пишет «массив BaseResult», WSDL — один BaseResult (реализация следует WSDL). Один POST метода; повторов, чтений до и после и отката нет; Result=0 исполнение устройством не удостоверяет.
 
-import { BOOLEAN, GUID, S1_HARDWARE, SESSION_ID, field, wire, q } from './declare.ts';
+import { type Declaration, BOOLEAN, GUID, S1_HARDWARE, SESSION_ID, field, wire, q } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SendVerificationCommand',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SendVerificationCommand', [SESSION_ID, field('territoryID', GUID), field('personID', GUID), field('passAllow', BOOLEAN)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

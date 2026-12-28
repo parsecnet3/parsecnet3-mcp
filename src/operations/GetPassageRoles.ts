@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPassageRoles and GetPassageRolesResponse, types PassageRole, BaseObject, ArrayOfPassageRole, guid; reference docs/en/reference/GetPassageRoles.md and docs/ru/reference/GetPassageRoles.md.
 
-import { S1_READ, SESSION_ID, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPassageRoles',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetPassageRoles', [SESSION_ID], q('ArrayOfPassageRole')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

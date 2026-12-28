@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetScheduleIntervals and GetScheduleIntervalsResponse, types BaseObject, ArrayOfTimeInterval, TimeInterval, guid; reference docs/en/reference/GetScheduleIntervals.md and docs/ru/reference/GetScheduleIntervals.md.
 
-import { DATETIME, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, DATETIME, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetScheduleIntervals',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetScheduleIntervals', [SESSION_ID, field('scheduleID', GUID), field('from', DATETIME), field('to', DATETIME)], q('ArrayOfTimeInterval')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

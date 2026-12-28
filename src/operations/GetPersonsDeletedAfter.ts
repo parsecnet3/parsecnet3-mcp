@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPersonsDeletedAfter and GetPersonsDeletedAfterResponse, types ArrayOfGuid, guid; reference docs/en/reference/GetPersonsDeletedAfter.md and docs/ru/reference/GetPersonsDeletedAfter.md.
 
-import { DATETIME, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, DATETIME, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPersonsDeletedAfter',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetPersonsDeletedAfter', [SESSION_ID, field('dateFrom', DATETIME)], q('ArrayOfGuid')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

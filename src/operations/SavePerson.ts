@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SavePerson and SavePersonResponse, types BaseObject, BasePerson, BaseResult, guid; reference docs/en/reference/SavePerson.md and docs/ru/reference/SavePerson.md.
 // Вместо `personEditSessionID` — обязательная `personEditRef`; операторский сеанс не открывается и в запросе не передаётся. `person` необязателен (0..1, не nillable); `$type` Person/PersonWithPhoto добавляет поля цепочки (PHOTO — чувствительные данные, в журналы и ошибки MCP не пишется). Подтверждённый Result=0 расходует ссылку (PDF); результат объявлен BaseResult.
 
-import { GUID, PERSON_EDIT_REF, S3_WRITE, consumeEdit, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_WRITE, consumeEdit, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SavePerson',
@@ -17,4 +17,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: consumeEdit('personEdit', 'personEditRef'),
-});
+} satisfies Declaration);

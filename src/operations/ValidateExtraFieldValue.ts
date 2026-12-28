@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements ValidateExtraFieldValue and ValidateExtraFieldValueResponse, types BaseObject, BaseResult, ExtraFieldValue, guid; reference docs/en/reference/ValidateExtraFieldValue.md and docs/ru/reference/ValidateExtraFieldValue.md.
 
-import { S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'ValidateExtraFieldValue',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('ValidateExtraFieldValue', [SESSION_ID, field('value', q('ExtraFieldValue'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetPersonPhoto and SetPersonPhotoResponse, types BaseResult, guid; reference docs/en/reference/SetPersonPhoto.md and docs/ru/reference/SetPersonPhoto.md.
 // `photoByteArray` — xs:base64Binary (0..1, не nillable): пропуск ≠ "" ≠ значение; фото — особо чувствительные данные, в журналы и ошибки MCP не пишется. Подтверждённый Result=0 расходует ссылку (PDF); результат объявлен BaseResult.
 
-import { BASE64, GUID, PERSON_EDIT_REF, S3_WRITE, consumeEdit, field, wire, q } from './declare.ts';
+import { type Declaration, BASE64, GUID, PERSON_EDIT_REF, S3_WRITE, consumeEdit, field, wire, q } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetPersonPhoto',
@@ -17,4 +17,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: consumeEdit('personEdit', 'personEditRef'),
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements OpenSession and OpenSessionResponse, types BaseResult, Session, SessionResult, guid; reference docs/en/reference/OpenSession.md and docs/ru/reference/OpenSession.md.
 // `domain` — аргумент вызова (пропуск и "" различаются); `userName`/`password` берутся только из настроек запуска. Ключ `Value.SessionID` заменяется ссылкой `Value.sessionRef`; корневые GUID выдаются.
 
-import { STRING, field, sessionOpen } from './declare.ts';
+import { type Declaration, STRING, field, sessionOpen } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'OpenSession',
@@ -12,4 +12,4 @@ export const declaration = Object.freeze({
   domain: 'session',
   data: Object.freeze(['credentials']),
   ...sessionOpen('OpenSession', [field('domain', STRING, { min: 0 }), field('userName', STRING, { min: 0 }), field('password', STRING, { min: 0 })]),
-});
+} satisfies Declaration);

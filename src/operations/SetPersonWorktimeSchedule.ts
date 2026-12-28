@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetPersonWorktimeSchedule and SetPersonWorktimeScheduleResponse, types BaseResult, guid; reference docs/en/reference/SetPersonWorktimeSchedule.md and docs/ru/reference/SetPersonWorktimeSchedule.md.
 // PDF автозакрытия сеанса редактирования для этой функции не обещает: ссылка остаётся действующей и после Result=0 — consume не задаётся. Результат объявлен BaseResult.
 
-import { GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetPersonWorktimeSchedule',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('SetPersonWorktimeSchedule', [field('personEditSessionID', GUID), field('scheduleID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

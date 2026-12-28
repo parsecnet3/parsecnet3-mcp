@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetOrgUnitsHierarhyWithVisitors and GetOrgUnitsHierarhyWithVisitorsResponse, types BaseObject, ArrayOfBaseObject, guid; reference docs/en/reference/GetOrgUnitsHierarhyWithVisitors.md and docs/ru/reference/GetOrgUnitsHierarhyWithVisitors.md.
 
-import { S1_READ, SESSION_ID, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetOrgUnitsHierarhyWithVisitors',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetOrgUnitsHierarhyWithVisitors', [SESSION_ID], q('ArrayOfBaseObject')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetHolidays and SetHolidaysResponse, types BaseObject, BaseResult, ArrayOfHoliday, Holiday, guid; reference docs/en/reference/SetHolidays.md and docs/ru/reference/SetHolidays.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. MONTH и DAY — xs:unsignedByte (0…255): календарную допустимость проверяет служба.
 
-import { S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetHolidays',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SetHolidays', [SESSION_ID, field('holidays', q('ArrayOfHoliday'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

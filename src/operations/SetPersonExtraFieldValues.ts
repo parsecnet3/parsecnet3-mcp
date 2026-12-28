@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetPersonExtraFieldValues and SetPersonExtraFieldValuesResponse, types BaseObject, BaseResult, ArrayOfExtraFieldValue, ExtraFieldValue, guid; reference docs/en/reference/SetPersonExtraFieldValues.md and docs/ru/reference/SetPersonExtraFieldValues.md.
 // `values` необязателен (пропуск ≠ [] ≠ список), порядок и повторы сохраняются, null-позиция — xsi:nil. PDF автозакрытия не обещает: ссылка остаётся и после Result=0. Результат объявлен BaseResult.
 
-import { GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetPersonExtraFieldValues',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('SetPersonExtraFieldValues', [field('personEditSessionID', GUID), field('values', q('ArrayOfExtraFieldValue'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

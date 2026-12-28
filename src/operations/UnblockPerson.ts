@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements UnblockPerson and UnblockPersonResponse, types BaseResult, guid; reference docs/en/reference/UnblockPerson.md and docs/ru/reference/UnblockPerson.md.
 // Подтверждённый Result=0 расходует ссылку (PDF).
 
-import { GUID, PERSON_EDIT_REF, S3_SECURITY, consumeEdit, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_SECURITY, consumeEdit, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'UnblockPerson',
@@ -17,4 +17,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: consumeEdit('personEdit', 'personEditRef'),
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetInheritedAccessGroups and SetInheritedAccessGroupsResponse, types BaseResult, ArrayOfGuid, guid; reference docs/en/reference/SetInheritedAccessGroups.md and docs/ru/reference/SetInheritedAccessGroups.md.
 // inheritedGroups необязателен: пропуск ≠ [] (по PDF отмена наследования — пустой массив; результат при пропуске PDF не описывает); порядок и повторы сохраняются. Результат объявлен BaseResult.
 
-import { GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetInheritedAccessGroups',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SetInheritedAccessGroups', [SESSION_ID, field('accessGroupID', GUID), field('inheritedGroups', q('ArrayOfGuid'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

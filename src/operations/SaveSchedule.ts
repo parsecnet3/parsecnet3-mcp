@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SaveSchedule and SaveScheduleResponse, types BaseObject, Schedule, BaseResult, guid; reference docs/en/reference/SaveSchedule.md and docs/ru/reference/SaveSchedule.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Для AccessSchedule/WorktimeSchedule PDF требует xsi:type — здесь это `$type`.
 
-import { S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SaveSchedule',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SaveSchedule', [SESSION_ID, field('schedule', q('Schedule'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

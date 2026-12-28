@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPersonBioIdentifiers and GetPersonBioIdentifiersResponse, types BaseObject, ArrayOfBioIdentifier, BioIdentifier, guid; reference docs/en/reference/GetPersonBioIdentifiers.md and docs/ru/reference/GetPersonBioIdentifiers.md.
 // Результат — массив БЕЗ поля Result (resultPolicy value); BIO_DESCRIPTOR схемой не ограничен: большой ответ выдаётся страницами из снимка (items, при непомещающейся записи — json-bytes от полного data). Шаблоны не логируются.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPersonBioIdentifiers',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetPersonBioIdentifiers', [SESSION_ID, field('personID', GUID)], q('ArrayOfBioIdentifier')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

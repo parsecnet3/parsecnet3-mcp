@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPersonIdentifiers and GetPersonIdentifiersResponse, types BaseObject, BaseIdentifier, Identifier, ArrayOfIdentifier, guid; reference docs/en/reference/GetPersonIdentifiers.md and docs/ru/reference/GetPersonIdentifiers.md.
 // Результат — массив БЕЗ поля Result (resultPolicy value): элементы Identifier, IdentifierTemp или StockIdentifier (`$type` на выходе, если в ответе был xsi:type); отказ службы этой формой не кодируется.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPersonIdentifiers',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetPersonIdentifiers', [SESSION_ID, field('personID', GUID)], q('ArrayOfIdentifier')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

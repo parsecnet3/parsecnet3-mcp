@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetScheduleDays and SetScheduleDaysResponse, types BaseObject, ScheduleDay, ArrayOfTimeInterval, TimeInterval, BaseResult, ArrayOfScheduleDay, guid; reference docs/en/reference/SetScheduleDays.md and docs/ru/reference/SetScheduleDays.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Правила PDF для days — сведения о службе, MCP их не проверяет.
 
-import { GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetScheduleDays',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SetScheduleDays', [SESSION_ID, field('scheduleID', GUID), field('days', q('ArrayOfScheduleDay'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

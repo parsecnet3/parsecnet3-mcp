@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetTerritorySubItems and GetTerritorySubItemsResponse, types BaseTerritory, ArrayOfBaseTerritory, guid; reference docs/en/reference/GetTerritorySubItems.md and docs/ru/reference/GetTerritorySubItems.md.
 // TerraID — GUID с именем параметра как в WSDL (заглавная T); результат — массив БЕЗ поля Result (resultPolicy value), элементы BaseTerritory и их наследники по xsi:type. Значения не логируются.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetTerritorySubItems',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetTerritorySubItems', [SESSION_ID, field('TerraID', GUID)], q('ArrayOfBaseTerritory')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

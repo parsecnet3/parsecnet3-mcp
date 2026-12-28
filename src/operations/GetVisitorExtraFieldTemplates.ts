@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetVisitorExtraFieldTemplates and GetVisitorExtraFieldTemplatesResponse, types PersonExtraFieldTemplate, XmlTypeCode, ArrayOfPersonExtraFieldTemplate, guid; reference docs/en/reference/GetVisitorExtraFieldTemplates.md and docs/ru/reference/GetVisitorExtraFieldTemplates.md.
 
-import { S1_READ, SESSION_ID, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetVisitorExtraFieldTemplates',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetVisitorExtraFieldTemplates', [SESSION_ID], q('ArrayOfPersonExtraFieldTemplate')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

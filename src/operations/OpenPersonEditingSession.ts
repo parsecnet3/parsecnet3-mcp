@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements OpenPersonEditingSession and OpenPersonEditingSessionResponse, types GuidResult, BaseResult, guid; reference docs/en/reference/OpenPersonEditingSession.md and docs/ru/reference/OpenPersonEditingSession.md.
 // Ключ сеанса редактирования (`Value`) наружу не выдаётся: ядро заменяет его непрозрачной `personEditRef` (дочерняя ссылка `sessionRef`); без подтверждённого открытия ссылки нет, неизвестный исход — карантин.
 
-import { GUID, S2_OPEN_EDIT, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S2_OPEN_EDIT, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'OpenPersonEditingSession',
@@ -17,4 +17,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'open', kind: 'personEdit', receiptPath: '/Value' }),
-});
+} satisfies Declaration);

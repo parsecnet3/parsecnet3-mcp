@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SaveBioIdentifier and SaveBioIdentifierResponse, types BaseObject, BaseResult, BioIdentifier, guid; reference docs/en/reference/SaveBioIdentifier.md and docs/ru/reference/SaveBioIdentifier.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники, Result≠0 — отказ службы; без квитанции исход неизвестен. Шаблон BIO_DESCRIPTOR MCP не пишет в stderr, журналы и собственные ошибки; смысл пропущенных полей MCP не задаёт.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SaveBioIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SaveBioIdentifier', [SESSION_ID, field('bioIdentifier', q('BioIdentifier'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);
