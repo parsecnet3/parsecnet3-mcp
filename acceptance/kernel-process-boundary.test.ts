@@ -4,16 +4,20 @@
 // предел входного кадра. Испытуемый — тестовый вход (kernel-bench-entry.ts: модули запуска, настроек, транспорта и RPC + двойник исполнителя операций), НЕ bootstrap интегратора и не принятые инструменты.
 // TCP/TLS/POST макета считает withSoapFixture отдельно; нуль относится к наблюдаемому пути Socket.connect процессов этой оснастки. При REQUIRE_LOOPBACK_TLS=1 пропуск TLS — провал.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import { assertNoAttemptsBeforeCall, call, frameBytesRpc, initialize, initialized, KERNEL_ENTRY, KERNEL_FLAGS, listAllTools, rpc, runKernelObserved, runKernelStdio } from './helpers/kernel-stdio.ts';
+import type { ParsedFrame, ToolCallFrame, WireTool } from './helpers/kernel-stdio.ts';
+import type { CycleFrame } from '../test/helpers/op-cycles.ts';
+import type { FixtureCounters, FixturePost } from '../test/helpers/soap-fixture.ts';
 import { exerciseOperation } from './helpers/exercise-operation.ts';
 import { NS, fault, request as soapRequest, response as soapResponse } from '../test/helpers/expected-xml.ts';
 import { FixtureUnavailableError, withSoapFixture } from '../test/helpers/soap-fixture.ts';
 import { BUDGET_TABLE } from '../test/helpers/launch-budget-table.ts';
 import { registryWithoutLicenseRegister } from '../test/helpers/integ-samples.ts';
+import { makeTempDir, removeTempDir, writeInside } from '../test/helpers/temp-tree.ts';
+import type { Json, SoapVersion } from '../contracts/kernel.d.mts';
 
 // В тестовом входе четыре операторских сеанса (OpenSession, OpenSessionWithInLocale, ContinueSession, CloseSession) лишены operation (kernel-bench-entry.ts, BEFORE_L0) и потому «нет адаптера»: каждая реальная S2-операция вне этого набора (открыватели сеансов редактирования и истории событий) там blocked_dependency, а не выбрана.
 // Числа выводятся из штатного реестра: ожидание «blocked = 1, только BenchS2Open» неверно, пока в реестре есть реальные S2-операции вне операторских сеансов.
@@ -28,14 +32,18 @@ const BENCH_BLOCKED = 1 + REAL_S2_BLOCKED;
 // `rawArgs: true` оставляет командную строку как есть (проверки отказа прежних флагов и явных путей `--config`).
 const CATALOG_FLAG = '--catalog=2026.09';
 const MARK = 'SYNTH-PROC-MARK-5';
-const stdio = (args, extra = {}) => ({ args, script: KERNEL_ENTRY, flags: [...KERNEL_FLAGS, ...(extra.flags ?? [])], ...(extra.rawArgs ? { rawArgs: true } : {}) });
-const batch = (args, { flags = [], env = {}, cert, rawArgs } = {}) => runKernelObserved({ args, script: KERNEL_ENTRY, flags: [...KERNEL_FLAGS, ...flags], env, cert, input: '', rawArgs });
-const decoded = (data) => Buffer.from(data.base64, 'base64').toString('utf8');
-const reply = (version = '1.1') => soapResponse({ version, method: 'GetVersion', contents: '<GetVersionResult>9.9.9</GetVersionResult>' });
-async function tlsOrSkip(t, body) {
+/** Добавки запуска: право чтения, окружение, сертификат и сырая командная строка. */
+type Extras = { flags?: readonly string[]; env?: Record<string, string>; cert?: string | null; rawArgs?: boolean };
+const stdio = (args: readonly string[], extra: Extras = {}) => ({ args, script: KERNEL_ENTRY, flags: [...KERNEL_FLAGS, ...(extra.flags ?? [])], ...(extra.rawArgs ? { rawArgs: true } : {}) });
+const batch = (args: readonly string[], { flags = [], env = {}, cert, rawArgs }: Extras = {}) => runKernelObserved({ args, script: KERNEL_ENTRY, flags: [...KERNEL_FLAGS, ...flags], env, cert, input: '', rawArgs });
+/** `data` ответа BenchPing: статус и тело ответа службы в base64. */
+type Pong = { readonly status: number; readonly base64: string };
+const decoded = (data: Json | undefined) => Buffer.from((data as Pong).base64, 'base64').toString('utf8');   // `as`: data BenchPing — { status, base64 }
+const reply = (version: SoapVersion = '1.1') => soapResponse({ version, method: 'GetVersion', contents: '<GetVersionResult>9.9.9</GetVersionResult>' });
+async function tlsOrSkip(t: TestContext, body: () => Promise<void>) {
   try { return await body(); } catch (error) { if (error instanceof FixtureUnavailableError) { t.skip(error.message); return undefined; } throw error; }
 }
-const refused = (run, pattern) => {
+const refused = (run: { code: number | null; stdout: string; stderr: string; observer: { attempts: number } }, pattern: RegExp) => {
   assert.equal(run.code, 2, `код выхода 2: ${run.stderr}`);
   assert.equal(run.stdout, '');
   assert.match(run.stderr, pattern);
@@ -55,7 +63,7 @@ test('help_without_file: --help — код 0, справка со всеми б�
 });
 
 test('отказы конфигурации — код 2 с фиксированным сообщением (ключ или флаг, причина, подсказка), значения и неизвестные имена не отражаются, соединений нет', async () => {
-  const cases = [
+  const cases: readonly (readonly [args: readonly string[], pattern: RegExp])[] = [
     [[CATALOG_FLAG, `--bogus-${MARK}=1`], /^Ошибка запуска \[unknown_flag\]: неизвестный флаг или позиционный аргумент\. Подсказка: /],
     [[CATALOG_FLAG, `--password=${MARK}`], /ключ username: для выбранных операций нужны реквизиты/],
     [[CATALOG_FLAG, `--endpoint=${MARK}`], /ключ endpoint: адрес службы недопустим/],
@@ -101,10 +109,9 @@ test('единый каталог и пустой запуск: без ключ�
 });
 
 test('--preview: хеш и дельта без сети; секретный и сетевой параметры не нужны; endpoint файла не отражается; хеш воспроизводим, пин принимается запуском', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-proc-'));
+  const dir = makeTempDir('pn3-proc-');
   try {
-    const file = join(dir, 'c.json');
-    await writeFile(file, JSON.stringify({ catalog: '2026.09', endpoint: `https://203.0.113.7:8443/${MARK}.asmx`, domain: MARK, 'allow-rule': ['risk:read'], 'previous-selection': ['GetVersion'] }));
+    const file = writeInside(dir, 'c.json', JSON.stringify({ catalog: '2026.09', endpoint: `https://203.0.113.7:8443/${MARK}.asmx`, domain: MARK, 'allow-rule': ['risk:read'], 'previous-selection': ['GetVersion'] }));
     const flags = [`--allow-fs-read=${dir}`];
     const first = await batch(['--config=' + file, '--preview'], { flags, rawArgs: true });
     const second = await batch(['--config=' + file, '--preview'], { flags, rawArgs: true });
@@ -117,26 +124,25 @@ test('--preview: хеш и дельта без сети; секретный и �
     assert.equal(first.stdout, second.stdout, 'повторный предпросмотр даёт то же');
     for (const text of [first.stdout, first.stderr]) for (const secret of ['203.0.113.7', MARK, '8443', dir]) assert.ok(!text.includes(secret), `предпросмотр не отражает ${secret}`);
     // предпросмотр с парой в файле (у тестового входа своя строка предпросмотра; поля политики и статус пары проверяет штатный server.ts в test/kernel-launch-credentials и server-entry)
-    const pairFile = join(dir, 'pair.json');
-    await writeFile(pairFile, JSON.stringify({ endpoint: `https://203.0.113.7:8443/${MARK}.asmx`, username: `${MARK}-u`, password: `${MARK}-p`, 'allow-rule': ['name:GetVersion'] }));
+    const pairFile = writeInside(dir, 'pair.json', JSON.stringify({ endpoint: `https://203.0.113.7:8443/${MARK}.asmx`, username: `${MARK}-u`, password: `${MARK}-p`, 'allow-rule': ['name:GetVersion'] }));
     const withPair = await batch(['--config=' + pairFile, '--preview'], { flags, rawArgs: true });
     assert.deepEqual([withPair.code, withPair.stderr, withPair.observer.attempts], [0, '', 0]);
     assert.ok(!withPair.stdout.includes(MARK) && !withPair.stdout.includes('203.0.113.7'));
     // пин из предпросмотра: serve с тем же выбором принимается (без вызова), с неверным пином — отказ
     const served = await runKernelStdio({ ...stdio([CATALOG_FLAG, '--allow-rule=risk:read', `--expect-selection=${shown.hash}`, '--endpoint=https://127.0.0.1:9/S.asmx', '--internal-session=allow', '--username=u', '--password=p']), exchange: async (io) => { await listAllTools(io); } });
     assert.deepEqual([served.code, served.observer.attempts], [0, 0]);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('--config: допустимый файл применяется; дубли ключей, секреты, неизвестные ключи, предел 1 МиБ, отсутствие файла — код 2 без пути и содержимого', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-proc-'));
+  const dir = makeTempDir('pn3-proc-');
   try {
-    const put = async (name, content) => { const path = join(dir, name); await writeFile(path, content); return path; };
+    const put = async (name: string, content: string) => writeInside(dir, name, content);
     const flags = [`--allow-fs-read=${dir}`];
     const good = await put('good.json', JSON.stringify({ catalog: '2026.09', budgets: { 'max-refs': 9 } }));
     const ok = await runKernelStdio({ ...stdio([`--config=${good}`], { flags, rawArgs: true }), exchange: async (io) => { await listAllTools(io); } });
     assert.deepEqual([ok.code, ok.observer.attempts], [0, 0]);
-    const cases = [
+    const cases: readonly (readonly [name: string, content: string, pattern: RegExp])[] = [
       ['dup.json', `{"catalog":"2026.09","a${MARK}":1,"\\u0061${MARK}":2}`, /повторяется ключ/], ['escdup.json', '{"allow-rule":[],"\\u0061llow-rule":[]}', /повторяется ключ/],
       ['nested.json', '{"budgets":{"max-refs":5,"max\\u002drefs":6}}', /повторяется ключ/], ['secret.json', `{"catalog":"2026.09","token":"${MARK}"}`, /ключ с именем секрета, которого нет в схеме/],
       ['unknown.json', `{"catalog":"2026.09","${MARK}":1}`, /неизвестный ключ/], ['rootbudget.json', '{"max-refs":5}', /неизвестный ключ/], ['big.json', `{"catalog":"2026.09","d":"${'x'.repeat(1024 * 1024)}"}`, /больше 1 МиБ/],
@@ -147,7 +153,7 @@ test('--config: допустимый файл применяется; дубли
     refused(await batch([`--config=${join(dir, 'missing.json')}`], { flags, rawArgs: true }), /файл настроек недоступен/);
     refused(await batch(['--config=\\\\host\\share\\c.json'], { rawArgs: true }), /файл настроек недоступен/);
     refused(await batch(['--config=CON'], { rawArgs: true }), /файл настроек недоступен/);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('ноль соединений до вызова: отдельный процесс без вызова (строгий итоговый нуль) и барьер только для того же запуска; затем один вызов — одна попытка и один POST макета', async (t) => {
@@ -161,22 +167,22 @@ test('ноль соединений до вызова: отдельный про
       await assert.rejects(runKernelStdio({ ...stdio([...args, '--rate-limit=1']), cert: fx.caFile, env, barrier: barrier.barrier }), /барьер выдан для другого запуска/);
       await assert.rejects(runKernelStdio({ ...stdio(args), cert: fx.caFile, env: { BENCH_OPTIONS: '{}' }, barrier: barrier.barrier }), /барьер выдан для другого запуска/);
       await assert.rejects(runKernelStdio({ ...stdio(args), cert: fx.caFile, env, barrier: {} }), /нет барьера/);
-      const seen = {};
+      const seen: { names?: string[]; beforeCall?: { lowerBound: number; fixture: FixtureCounters }; answer?: CycleFrame; afterCall?: FixtureCounters } = {};
       const run = await runKernelStdio({ ...stdio(args), cert: fx.caFile, env, barrier: barrier.barrier, forbidden: ['127.0.0.1'], exchange: async (io) => {
         const tools = await listAllTools(io);
         seen.names = tools.map((tool) => tool.name);
         seen.beforeCall = { lowerBound: io.attemptsSoFar(), fixture: fx.counters() };
         io.send(call(50, 'BenchPing'));
-        seen.answer = (await io.read(50)).result;
+        seen.answer = (await io.read(50) as ToolCallFrame).result;   // `as`: ответ `tools/call`
         seen.afterCall = fx.counters();
       } });
       return { barrier, afterBarrier, run, seen };
     });
     assert.equal(result.barrier.observer.attempts, 0);
     assert.deepEqual(result.afterBarrier, { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 });
-    assert.equal(result.seen.names.length, 27);
+    assert.equal(result.seen.names!.length, 27);   // `!`: обмен выше записал имена, вызов и ответ
     assert.deepEqual(result.seen.beforeCall, { lowerBound: 0, fixture: { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 } });
-    assert.deepEqual([result.seen.answer.isError, result.seen.answer.structuredContent.data.status, decoded(result.seen.answer.structuredContent.data)], [undefined, 200, reply()]);
+    assert.deepEqual([result.seen.answer!.isError, (result.seen.answer!.structuredContent.data as Pong).status, decoded(result.seen.answer!.structuredContent.data)], [undefined, 200, reply()]);
     assert.deepEqual(result.seen.afterCall, { tcp: 1, tls: 1, posts: 1, unexpected: 0, oversize: 0 });
     assert.equal(result.run.observer.attempts, 1, 'итоговый строгий отчёт: одна попытка — по вызову');
     assert.deepEqual(counters, { tcp: 1, tls: 1, posts: 1, unexpected: 0, oversize: 0 });
@@ -190,8 +196,8 @@ test('TLS: с NODE_EXTRA_CA_CERTS запрос доставлен; без дов
       const args = [CATALOG_FLAG, `--endpoint=${fx.endpoint}`];
       const trusted = await runKernelStdio({ ...stdio(args), cert: fx.caFile, exchange: async (io) => { await listAllTools(io); io.send(call(5, 'BenchPing')); return (await io.read(5)).result; } });
       const posts1 = fx.counters().posts;
-      let untrustedAnswer;
-      const untrusted = await runKernelStdio({ ...stdio(args), cert: null, forbidden: ['127.0.0.1'], exchange: async (io) => { await listAllTools(io); io.send(call(5, 'BenchPing')); untrustedAnswer = (await io.read(5)).result; } });
+      let untrustedAnswer!: CycleFrame;   // присваивается в обмене ниже (определённое присваивание вне потока управления)
+      const untrusted = await runKernelStdio({ ...stdio(args), cert: null, forbidden: ['127.0.0.1'], exchange: async (io) => { await listAllTools(io); io.send(call(5, 'BenchPing')); untrustedAnswer = (await io.read(5) as ToolCallFrame).result; } });   // `as`: ответ `tools/call`
       const posts2 = fx.counters().posts;
       const disabled = await batch(args, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } });
       const viaProxyEnv = await runKernelStdio({ ...stdio(args), cert: fx.caFile, env: { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9' }, exchange: async (io) => { await listAllTools(io); io.send(call(6, 'BenchPing')); return (await io.read(6)).result; } });
@@ -225,22 +231,22 @@ test('HTTP-матрица на процессе: без флага — отка�
 });
 
 test('версия SOAP на процессе (exerciseOperation): 1.1 и 1.2 — точные тела и заголовки; Fault 500 обеих версий доходит до клиента со статусом и ПОЛНЫМ телом', async () => {
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     const faultText = fault({ version, text: `SYNTHETIC-FAULT ${version}` });
-    const run = await exerciseOperation({
+    const run = await exerciseOperation<CycleFrame>({
       op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http', ...(version === '1.2' ? ['--soap=1.2'] : [])], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS,
       fixture: { protocol: 'http', version, replies: [reply(version), { status: 500, body: faultText }] },
       calls: [{ arguments: {} }, { arguments: {} }],
       expectedPosts: [soapRequest({ version, method: 'GetVersion' }), soapRequest({ version, method: 'GetVersion' })],
-      expectedFrames: [(frame) => assert.deepEqual([frame.isError, frame.structuredContent.data.status, decoded(frame.structuredContent.data)], [undefined, 200, reply(version)]),
-        (frame) => assert.deepEqual([frame.isError, frame.structuredContent.data.status, decoded(frame.structuredContent.data)], [undefined, 500, faultText])],
+      expectedFrames: [(frame) => assert.deepEqual([frame!.isError, (frame!.structuredContent.data as Pong).status, decoded(frame!.structuredContent.data)], [undefined, 200, reply(version)]),
+        (frame) => assert.deepEqual([frame!.isError, (frame!.structuredContent.data as Pong).status, decoded(frame!.structuredContent.data)], [undefined, 500, faultText])],   // `as`: data BenchPing — { status, base64 }
     });
-    const [post] = run.posts;
+    const [post] = run.posts as [FixturePost, ...FixturePost[]];   // `as`: у прогона два POST
     if (version === '1.1') assert.deepEqual([post.headers['content-type'], post.headers.soapaction], ['text/xml; charset=utf-8', `"${NS}/GetVersion"`]);
     else assert.deepEqual([post.headers['content-type'], 'soapaction' in post.headers], [`application/soap+xml; charset=utf-8; action="${NS}/GetVersion"`, false]);
     assert.equal(run.exit.stderr.trim(), 'HTTP не шифрует запросы и не проверяет подлинность службы.');
   }
-  const explicit = await exerciseOperation({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal(frame.structuredContent.data.status, 200)] });
+  const explicit = await exerciseOperation<CycleFrame>({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal((frame!.structuredContent.data as Pong).status, 200)] });   // `as`: data BenchPing — { status, base64 }
   assert.equal(explicit.frames.length, 1);
 });
 
@@ -251,14 +257,14 @@ test('дедлайн на процессе: ответ порциями с па�
   // паузы по 0,8 с короче срока, весь ответ ≈ 4 с длиннее срока. Верхние пределы времени — только грубые.
   const slow = () => ({ chunks: Array.from({ length: 6 }, (_, i) => ({ body: body.slice(i * piece, (i + 1) * piece), delayMs: i === 0 ? 0 : 800 })) });   // ~4000 мс суммарно, паузы по 800
   const { result } = await withSoapFixture({ protocol: 'http', replies: [slow(), slow(), slow()] }, async (fx) => {
-    const timings = [];
+    const timings: { id: number; ms: number; answer: CycleFrame }[] = [];
     const run = await runKernelStdio({ ...stdio([CATALOG_FLAG, `--endpoint=${fx.endpoint}`, '--allow-insecure-http', '--timeout-ms=1000,1200,1000']), exchange: async (io) => {
       await listAllTools(io);
-      for (const [id, args] of [[10, { timeoutMs: 1200 }], [11, {}], [12, { timeoutMs: 15_000 }]]) {   // 11 — срок из бюджета --timeout-ms (метод 1200)
+      for (const [id, args] of [[10, { timeoutMs: 1200 }], [11, {}], [12, { timeoutMs: 15_000 }]] as const) {   // 11 — срок из бюджета --timeout-ms (метод 1200)
         const started = performance.now();
         io.send(call(id, 'BenchPing', args));
-        timings.push({ id, ms: performance.now() - started, answer: (await io.read(id)).result });
-        timings.at(-1).ms = performance.now() - started;
+        timings.push({ id, ms: performance.now() - started, answer: (await io.read(id) as ToolCallFrame).result });   // `as`: ответ `tools/call`
+        timings.at(-1)!.ms = performance.now() - started;   // `!`: запись только что добавлена
       }
     } });
     return { run, timings };
@@ -269,14 +275,14 @@ test('дедлайн на процессе: ответ порциями с па�
     assert.deepEqual(answer.structuredContent.error, { code: 'transport_timeout', phase: 'method', outcome: 'unknown', closeState: 'not_attempted', message: 'доставка: possibly_sent' });
     assert.ok(ms < 3500, `вызов ${id} прерван по сроку (1,2 с), а не дождался конца ответа (≈ 4 с): ${Math.round(ms)} мс`);
   }
-  const last = result.timings[2];
+  const last = result.timings[2]!;   // `!`: три вызова
   assert.equal(decoded(last.answer.structuredContent.data), reply(), 'при достаточном сроке медленный ответ принимается целиком');
   assert.ok(last.ms >= 3500);
 });
 
 test('обратное давление и последовательность: родитель РЕАЛЬНО приостанавливает чтение stdout (pipe заполняется, запись ребёнка блокируется), затем возобновляет — ничего не теряется и не переставляется; код 0', async () => {
   const count = 24, id0 = 100;
-  const frames = [];
+  const frames: CycleFrame[] = [];
   let seenWhilePaused = 0;
   const run = await runKernelStdio({ ...stdio([CATALOG_FLAG]), maxBytes: 32 * 1024 * 1024, timeoutMs: 60_000, exchange: async (io) => {
     await listAllTools(io);
@@ -285,39 +291,39 @@ test('обратное давление и последовательность:
     await new Promise((resolve) => setTimeout(resolve, 600));
     seenWhilePaused = io.rawFrames.length;                                                                  // кадры, пришедшие за время паузы (listAllTools дал 2: initialize и tools/list)
     io.resumeOutput();
-    for (let i = 0; i < count; i++) frames.push((await io.read(id0 + i)).result);
+    for (let i = 0; i < count; i++) frames.push((await io.read(id0 + i) as ToolCallFrame).result);   // `as`: ответ `tools/call`
   } });
   assert.deepEqual([run.code, run.stderr, run.observer.attempts], [0, '', 0]);
   assert.ok(seenWhilePaused < 2 + count, `за время паузы доставлены не все кадры: ${seenWhilePaused}`);
   assert.equal(frames.length, count);
-  assert.ok(frames.every((frame) => frame.isError === undefined && frame.structuredContent.data.length === 60_000));
+  assert.ok(frames.every((frame) => frame.isError === undefined && (frame.structuredContent.data as string).length === 60_000));   // `as`: data BenchBig при kind ascii — строка
 });
 test('полный UTF-8 кадр: граница по обеим проверкам кадра (фактический id и worst-case id) для ASCII, BMP, суррогатных пар и U+2028/U+2029; кадр побайтно по реальному сериализатору RPC; сверх — frame_limit с измеренным размером', async () => {
   const LIMIT = 4096, ID = 31;
   const kinds = { ascii: 'x', bmp: 'я', emoji: '😀', sep: '\u2028\u2029' };
-  const build = (kind, n) => { const structuredContent = { operation: 'BenchBig', data: kinds[kind].repeat(n), mcp: {} }; return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent }; };
+  const build = (kind: keyof typeof kinds, n: number) => { const structuredContent = { operation: 'BenchBig', data: kinds[kind].repeat(n), mcp: {} }; return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent }; };
   const worstId = '\u0001'.repeat(128);
-  const biggest = (kind) => { let n = 0; while (frameBytesRpc(build(kind, n + 1), ID) <= LIMIT && frameBytesRpc(build(kind, n + 1), worstId) <= LIMIT) n++; return n; };
+  const biggest = (kind: keyof typeof kinds) => { let n = 0; while (frameBytesRpc(build(kind, n + 1), ID) <= LIMIT && frameBytesRpc(build(kind, n + 1), worstId) <= LIMIT) n++; return n; };
   const run = await runKernelStdio({ ...stdio([CATALOG_FLAG, `--max-frame-bytes=${LIMIT}`]), exchange: async (io) => {
     await listAllTools(io);
-    for (const kind of Object.keys(kinds)) {
+    for (const kind of Object.keys(kinds) as (keyof typeof kinds)[]) {   // `as`: ключи объекта `kinds`
       const n = biggest(kind);
       assert.ok(n > 100, kind);
       const before = io.rawFrames.length;
       io.send(call(ID, 'BenchBig', { n, kind }));
-      const answer = (await io.read(ID)).result;
-      const raw = io.rawFrames.at(-1);
+      const answer = (await io.read(ID) as ToolCallFrame).result;   // `as`: ответ `tools/call`
+      const raw = io.rawFrames.at(-1)!;   // `!`: кадр только что прочитан
       assert.equal(io.rawFrames.length, before + 1);
       assert.deepEqual(answer.structuredContent, build(kind, n).structuredContent, `${kind}: данные без потерь`);
       assert.equal(raw.length + 1, frameBytesRpc(build(kind, n), ID), `${kind}: размер кадра с LF совпал с реальным сериализатором`);
       assert.ok(raw.length + 1 <= LIMIT);
       assert.ok(!raw.toString('utf8').includes('\u2028') && !raw.toString('utf8').includes('\u2029'), 'U+2028/U+2029 в кадре экранированы');
       io.send(call(ID, 'BenchBig', { n: n + 1, kind }));
-      const over = (await io.read(ID)).result;
+      const over = (await io.read(ID) as ToolCallFrame).result;   // `as`: ответ `tools/call`
       assert.equal(over.isError, true);
-      assert.deepEqual([over.structuredContent.error.code, over.structuredContent.error.phase, over.structuredContent.error.limit.name, over.structuredContent.error.limit.max],
-        ['frame_limit', 'deliver', 'max-frame-bytes', LIMIT], `${kind}: сверх предела`);
-      assert.equal(over.structuredContent.error.limit.actual, frameBytesRpc(build(kind, n + 1), ID));
+      assert.deepEqual([over.structuredContent.error!.code, over.structuredContent.error!.phase, over.structuredContent.error!.limit!.name, over.structuredContent.error!.limit!.max],
+        ['frame_limit', 'deliver', 'max-frame-bytes', LIMIT], `${kind}: сверх предела`);   // `!`: отказ по пределу кадра — `error` с `limit`
+      assert.equal(over.structuredContent.error!.limit!.actual, frameBytesRpc(build(kind, n + 1), ID));
     }
   } });
   assert.deepEqual([run.code, run.stderr], [0, '']);
@@ -327,16 +333,16 @@ test('список по страницам: определения постра�
   const LIMIT = 4096;
   const run = await runKernelStdio({ ...stdio([CATALOG_FLAG, `--max-frame-bytes=${LIMIT}`], {}), env: { BENCH_OPTIONS: '{"fillers":40}' }, exchange: async (io) => {
     io.send(initialize, initialized);
-    assert.ok((await io.read(1)).result.capabilities.tools);
-    const names = [];
-    let cursor, pages = 0;
+    assert.ok((await io.read(1)).result!.capabilities!.tools);   // `!`: ответ на initialize несёт `capabilities`
+    const names: string[] = [];
+    let cursor: string | undefined, pages = 0;
     for (let id = 2; id < 80; id++) {
       io.send(rpc(id, 'tools/list', cursor === undefined ? undefined : { cursor }));
-      const { result } = await io.read(id);
+      const { result } = await io.read(id) as ParsedFrame & { result: { tools: WireTool[]; nextCursor?: string } };   // `as`: ответ на `tools/list` — { tools, nextCursor? }
       pages++;
       names.push(...result.tools.map((tool) => tool.name));
-      assert.ok(io.rawFrames.at(-1).length + 1 <= LIMIT, `страница ${pages} ≤ предела`);
-      assert.ok(!io.rawFrames.at(-1).toString('utf8').includes('\u2028'));
+      assert.ok(io.rawFrames.at(-1)!.length + 1 <= LIMIT, `страница ${pages} ≤ предела`);   // `!`: кадр только что прочитан
+      assert.ok(!io.rawFrames.at(-1)!.toString('utf8').includes('\u2028'));
       if (result.nextCursor === undefined) break;
       cursor = result.nextCursor;
     }
@@ -352,8 +358,8 @@ test('список по страницам: определения постра�
 
 test('предел входного кадра: ровно max-input-bytes принимается (в байтах UTF-8), на байт больше — Message too large без обращения к службе, дальше обмен продолжается', async () => {
   const MAX = 1024;
-  const line = (pad, filler = 'x') => `{"jsonrpc":"2.0","id":9,"method":"ping","params":{"p":"${filler.repeat(pad)}"}}`;
-  const sized = (bytes, filler = 'x') => { let pad = 0; while (Buffer.byteLength(line(pad + 1, filler)) <= bytes) pad++; return line(pad, filler); };
+  const line = (pad: number, filler = 'x') => `{"jsonrpc":"2.0","id":9,"method":"ping","params":{"p":"${filler.repeat(pad)}"}}`;
+  const sized = (bytes: number, filler = 'x') => { let pad = 0; while (Buffer.byteLength(line(pad + 1, filler)) <= bytes) pad++; return line(pad, filler); };
   const exact = sized(MAX), exactMultibyte = sized(MAX, 'я');
   assert.equal(Buffer.byteLength(exact), MAX);
   assert.ok(Buffer.byteLength(exactMultibyte) >= MAX - 1 && Buffer.byteLength(exactMultibyte) <= MAX);
@@ -376,7 +382,7 @@ test('предел входного кадра: ровно max-input-bytes пр�
 
 test('реквизиты: пара — ключи username и password файла, нужна ВСЕМУ выбору по объединению потребностей, пустому и локальному выбору не принимается; значения не выводятся и не отражаются; предпросмотр не получает пару', async () => {
   const marks = [`${MARK}-user`, `${MARK}-pass`];
-  const pair = [`--username=${marks[0]}`, `--password=${marks[1]}`];
+  const pair = [`--username=${marks[0]}`, `--password=${marks[1]}`] as const;
   const endpoint = '--endpoint=https://127.0.0.1:9/S.asmx';
   // пустой выбор и локальный инструмент: пара не нужна — отказ без соединений (прежний слой принимал)
   refused(await batch([CATALOG_FLAG, ...pair]), /ключ username: реквизиты не нужны/);
@@ -401,7 +407,7 @@ test('реквизиты: пара — ключи username и password файл�
 });
 
 test('допуск serve и preview: blocked виден на stdout отдельно от missing (явный и широкий выбор); serve для явного blocked — blocked_dependency, для явного missing — missing_adapter; остаток широкого выбора — предупреждение из rows без имён', async () => {
-  const counts = async (rule) => { const run = await batch([CATALOG_FLAG, `--allow-rule=${rule}`, '--preview']); assert.deepEqual([run.code, run.stderr, run.observer.attempts], [0, '', 0]); const s = JSON.parse(run.stdout); return [s.selected, s.blocked, s.missing]; };
+  const counts = async (rule: string) => { const run = await batch([CATALOG_FLAG, `--allow-rule=${rule}`, '--preview']); assert.deepEqual([run.code, run.stderr, run.observer.attempts], [0, '', 0]); const s = JSON.parse(run.stdout); return [s.selected, s.blocked, s.missing]; };
   assert.deepEqual(await counts('name:BenchS2Open'), [0, 1, 0], 'синтетическая S2 без операторских сеансов: blocked:1, missing:0');
   assert.deepEqual(await counts('name:LicenseRegisterFeatureObject'), [0, 0, 1], 'нет кода: blocked:0, missing:1');
   assert.deepEqual(await counts('name:BenchS2Open,LicenseRegisterFeatureObject'), [0, 1, 1]);
@@ -440,18 +446,18 @@ test('id запроса: неверный тип и длина отвергаю�
       assert.deepEqual((await io.read(JSON.parse(id))).result, {}, id.slice(0, 20));
     }
     io.sendRaw('{"jsonrpc":"2.0","id":7,"method":"ping","params":[]}\n');
-    assert.equal((await io.read(7)).error.code, -32602);
+    assert.equal((await io.read(7)).error!.code, -32602);   // `!`: ответ с ошибкой протокола
     io.send(call(8, 'BenchBig', { n: 1 }));
-    assert.equal((await io.read(8)).result.structuredContent.data, 'x', 'после ошибок обмен продолжается');
+    assert.equal((await io.read(8) as ToolCallFrame).result.structuredContent.data, 'x', 'после ошибок обмен продолжается');   // `as`: ответ `tools/call`
   } });
   assert.deepEqual([run.code, run.stderr, run.observer.attempts], [0, '', 0]);
 });
 
 test('previous-selection на процессе: непроверенные строки файла не попадают в stdout/stderr — отказ кода 2; допустимая дельта печатает только имена реестра; прежний формат пар отвергается', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-proc-'));
+  const dir = makeTempDir('pn3-proc-');
   try {
     const flags = [`--allow-fs-read=${dir}`];
-    const put = async (name, rows) => { const path = join(dir, name); await writeFile(path, JSON.stringify({ catalog: '2026.09', 'allow-rule': ['name:GetVersion'], 'previous-selection': rows })); return path; };
+    const put = async (name: string, rows: readonly unknown[]) => writeInside(dir, name, JSON.stringify({ catalog: '2026.09', 'allow-rule': ['name:GetVersion'], 'previous-selection': rows }));
     for (const rows of [[`X${MARK}<script>`], [{ name: 'GetVersion', contract: MARK }], [`Z${MARK.replaceAll('-', '')}`], ['GetVersion', 'GetVersion'], [{ name: 'GetVersion', contract: 'legacy' }]]) {
       const run = await batch([`--config=${await put('p.json', rows)}`, '--preview'], { flags });
       assert.equal(run.code, 2);
@@ -461,5 +467,5 @@ test('previous-selection на процессе: непроверенные ст�
     const ok = await batch([`--config=${await put('q.json', ['GetVersion', 'GetDomains'])}`, '--preview'], { flags });
     assert.equal(ok.code, 0);
     assert.deepEqual(JSON.parse(ok.stdout).delta, { added: [], removed: ['GetDomains'] });
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });

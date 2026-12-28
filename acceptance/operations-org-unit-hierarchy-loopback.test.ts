@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { assertNoAttemptsBeforeCall, call, listAllTools, runKernelStdio } from './helpers/kernel-stdio.ts';
+import type { ToolCallFrame } from './helpers/kernel-stdio.ts';
 import { expectedHeaders, request } from '../test/helpers/expected-xml.ts';
 import { CREDENTIALS, nilElement, recordXml, wrap, xmlReply } from '../test/helpers/op-kit.ts';
 import { closeReply, openReply } from '../test/helpers/session-kit.ts';
@@ -17,7 +18,7 @@ const id = '00000000-0000-4000-8000-00000000000a';
 const xml = recordXml('BaseObject', [['ID', id], ['NAME', '']], 'BaseOrgUnit') + nilElement('BaseObject') + '<BaseObject/>';
 const data = [{ $type: 'BaseOrgUnit', ID: id, NAME: '' }, null, {}];
 
-for (const version of ['1.1', '1.2']) {
+for (const version of ['1.1', '1.2'] as const) {
   test(`иерархия подразделений, stdio/TLS SOAP ${version}: семь имён и семь точных целевых запросов`, async () => {
     const order = ['OpenSession', ...names, 'CloseSession'];
     const replies = [openReply({ version, key }), ...names.map((name) => xmlReply(name, wrap(`${name}Result`, xml), version)), closeReply(version)];
@@ -31,15 +32,15 @@ for (const version of ['1.1', '1.2']) {
         assert.deepEqual(tools.map((t) => t.name), [...order].sort());
         assert.equal(fx.counters().tcp, 0);
         let next = 99;
-        const send = async (name, args) => {
+        const send = async (name: string, args: unknown) => {
           const current = ++next;
           io.send(call(current, name, args));
-          const { result } = await io.read(current);
+          const { result } = await io.read(current) as ToolCallFrame;   // `as`: ответ `tools/call` — кадр результата; без `result` чтение падало бы TypeError, как и раньше
           assert.equal(result.isError, undefined);
           assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
           return result.structuredContent;
         };
-        const { sessionRef } = (await send('OpenSession', {})).data.Value;
+        const { sessionRef } = ((await send('OpenSession', {})).data as { Value: { sessionRef: string } }).Value;   // `as`: data открытия сессии — { Result, Value: { sessionRef } }
         for (const name of names) {
           const { sessionID, ...args } = golden[name].typedInput;
           const before = fx.counters().posts;
@@ -56,7 +57,7 @@ for (const version of ['1.1', '1.2']) {
       request({ version, method: 'CloseSession', fields: [['sessionID', key]] })];
     order.forEach((method, i) => {
       const h = expectedHeaders({ version, method });
-      assert.deepEqual([out.posts[i].text, out.posts[i].headers['content-type'], out.posts[i].headers.soapaction ?? null],
+      assert.deepEqual([out.posts[i]!.text, out.posts[i]!.headers['content-type'], out.posts[i]!.headers.soapaction ?? null],   // `!`: число POST равно длине `order` (проверено выше)
         [bodies[i], `${h.mediaType}; charset=utf-8${h.actionParameter === null ? '' : `; action="${h.actionParameter}"`}`, h.soapAction]);
     });
   });
