@@ -11,7 +11,7 @@ type Paged<D> = { readonly data: D; readonly mcp: { readonly page: PageInfo } };
 /** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
 type Payload<D = unknown> = {
   readonly operation?: string; readonly data?: D; readonly error?: Failure['error'];
-  readonly mcp?: { readonly warnings?: readonly Warning[]; readonly page: PageInfo };
+  readonly mcp?: { readonly warnings?: readonly Warning[]; readonly page?: PageInfo };
 };
 /** Данные страницы: срез массива (items) или строка base64 (json-bytes). */
 type Fragment = readonly unknown[] | string;
@@ -62,7 +62,7 @@ const records = Array.from({ length: 503 }, (_, index) => index === 250 ? null :
 
 test(`${READER}: отражение в последней полной записи не выпускает первую страницу`, async () => {
   const control = await invoke(contentsOf(READER, records), ['--max-frame-bytes=8192']);
-  assert.deepEqual([control.frame.isError, control.value.mcp!.page.mode, control.value.mcp!.page.complete], [undefined, 'items', false]);
+  assert.deepEqual([control.frame.isError, control.value.mcp!.page!.mode, control.value.mcp!.page!.complete], [undefined, 'items', false]);
   for (const marker of [KEY.toUpperCase(), ...Object.values(CREDENTIALS)]) {
     const contents = contentsOf(READER, [...records.slice(0, -1), { ...records.at(-1), COMMENT: marker }]);
     assert.ok(contents.includes(marker));
@@ -121,6 +121,6 @@ test(`${READER}: целый кадр ровно в пределе, минус б
   const exact = await invoke(contents, [`--max-frame-bytes=${size}`]);
   assert.deepEqual([frameBytesOf(exact.run), exact.value.data, exact.value.mcp!.page], [size, data, undefined]);
   const under = await invoke(contents, [`--max-frame-bytes=${size - 1}`]);
-  assert.deepEqual([under.frame.isError, under.value.mcp!.page.mode, under.value.mcp!.page.complete], [undefined, 'items', false]);
+  assert.deepEqual([under.frame.isError, under.value.mcp!.page!.mode, under.value.mcp!.page!.complete], [undefined, 'items', false]);
   assert.ok(frameBytesOf(under.run) < size);
 });

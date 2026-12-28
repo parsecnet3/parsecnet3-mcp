@@ -24,7 +24,7 @@ type PageInfo = { readonly mode: string; readonly total: number; readonly start:
 /** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
 type Payload<D = unknown> = {
   readonly operation?: string; readonly data?: D; readonly error?: Failure['error'];
-  readonly mcp?: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[]; readonly page: PageInfo };
+  readonly mcp?: { readonly close?: string; readonly dataState?: string; readonly outcome?: string; readonly warnings?: readonly Warning[]; readonly page?: PageInfo };
 };
 /** Страница выдачи: успешная ветвь с `mcp.page`; форма `data` — по режиму страницы. */
 type Paged<D> = { readonly data: D; readonly mcp: { readonly page: PageInfo } };
@@ -167,7 +167,7 @@ for (const [name, args] of Object.entries(CASES)) {
     assert.equal(underLimit.posts.length, 3);
     if (name === DONGLE) {
       assert.equal(underLimit.frame.isError, undefined);
-      assert.equal(underLimit.value.mcp!.page.mode, 'utf8');
+      assert.equal(underLimit.value.mcp!.page!.mode, 'utf8');
       assert.ok(frameBytesOf(underLimit.run) < exact);
     } else {
       assert.deepEqual([underLimit.frame.isError, underLimit.value.error!.code, underLimit.value.error!.outcome, 'data' in underLimit.value],
@@ -210,13 +210,13 @@ for (const name of Object.keys(CASES).filter((method) => method !== DONGLE)) {
       const result = await invoke(name, { contents });
       assert.deepEqual([result.frame.isError, result.value.mcp!.outcome, result.value.data, result.posts.length],
         [true, 'rejected', { Result: -7, Value: 'Сохранено' }, 3]);
-      assert.deepEqual(result.value.mcp!.warnings.map(({ code }) => code), ['service_message_omitted']);
+      assert.deepEqual(result.value.mcp!.warnings!.map(({ code }) => code), ['service_message_omitted']);
     }
     const damaged = await invoke(name, { contents: wrap(`${name}Result`, tag('Result', -7)
       + tag('ErrorMessage', escapeText(message)) + nilElement('Value')) });
     assert.deepEqual([damaged.frame.isError, damaged.value.mcp!.outcome, damaged.value.data, damaged.posts.length],
       [true, 'rejected', { Result: -7, ErrorMessage: message }, 3]);
-    assert.deepEqual(damaged.value.mcp!.warnings.map(({ code }) => code), ['service_result_omitted']);
+    assert.deepEqual(damaged.value.mcp!.warnings!.map(({ code }) => code), ['service_result_omitted']);
   });
 
   test(`${name}: Value не помещается в кадр, подтверждённый отказ сохраняется`, async () => {
@@ -233,7 +233,7 @@ for (const name of Object.keys(CASES).filter((method) => method !== DONGLE)) {
     assert.equal(kit.calls.length, 1);
     const frame = await kit.run(opOf(name), args);
     const value = payload(frame);
-    assert.deepEqual([frame.isError, value.operation, value.data, value.mcp?.outcome, value.mcp?.warnings.map(({ code }) => code)],
+    assert.deepEqual([frame.isError, value.operation, value.data, value.mcp?.outcome, value.mcp?.warnings!.map(({ code }) => code)],
       [true, name, { Result: -7, ErrorMessage: message }, 'rejected', ['frame_limit']]);
     assert.ok(!JSON.stringify(frame).includes(long));
     assert.equal(kit.calls.length, 2);
