@@ -5,15 +5,24 @@
 import { readFile } from 'node:fs/promises';
 
 export const DATA_ROOT = new URL('../../data/', import.meta.url);
-export const STATUSES = Object.freeze(['confirmed', 'conditional', 'not_called']);
-export const LANGS = Object.freeze(['en', 'ru']);
+export const STATUSES = Object.freeze(['confirmed', 'conditional', 'not_called'] as const);
+export const LANGS = Object.freeze(['en', 'ru'] as const);
+export type VerificationStatus = (typeof STATUSES)[number];
+export type Lang = (typeof LANGS)[number];
+/** A text in the two languages of the documentation. */
+export interface LocalizedText { readonly en: string; readonly ru: string }
+/** One entry of data/verification.json: a status and, for a status other than `confirmed`, the reason in both languages. */
+/** A confirmed entry has no reason; a conditional or an uncalled one always has it (`parseVerification` refuses anything else). */
+export type VerificationEntry = Readonly<{ status: 'confirmed'; reason?: undefined } | { status: Exclude<VerificationStatus, 'confirmed'>; reason: LocalizedText }>;
+/** One entry of data/notes: the purpose of an operation and its notes, in both languages. */
+export interface NoteEntry { readonly purpose: LocalizedText; readonly notes: { readonly en: readonly string[]; readonly ru: readonly string[] } }
 const CYRILLIC = /[\u0400-\u04FF]/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const GUARD_NAME = /^[A-Za-z][A-Za-z0-9]*$/;
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** A single-line text: non-empty string, no control characters, limited length; English text has no Cyrillic letters, Russian text has some when `needsCyrillic`. */
-function checkText(value, where, lang, { max = 1200, needsCyrillic = false } = {}) {
+function checkText(value: unknown, where: string, lang: Lang, { max = 1200, needsCyrillic = false }: { readonly max?: number; readonly needsCyrillic?: boolean } = {}): void {
   if (typeof value !== 'string' || value.trim() === '' || value !== value.trim()) throw new Error(`${where}: expected a non-empty trimmed string.`);
   if (CONTROL.test(value) || [...value].length > max) throw new Error(`${where}: control characters or more than ${max} characters.`);
   if (lang === 'en' && CYRILLIC.test(value)) throw new Error(`${where}: Cyrillic letters in an English text.`);
@@ -24,10 +33,10 @@ function checkText(value, where, lang, { max = 1200, needsCyrillic = false } = {
  * `JSON.parse` keeps the last of two equal keys and says nothing, so a repeated property would silently replace an earlier one. This scan of the SOURCE text (it must be
  * valid JSON already) refuses a repeated property in any object, nested ones included; keys are compared after unescaping ("a" and "\u0061" are the same key).
  */
-export function assertNoDuplicateKeys(text, where) {
-  const frames = [];
-  const here = () => frames.map((frame) => frame.via).filter((via) => via !== null).join('.') || '(root)';
-  let via = null;
+export function assertNoDuplicateKeys(text: string, where: string): void {
+  const frames: Array<{ kind: 'object' | 'array'; via: string | null; keys: Set<string>; expectKey: boolean; lastKey: string | null; count: number }> = [];
+  const here = (): string => frames.map((frame) => frame.via).filter((via) => via !== null).join('.') || '(root)';
+  let via: string | null = null;
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
     const top = frames[frames.length - 1];
@@ -35,7 +44,7 @@ export function assertNoDuplicateKeys(text, where) {
       let end = i + 1;
       while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
       if (top?.kind === 'object' && top.expectKey) {
-        const key = JSON.parse(text.slice(i, end + 1));
+        const key: string = JSON.parse(text.slice(i, end + 1));
         if (top.keys.has(key)) throw new Error(`${where}: duplicate key ${JSON.stringify(key)} in ${here()}.`);
         top.keys.add(key);
         top.expectKey = false;
@@ -53,8 +62,8 @@ export function assertNoDuplicateKeys(text, where) {
   }
 }
 
-const sorted = (names) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-function coverage(found, expected, where) {
+const sorted = (names: Iterable<string>): string[] => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+function coverage(found: readonly string[], expected: readonly string[], where: string): void {
   const known = new Set(expected);
   const unknown = sorted(found.filter((name) => !known.has(name)));
   if (unknown.length > 0) throw new Error(`${where}: unknown SDK names: ${unknown.slice(0, 8).join(', ')}${unknown.length > 8 ? ` … (${unknown.length})` : ''}.`);
@@ -64,20 +73,19 @@ function coverage(found, expected, where) {
 }
 
 /**
- * @param {string} text JSON text of data/verification.json
- * @param {readonly string[]} names every SDK name of the registry
- * @returns {Map<string, {status: string, reason?: {en: string, ru: string}}>}
+ * @param text JSON text of data/verification.json
+ * @param names every SDK name of the registry
  */
-export function parseVerification(text, names) {
+export function parseVerification(text: string, names: readonly string[]): Map<string, VerificationEntry> {
   const where = 'data/verification.json';
-  let json;
+  let json: unknown;
   try { json = JSON.parse(text); } catch { throw new Error(`${where}: not valid JSON.`); }
   assertNoDuplicateKeys(text, where);
   if (!isObject(json) || json.format !== 1 || !isObject(json.operations) || Object.keys(json).some((key) => key !== 'format' && key !== 'operations')) throw new Error(`${where}: expected {"format": 1, "operations": {…}}.`);
-  const out = new Map();
+  const out = new Map<string, VerificationEntry>();
   for (const [name, entry] of Object.entries(json.operations)) {
     if (!GUARD_NAME.test(name) || !isObject(entry)) throw new Error(`${where}: bad entry ${JSON.stringify(name)}.`);
-    if (!STATUSES.includes(entry.status)) throw new Error(`${where}: ${name}: status must be one of ${STATUSES.join(', ')}.`);
+    if (!(STATUSES as readonly unknown[]).includes(entry.status)) throw new Error(`${where}: ${name}: status must be one of ${STATUSES.join(', ')}.`);
     const keys = Object.keys(entry).sort().join(',');
     if (entry.status === 'confirmed') {
       if (keys !== 'status') throw new Error(`${where}: ${name}: a confirmed entry has no other fields.`);
@@ -85,7 +93,8 @@ export function parseVerification(text, names) {
     } else {
       if (keys !== 'reason,status' || !isObject(entry.reason) || Object.keys(entry.reason).sort().join(',') !== 'en,ru') throw new Error(`${where}: ${name}: a ${entry.status} entry needs "reason" with "en" and "ru".`);
       for (const lang of LANGS) checkText(entry.reason[lang], `${where}: ${name}: reason.${lang}`, lang, { max: 600, needsCyrillic: true });
-      out.set(name, Object.freeze({ status: entry.status, reason: Object.freeze({ en: entry.reason.en, ru: entry.reason.ru }) }));
+      // The status is one of STATUSES (checked above) and both texts passed `checkText`: the compiler cannot follow either through `unknown`.
+      out.set(name, Object.freeze({ status: entry.status as Exclude<VerificationStatus, 'confirmed'>, reason: Object.freeze({ en: entry.reason.en as string, ru: entry.reason.ru as string }) }));
     }
   }
   coverage([...out.keys()], names, where);
@@ -93,16 +102,15 @@ export function parseVerification(text, names) {
 }
 
 /**
- * @param {Array<{file: string, text: string}>} parts the parts of data/notes in file-name order
- * @param {readonly string[]} names every SDK name of the registry
- * @returns {Map<string, {purpose: {en: string, ru: string}, notes: {en: string[], ru: string[]}}>}
+ * @param parts the parts of data/notes in file-name order
+ * @param names every SDK name of the registry
  */
-export function parseNotes(parts, names) {
+export function parseNotes(parts: ReadonlyArray<{ readonly file: string; readonly text: string }>, names: readonly string[]): Map<string, NoteEntry> {
   if (parts.length === 0) throw new Error('data/notes: no part files (data/notes/part-1.json, part-2.json, part-3.json) found; the operation notes are required for every SDK name.');
-  const out = new Map();
-  const owner = new Map();
+  const out = new Map<string, NoteEntry>();
+  const owner = new Map<string, string>();
   for (const { file, text } of parts) {
-    let json;
+    let json: unknown;
     try { json = JSON.parse(text); } catch { throw new Error(`${file}: not valid JSON.`); }
     assertNoDuplicateKeys(text, file);
     if (!isObject(json)) throw new Error(`${file}: expected an object keyed by SDK name.`);
@@ -118,27 +126,29 @@ export function parseNotes(parts, names) {
       if (notes.en.length > 12) throw new Error(`${where}: more than 12 notes.`);
       for (const lang of LANGS) {
         checkText(purpose[lang], `${where}: purpose.${lang}`, lang, { max: 600, needsCyrillic: true });
-        notes[lang].forEach((item, index) => checkText(item, `${where}: notes.${lang}[${index}]`, lang, { max: 800 }));
+        // Both `notes.en` and `notes.ru` were checked to be arrays above; the compiler narrows the two names, not the indexed access.
+        (notes[lang] as unknown[]).forEach((item, index) => checkText(item, `${where}: notes.${lang}[${index}]`, lang, { max: 800 }));
       }
       owner.set(name, file);
-      out.set(name, Object.freeze({ purpose: Object.freeze({ en: purpose.en, ru: purpose.ru }), notes: Object.freeze({ en: Object.freeze([...notes.en]), ru: Object.freeze([...notes.ru]) }) }));
+      // The texts of `purpose` passed `checkText` above.
+      out.set(name, Object.freeze({ purpose: Object.freeze({ en: purpose.en as string, ru: purpose.ru as string }), notes: Object.freeze({ en: Object.freeze([...notes.en]), ru: Object.freeze([...notes.ru]) }) }));
     }
   }
   coverage([...out.keys()], names, 'data/notes');
   return out;
 }
 
-export const loadVerification = async (names, root = DATA_ROOT) => parseVerification(await readFile(new URL('verification.json', root), 'utf8'), names);
+export const loadVerification = async (names: readonly string[], root: URL = DATA_ROOT): Promise<Map<string, VerificationEntry>> => parseVerification(await readFile(new URL('verification.json', root), 'utf8'), names);
 
 /** The only files of data/notes that are read, by their full names. Any other file in the folder is never opened, whatever it is called. */
 export const NOTE_PARTS = Object.freeze(['part-1.json', 'part-2.json', 'part-3.json']);
 
 /** Reads exactly the three parts of NOTE_PARTS; a missing or unreadable part is a refusal, and an extra file never replaces it. */
-export async function loadNotes(names, root = DATA_ROOT) {
+export async function loadNotes(names: readonly string[], root: URL = DATA_ROOT): Promise<Map<string, NoteEntry>> {
   const dir = new URL('notes/', root);
-  const parts = [];
+  const parts: Array<{ file: string; text: string }> = [];
   for (const file of NOTE_PARTS) {
-    let text;
+    let text: string;
     try { text = await readFile(new URL(file, dir), 'utf8'); } catch { throw new Error(`data/notes: the part file data/notes/${file} is missing or unreadable; exactly ${NOTE_PARTS.join(', ')} are read.`); }
     parts.push({ file: `data/notes/${file}`, text });
   }

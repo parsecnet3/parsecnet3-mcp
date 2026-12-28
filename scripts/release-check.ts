@@ -12,11 +12,11 @@ import { CONTOUR_MASKS, contourFiles } from './lib/source-files.ts';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const STEP_TIMEOUT_MS = 30 * 60 * 1000;
 const REQUIRED_FILES = ['LICENSE', 'NOTICE', 'README.md', 'README.ru.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md',
-  '.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/ci.yml', 'scripts/check-dco.sh', 'scripts/check-backlog-ratchet.ts',
+  '.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/workflows/ci.yml', 'scripts/check-dco.ts', 'scripts/check-backlog-ratchet.ts',
   '.node-version', 'package.json', 'package-lock.json', 'tsconfig.json', 'data/function-risk.json', 'data/sdk-release.json', 'data/verification.json', 'data/README.md', 'docs/en/index.md', 'docs/ru/index.md'];
-const results = [];
-const record = (step, problems) => { results.push({ step, problems }); console.log(`${problems.length === 0 ? 'PASS' : 'FAIL'}  ${step}`); for (const problem of problems.slice(0, 80)) console.log(`        ${problem}`); if (problems.length > 80) console.log(`        … and ${problems.length - 80} more`); };
-const run = (args) => {
+const results: Array<{ step: string; problems: readonly string[] }> = [];
+const record = (step: string, problems: readonly string[]): void => { results.push({ step, problems }); console.log(`${problems.length === 0 ? 'PASS' : 'FAIL'}  ${step}`); for (const problem of problems.slice(0, 80)) console.log(`        ${problem}`); if (problems.length > 80) console.log(`        … and ${problems.length - 80} more`); };
+const run = (args: readonly string[]): string[] => {
   const child = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: STEP_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, REQUIRE_LOOPBACK_TLS: '1' } }); // a release run never skips the TLS scenarios
   const lines = `${child.stdout ?? ''}${child.stderr ?? ''}`.trim().split('\n');
   // The test reporter prints a `failing tests:` section at the end; show it (names and assertions) instead of only the last lines of a stack trace.
@@ -25,8 +25,8 @@ const run = (args) => {
   return child.status === 0 && child.error === undefined ? [] : [`exit ${child.status ?? child.signal ?? child.error?.message}`, ...tail];
 };
 
-async function packageChecks() {
-  const problems = [];
+async function packageChecks(): Promise<string[]> {
+  const problems: string[] = [];
   const pkg = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8'));
   const { SERVER_VERSION } = await import('../src/meta.ts');
   if (pkg.version !== SERVER_VERSION) problems.push(`package.json version ${pkg.version} differs from the server version ${SERVER_VERSION}`);
@@ -47,8 +47,8 @@ async function packageChecks() {
   return problems;
 }
 
-async function requiredFiles() {
-  const problems = [];
+async function requiredFiles(): Promise<string[]> {
+  const problems: string[] = [];
   for (const file of REQUIRED_FILES) await access(`${ROOT}${file}`).catch(() => problems.push(`missing ${file}`));
   return problems;
 }
@@ -56,7 +56,7 @@ async function requiredFiles() {
 record('package and settings invariants', await packageChecks());
 record('required public files', await requiredFiles());
 /** The addresses under github.com/parsecnet3 in every public text, the private report channel in both languages, the issue chooser and the README badges. */
-async function linkChecks() {
+async function linkChecks(): Promise<string[]> {
   const { files } = await walkTree(ROOT);
   return publicationLinkProblems(files, (path) => readFile(`${ROOT}${path}`, 'utf8'));
 }
@@ -71,16 +71,16 @@ record('generated pages (reference cards, catalog and implementation matrix)', r
  * The mask is replaced by the files it names (listed here, passed as separate arguments, so no shell or runner glob decides what runs). An empty list, a missing
  * directory, a test that exists in two extensions and a listed file that is gone are refusals, never a quiet run of nothing.
  */
-async function contourArgs(name) {
+async function contourArgs(name: string): Promise<string[]> {
   const script = JSON.parse(await readFile(`${ROOT}package.json`, 'utf8')).scripts?.[name];
   if (typeof script !== 'string' || !script.startsWith('node ') || /&&|\|/.test(script)) throw new Error(`package.json: script ${name} must be a single "node <args>" command`);
   const tokens = script.slice(5).trim().split(/\s+/).map((token) => token.replace(/^"(.*)"$/, '$1'));
   const masks = tokens.filter((token) => token.includes('*'));
   if (masks.length !== 1 || masks[0] !== CONTOUR_MASKS[name]) throw new Error(`package.json: script ${name} must name exactly the mask ${CONTOUR_MASKS[name]}`);
-  const files = contourFiles(ROOT, masks[0]);
+  const files = contourFiles(ROOT, masks[0] as string);   // the check above leaves exactly one mask
   return tokens.flatMap((token) => (token === masks[0] ? files : [token]));
 }
-const runContour = async (name) => { try { return run(await contourArgs(name)); } catch (error) { return [error.message]; } };
+const runContour = async (name: string): Promise<string[]> => { try { return run(await contourArgs(name)); } catch (error) { return [(error as Error).message]; } };
 if (!process.argv.includes('--skip-tests')) {
   record('main contour (npm test)', await runContour('test'));
   record('acceptance contour (npm run test:acceptance)', await runContour('test:acceptance'));

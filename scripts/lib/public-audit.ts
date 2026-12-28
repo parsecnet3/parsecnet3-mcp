@@ -3,7 +3,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
-const join2 = (...parts) => parts.join('');
+const join2 = (...parts: string[]): string => parts.join('');
 /** A review dump may be named only in `.gitignore`, where the rule keeps it out of the repository; anywhere else the name is a leak. */
 const DUMP_MARKER = new RegExp(join2('review', '_', 'dump'), 'i');
 /**
@@ -11,7 +11,7 @@ const DUMP_MARKER = new RegExp(join2('review', '_', 'dump'), 'i');
  * `\u002f`, also after a doubled backslash), and the JSON escapes (`\\` for a backslash, `\/` for a slash). Every run of separators then becomes one slash. Other percent escapes (`%20`) and
  * the plus sign stay as they are: they are part of a name, not a separator.
  */
-export function canonicalSeparators(text) {
+export function canonicalSeparators(text: string): string {
   let out = text;
   for (let pass = 0; pass < 3 && /%25[0-9a-f]{2}/i.test(out); pass += 1) out = out.replace(/%25(?=[0-9a-f]{2})/gi, '%');
   return out.replace(/\\+u005c|\\+u002f|%5c|%2f/gi, '/').replace(/[\\/]+/g, '/');
@@ -22,10 +22,12 @@ export function canonicalSeparators(text) {
 const SEGMENT_END = '(?![\\p{L}\\p{N}_%+-]|\\.[\\p{L}\\p{N}_])';
 // The first character of the name after the second separator of the Unix form: a letter of any alphabet, a digit, an underscore, or a dot that starts a name (`.synthetic`). Needs the `u` flag.
 const NAME_START = '(?=[\\p{L}\\p{N}_]|\\.[\\p{L}\\p{N}_])';
+/** A marker is a pattern (`source`) and a test of a text: a regular expression, or one that works over the canonical form of the separators. */
+export interface Marker { readonly source: string; test(text: string): boolean }
 /** A marker over the canonical form of the separators: its pattern is matched against the text after canonicalSeparators. */
-const onCanonical = (pattern) => Object.freeze({ source: pattern.source, test: (text) => pattern.test(canonicalSeparators(text)) });
+const onCanonical = (pattern: RegExp): Marker => Object.freeze({ source: pattern.source, test: (text: string): boolean => pattern.test(canonicalSeparators(text)) });
 /** Markers that must not appear anywhere in the tree (any file type): private paths, workplace and project names, review dumps. */
-export const PRIVATE_MARKERS = Object.freeze([
+export const PRIVATE_MARKERS: readonly Marker[] = Object.freeze([
   new RegExp(join2('SDK', '_', 'PN3')),
   new RegExp(join2('AI', '-', 'Workspace'), 'i'),
   DUMP_MARKER,
@@ -57,7 +59,7 @@ export const SUBJECT_WORDS = Object.freeze([new RegExp(join2('владел'), 'i
  * stage / slice codes, revision labels, review-history words, work-package labels. A line is described by what the code or the test guarantees, never by the history that led to it.
  * Each entry is `[label, pattern]`; the patterns are assembled from fragments so that this file does not match its own rules.
  */
-export const PROCESS_MARKERS = Object.freeze([
+export const PROCESS_MARKERS = Object.freeze<ReadonlyArray<readonly [string, RegExp]>>([
   ['reviewer or model name', new RegExp(join2('\\b(?:So', 'l|Astr', 'a|G', 'PT|Clau', 'de|Op', 'us|Sonn', 'et|Cod', 'ex|Gemi', 'ni)\\b'))],
   // A capital K, Y, R, L or G with 1-3 digits and an optional suffix: a lowercase or capital letter glued to the digits, or a lowercase letter after a hyphen.
   ['stage code', /(?<![A-Za-z0-9_])[KYRLG]\d{1,3}(?:-?[a-z]|[A-Z])?(?![A-Za-z0-9_])/],
@@ -79,7 +81,7 @@ export const PROCESS_MARKERS = Object.freeze([
  * An exception stands for product behaviour that must not change with a comment cleanup (a user-visible text), not for a convenience; it needs a reason
  * and is checked by test/distribution.test.ts (the path exists in the tree, the anchor is a literal part of a line).
  */
-export const PROCESS_EXCEPTIONS = Object.freeze([
+export const PROCESS_EXCEPTIONS = Object.freeze<ReadonlyArray<readonly [string, string, string, string]>>([
   ['src/kernel/config-help.ts', join2('нет принятого L', '0: миграции операторских сеансов'), 'stage code',
     'text of the refusal reason blocked_dependency shown to the operator and asserted by the tests: the short name of the operator-session set is part of the published message'],
   ['src/kernel/config-help.ts', join2('заблокированы зависимостью от L', '0 (операторские сеансы)'), 'stage code',
@@ -123,7 +125,7 @@ export const LABEL_ALLOWED_TERMS = Object.freeze([/^UTF-(?:8|16(?:LE|BE)?|32(?:L
  * Explained exceptions, `[path, anchor, reason]`: a fixed text of a test that happens to have the shape of a label (a protocol marker printed by a child script, a language tag of the standard);
  * the anchor is a literal part of a line of `path` and is cut out of the line before the check. Checked by test/distribution.test.ts (the path exists, the anchor is in a line).
  */
-export const LABEL_EXCEPTIONS = Object.freeze([]);
+export const LABEL_EXCEPTIONS = Object.freeze<ReadonlyArray<readonly [string, string, string]>>([]);
 
 const TITLE_CALLEES = new Set(['test', 'it', 'describe', 'suite']);
 const TITLE_MODIFIERS = new Set(['only', 'skip', 'todo']);
@@ -131,27 +133,29 @@ const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'in', 'of', 'delet
 const IDENT = /[\p{L}\p{N}_$]/u;
 /** What may follow a label at the start of a message: a colon, white space or a dash. */
 const MESSAGE_FOLLOW = /[:\s\u2014\u2013]/u;
+/** A range of a text where a label would be written (see `labelSites`). */
+export interface LabelSite { kind: string; from: number; to: number; lead: boolean }
 
 /**
  * Places of a JavaScript text where a requirement label would be written: the text of comments (line and block, on any number of lines), the static text of the first literal argument of a
  * `test(`, `it(`, `describe(` call (also `.only`, `.skip`, `.todo`, and also when the literal stands on a later line), and the start of any other string or template literal (a message). The
  * scan goes token by token: string, template and regular-expression literals and comments are told apart, so a literal after a closed `/* *\/` comment is a literal, and a comment mark inside a
  * literal is not a comment. Returns `{kind, from, to, lead}` ranges of the text; `lead` marks a range whose label is only counted at its very start.
- * @returns {Array<{kind: string, from: number, to: number, lead: boolean}>}
  */
-export function labelSites(text) {
-  const sites = [];
+export function labelSites(text: string): LabelSite[] {
+  const sites: LabelSite[] = [];
   const n = text.length;
   let i = 0;
   let prev = '';          // the last significant character of code
   let prevWord = '';      // the last identifier, when it is the last significant token
   let titleState = 0;     // 0 none; 1 after test/it/describe; 2 after its dot; 3 after the open parenthesis (the next literal is the title)
-  const significant = (char, word = '') => { prev = char; prevWord = word; };
-  const skipSpace = () => { while (i < n && /\s/.test(text[i])) i += 1; };
+  const significant = (char: string, word = ''): void => { prev = char; prevWord = word; };
+  // Every read of `text[i]` below is guarded by `i < n`, so the character exists.
+  const skipSpace = (): void => { while (i < n && /\s/.test(text[i] as string)) i += 1; };
 
-  function readString(quote, isTitle) {
+  function readString(quote: string, isTitle: boolean): void {
     i += 1;
-    const segments = [];
+    const segments: Array<[number, number]> = [];
     let from = i;
     let interpolated = false;
     while (i < n) {
@@ -172,14 +176,15 @@ export function labelSites(text) {
     if (i >= n && segments.length === 0) segments.push([from, n]);
     if (isTitle) for (const [start, end] of segments) sites.push({ kind: 'test title', from: start, to: end, lead: false });
     else {
-      let lead = segments[0];
-      if (lead[0] === lead[1] && interpolated && segments.length > 1) { lead = segments[1]; let at = lead[0]; while (at < lead[1] && /\s/.test(text[at])) at += 1; lead = [at, lead[1]]; }
+      // The loop above always leaves at least one segment (the last branch adds one when it ended without a closing quote).
+      let lead = segments[0] as [number, number];
+      if (lead[0] === lead[1] && interpolated && segments.length > 1) { lead = segments[1] as [number, number]; let at = lead[0]; while (at < lead[1] && /\s/.test(text[at] as string)) at += 1; lead = [at, lead[1]]; }
       if (lead[1] > lead[0]) sites.push({ kind: 'message', from: lead[0], to: lead[1], lead: true });
     }
     significant(quote);
   }
 
-  function readRegex() {
+  function readRegex(): void {
     i += 1;
     let inClass = false;
     while (i < n && text[i] !== '\n') {
@@ -190,15 +195,15 @@ export function labelSites(text) {
       else if (char === '/' && !inClass) { i += 1; break; }
       i += 1;
     }
-    while (i < n && IDENT.test(text[i])) i += 1;   // flags
+    while (i < n && IDENT.test(text[i] as string)) i += 1;   // flags
     significant('/');
   }
 
   /** Scans code until the end of the text or, inside `${ }` of a template, the brace that closes it. */
-  function scanCode(inTemplate) {
+  function scanCode(inTemplate: boolean): void {
     let depth = 0;
     while (i < n) {
-      const char = text[i];
+      const char = text[i] as string;
       if (/\s/.test(char)) { i += 1; continue; }
       if (char === '/' && text[i + 1] === '/') {
         const from = i;
@@ -230,12 +235,12 @@ export function labelSites(text) {
       else if (char === '}') depth -= 1;
       if (IDENT.test(char)) {
         const from = i;
-        while (i < n && IDENT.test(text[i])) i += 1;
+        while (i < n && IDENT.test(text[i] as string)) i += 1;
         const word = text.slice(from, i);
         if (titleState === 0 && TITLE_CALLEES.has(word)) titleState = 1;
         else if (titleState === 2 && TITLE_MODIFIERS.has(word)) titleState = 1;
         else titleState = 0;
-        significant(word[word.length - 1], word);
+        significant(word[word.length - 1] as string, word);   // the word holds at least the character that matched IDENT
         continue;
       }
       if (char === '.' && titleState === 1) titleState = 2;
@@ -253,23 +258,22 @@ export function labelSites(text) {
 /**
  * Label-shaped tokens of a JavaScript text that stand where a label would be written (see labelSites), as `{line, kind}` with the 1-based line of the token. Never returns the tokens themselves.
  * An exception anchor is a literal part of the text and is cut out before the scan.
- * @returns {Array<{line: number, kind: string}>}
  */
-export function labelFindings(text, exceptions = []) {
+export function labelFindings(text: string, exceptions: readonly string[] = []): Array<{ line: number; kind: string }> {
   let source = text;
   for (const anchor of exceptions) source = source.split(anchor).join(' '.repeat(anchor.length));
   const sites = labelSites(source);
-  const found = [];
+  const found: Array<{ line: number; kind: string }> = [];
   let line = 1;
   let scanned = 0;
-  const lineAt = (position) => { for (; scanned < position; scanned += 1) if (source[scanned] === '\n') line += 1; return line; };
-  const siteAt = (position) => {
-    let low = 0, high = sites.length - 1, hit = null;
+  const lineAt = (position: number): number => { for (; scanned < position; scanned += 1) if (source[scanned] === '\n') line += 1; return line; };
+  const siteAt = (position: number): LabelSite | null => {
+    let low = 0, high = sites.length - 1, hit: LabelSite | null = null;
     while (low <= high) {
-      const middle = (low + high) >> 1;
-      if (sites[middle].to <= position) low = middle + 1;
-      else if (sites[middle].from > position) high = middle - 1;
-      else { hit = sites[middle]; break; }
+      const middle = (low + high) >> 1;   // between `low` and `high`, so inside `sites`
+      if ((sites[middle] as LabelSite).to <= position) low = middle + 1;
+      else if ((sites[middle] as LabelSite).from > position) high = middle - 1;
+      else { hit = sites[middle] as LabelSite; break; }
     }
     return hit;
   };
@@ -285,7 +289,7 @@ export function labelFindings(text, exceptions = []) {
 }
 
 /** The kinds of place in which a label stands in a text (a line or a whole file), one entry per label. Kept for a single line or a short text; the audit uses labelFindings. */
-export function labelHits(text, exceptions = []) {
+export function labelHits(text: string, exceptions: readonly string[] = []): string[] {
   return labelFindings(text, exceptions).map(({ kind }) => kind);
 }
 
@@ -312,7 +316,7 @@ export const ALLOWED_BINARY = Object.freeze(['assets/logo-512.png', 'assets/soci
 /** Extensions and exact names of the plain-text files the tree may hold; anything else (PDF, WSDL, archives, images, unknown extensions) is an unexpected binary and is refused without being read. */
 export const TEXT_EXTENSIONS = Object.freeze(['.mjs', '.mts', '.js', '.cjs', '.ts', '.md', '.json', '.yml', '.yaml', '.txt', '.svg', '.sh']);
 export const TEXT_NAMES = Object.freeze(['LICENSE', 'NOTICE', 'DCO', 'CODEOWNERS', '.gitignore', '.gitattributes', '.editorconfig', '.node-version']);
-export const isTextPath = (path) => {
+export const isTextPath = (path: string): boolean => {
   const name = path.slice(path.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
   return TEXT_NAMES.includes(name) || (dot > 0 && TEXT_EXTENSIONS.includes(name.slice(dot).toLowerCase()));
@@ -322,12 +326,11 @@ const CODE_AREAS = ['src', 'test', 'acceptance', 'scripts', 'contracts', 'data',
 /**
  * Everything below `root` without following links: regular files and the entries that are not (symbolic links, junctions, devices, pipes), as `/`-separated relative paths.
  * Each entry is classified with `lstat`, so a link to a directory is reported by its name and never entered. The folders `.git` and `node_modules` are skipped.
- * @returns {Promise<{files: string[], links: string[], other: string[]}>}
  */
-export async function walkTree(root) {
-  const files = [], links = [], other = [];
-  const rel = (path) => relative(root, path).split(sep).join('/');
-  async function walk(dir) {
+export async function walkTree(root: string): Promise<{ files: string[]; links: string[]; other: string[] }> {
+  const files: string[] = [], links: string[] = [], other: string[] = [];
+  const rel = (path: string): string => relative(root, path).split(sep).join('/');
+  async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       // `.git` is a folder in a clone and a one-line file in a linked worktree; neither is part of the published tree. Only a regular file at the root is skipped as a file:
@@ -345,38 +348,36 @@ export async function walkTree(root) {
 }
 
 /** All regular files below `root` as `/`-separated relative paths (links are not followed; see walkTree). */
-export async function listFiles(root) { return (await walkTree(root)).files; }
+export async function listFiles(root: string): Promise<string[]> { return (await walkTree(root)).files; }
 
 /** A link or junction is refused by its name without being followed: its target may lie outside the tree, and what the audit would read through it is not what is published. */
-export function auditLinks({ links = [], other = [] }) {
+export function auditLinks({ links = [], other = [] }: { readonly links?: readonly string[]; readonly other?: readonly string[] }): string[] {
   return [...links.map((path) => `${path}: symbolic link or junction (refused by its name, not followed)`), ...other.map((path) => `${path}: neither a regular file nor a folder (refused by its name)`)];
 }
 
 /**
  * Violations of the NAMES of paths (not of their content): the private and work-tag markers apply to a path exactly as to a line of text, internal stage
  * codes are refused in every path, and the test-name words in test files. Pure over a path list; entries of NAME_EXCEPTIONS are skipped.
- * @returns {string[]}
  */
-export function auditPaths(paths) {
-  const violations = [];
+export function auditPaths(paths: readonly string[]): string[] {
+  const violations: string[] = [];
   for (const path of paths) {
     if (Object.hasOwn(NAME_EXCEPTIONS, path)) continue;
     for (const pattern of PRIVATE_MARKERS) if (pattern.test(path)) violations.push(`${path}: private marker in the path name ${pattern.source}`);
-    if (CODE_AREAS.includes(path.split('/')[0])) for (const pattern of CODE_MARKERS) if (pattern.test(path)) violations.push(`${path}: work tag in the path name ${pattern.source}`);
+    if (CODE_AREAS.includes(path.split('/')[0] as string)) for (const pattern of CODE_MARKERS) if (pattern.test(path)) violations.push(`${path}: work tag in the path name ${pattern.source}`);
     // The npm lock file at the root has a fixed name given by the tool; it is not a work-package label (`package-lock`), and no other path is exempt.
     for (const pattern of STAGE_NAME_PATTERNS) if (path !== TOOL_FILE_LOCK && pattern.test(path)) violations.push(`${path}: stage code in the path name ${pattern.source}`);
-    if (TEST_AREAS.includes(path.split('/')[0])) for (const pattern of TEST_NAME_WORDS) if (pattern.test(path)) violations.push(`${path}: test file named after a review or a slice (${pattern.source}); name it after the behaviour it verifies`);
+    if (TEST_AREAS.includes(path.split('/')[0] as string)) for (const pattern of TEST_NAME_WORDS) if (pattern.test(path)) violations.push(`${path}: test file named after a review or a slice (${pattern.source}); name it after the behaviour it verifies`);
   }
   return violations;
 }
 
 /**
  * Violations over a file list. `read(path)` returns the file text; binary files are skipped by extension. Path names are audited too (auditPaths).
- * @returns {Promise<{violations: string[], subject: string[]}>}
  */
-export async function auditFiles(paths, read) {
+export async function auditFiles(paths: readonly string[], read: (path: string) => Promise<string>): Promise<{ violations: string[]; subject: string[] }> {
   const violations = auditPaths(paths);
-  const subject = [];
+  const subject: string[] = [];
   for (const path of paths) {
     if (ALLOWED_BINARY.includes(path)) continue;
     if (!isTextPath(path)) { violations.push(`${path}: unexpected binary file (refused by its path, not read)`); continue; }
@@ -384,7 +385,7 @@ export async function auditFiles(paths, read) {
     if (text.includes('\u0000') || text.includes('\ufffd')) violations.push(`${path}: not valid UTF-8 text (NUL or replacement character)`);
     if (text.charCodeAt(0) === 0xfeff) violations.push(`${path}: BOM`);
     if (text.includes('\r')) violations.push(`${path}: CR in text (LF required)`);
-    const inCode = CODE_AREAS.includes(path.split('/')[0]);
+    const inCode = CODE_AREAS.includes(path.split('/')[0] as string);
     const lines = text.split('\n');
     if (inCode && /\.(?:mjs|mts|js|cjs|ts)$/.test(path)) {
       const anchors = LABEL_EXCEPTIONS.filter(([where]) => where === path).map(([, anchor]) => anchor);
@@ -409,7 +410,7 @@ export async function auditFiles(paths, read) {
   return { violations, subject };
 }
 
-export async function auditTree(root) {
+export async function auditTree(root: string): Promise<{ violations: string[]; subject: string[] }> {
   const { files, links, other } = await walkTree(root);
   const audit = await auditFiles(files, (path) => readFile(join(root, path), 'utf8'));
   // The names of links are audited like any path: a link named after a private marker is reported for both reasons.

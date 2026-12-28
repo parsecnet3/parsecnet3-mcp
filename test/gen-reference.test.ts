@@ -11,16 +11,16 @@ import { REGISTRY } from '../src/registry.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 import { DICTIONARY, asDirUrl, buildCard, buildCards, openersByKind, parameterRows, requiresValue } from '../scripts/gen-reference.ts';
 import { NOTE_PARTS, STATUSES, assertNoDuplicateKeys, loadNotes, loadVerification, parseNotes, parseVerification } from '../scripts/lib/data-files.ts';
+import type { LocalizedText, NoteEntry, VerificationEntry } from '../scripts/lib/data-files.ts';
 import { NAMES, asParts, makeRoot, splitParts, syntheticNotes } from './helpers/doc-data.ts';
-import type { OperationNotes } from './helpers/doc-data.ts';
 import { removeInside, removeInsideStrict, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 
-// The scripts are not typed yet: what the test reads from their results is named here.
+// What the test reads from the results of the scripts: the types of the scripts, named here for short.
 type Lang = 'en' | 'ru';
 type Cards = Map<string, string>;
-type Reason = { en: string; ru: string };
-type Verification = { status: 'confirmed' } | { status: 'conditional' | 'not_called'; reason: Reason };
-type Unconfirmed = Extract<Verification, { reason: Reason }>;
+type Reason = { en: string; ru: string };   // the copies that the negative tests tamper with are mutable
+type Verification = VerificationEntry;
+type Unconfirmed = Extract<Verification, { reason: LocalizedText }>;
 type RiskKey = keyof (typeof DICTIONARY)['en']['riskTexts'];
 type ParamRow = readonly string[];
 type SchemaBranch = { readonly required?: readonly string[]; readonly properties?: object };
@@ -36,7 +36,7 @@ type RawVerification = { format: number; extra?: number; operations: Record<stri
 const script = fileURLToPath(new URL('../scripts/gen-reference.ts', import.meta.url));
 const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 120_000 });
 const real: Map<string, Verification> = await loadVerification(NAMES);
-const notes: Map<string, OperationNotes> = parseNotes(asParts(splitParts(syntheticNotes())), NAMES);
+const notes: Map<string, NoteEntry> = parseNotes(asParts(splitParts(syntheticNotes())), NAMES);
 const cardsEn: Cards = buildCards({ lang: 'en', notes, verification: real });
 const cardsRu: Cards = buildCards({ lang: 'ru', notes, verification: real });
 const sections = (text: string) => text.split('\n').filter((line) => line.startsWith('## '));
@@ -279,11 +279,11 @@ test('детерминизм и зависимость от декларации
 });
 
 test('отказы построения: нет заметок, нет статуса проверки, операция без декларации, неизвестный язык', () => {
-  const entryOf = entry('GetVersion');
+  const entryOf = entry('GetVersion')!;
   const base = { entry: entryOf, notes: notes.get('GetVersion'), verification: real.get('GetVersion'), openers: openersByKind(REGISTRY) };
   failing(() => buildCard({ lang: 'en', ...base, notes: undefined }), /no notes/);
   failing(() => buildCard({ lang: 'en', ...base, verification: undefined }), /no entry in data\/verification\.json/);
-  failing(() => buildCard({ lang: 'en', ...base, entry: { name: 'GetVersion' } }), /no operation declaration/);
+  failing(() => buildCard({ lang: 'en', ...base, entry: { name: 'GetVersion' } as never }), /no operation declaration/);   // `as never`: an entry without its declaration (and without `wsdl`) is the case under test
   failing(() => buildCard({ lang: 'de', ...base }), /Unknown language/);
   const withoutOne = new Map([...notes].filter(([name]) => name !== 'GetVersion'));
   failing(() => buildCards({ lang: 'en', notes: withoutOne, verification: real }), /GetVersion: no notes/);
@@ -293,7 +293,7 @@ test('отказы построения: нет заметок, нет стат�
 const partsOf = (object: Record<string, unknown>, count = 3) => asParts(splitParts(object, count));
 
 test('заметки: части объединяются, порядок частей не важен; результат — все 156 имён', () => {
-  const merged: Map<string, OperationNotes> = parseNotes(partsOf(syntheticNotes(), 3), NAMES);
+  const merged: Map<string, NoteEntry> = parseNotes(partsOf(syntheticNotes(), 3), NAMES);
   assert.equal(merged.size, 156);
   assert.equal(parseNotes(partsOf(syntheticNotes(), 7).reverse(), NAMES).size, 156);
   assert.equal(merged.get('GetVersion')!.purpose.en, 'Synthetic purpose of GetVersion.');
@@ -347,7 +347,7 @@ test('загрузчик заметок: читаются только part-1/2/
   const full = await makeRoot();
   try {
     for (const name of ['part-4.json', 'part-9.json', 'part-extra.json']) writeInside(full.root, `data/notes/${name}`, stray);
-    const loaded: Map<string, OperationNotes> = await loadNotes(NAMES, rootUrl(full.data));
+    const loaded: Map<string, NoteEntry> = await loadNotes(NAMES, rootUrl(full.data));
     assert.equal(loaded.size, 156);
     assert.equal(loaded.get('GetVersion')!.purpose.en, 'Synthetic purpose of GetVersion.');
   } finally { removeTempDir(full.root); }

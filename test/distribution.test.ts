@@ -3,8 +3,6 @@ import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
-import type { TestContext } from 'node:test';
-import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.ts';
 import { moduleReferences } from './helpers/module-syntax.ts';
 import { loadSourceTree, localImports } from './helpers/source-gates.ts';
@@ -229,7 +227,8 @@ async function assertProcessTraces() {
     'ee.mjs': join('// the project ', 'решение ', 'C', '2 about the receipt\n'),
     'ff.mjs': join('// see the ', 'finding ', 'AB', '12 of the second pass\n'),
   };
-  const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path]);
+  // `as string` in the readers below: the paths come from the keys of the same record, so every one of them has its text.
+  const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path] as string);
   for (const path of Object.keys(bad)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: process trace`)), path);
   const good: Readonly<Record<string, string>> = {
     'ok1.mjs': '// Session classes S0…S3; the SHA-256 of the file; U+2028; HTTP 400; K is a key, L is a length.\n',
@@ -244,7 +243,7 @@ async function assertProcessTraces() {
     'ok9.mjs': "/** the codes of Windows-1251 and CP437 are encodings; (C0 and C1) are control characters */\ntest('S0: no ready session', () => {});\n",
     'docs/ok5.md': 'The package of the release and a package manager. Package a: lowercase prose.\n',
   };
-  const clean = await auditFiles(Object.keys(good), async (path: string) => good[path]);
+  const clean = await auditFiles(Object.keys(good), async (path: string) => good[path] as string);
   assert.deepEqual(clean.violations, []);
 }
 
@@ -283,13 +282,13 @@ test('аудит чувствителен: каждое правило сраб�
     'scripts/j.mjs': join('// ', 'standard', '-v2', '\n'),
   };
   const clean: Readonly<Record<string, string>> = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.mjs': '// Round 2 of the pager. Version 20.\n' };
-  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(path)), path);
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
   // The ignore rule against a review dump is the only place where the name may appear.
   const rule = join('review', '_', 'dump', '*\n');
   const named: Readonly<Record<string, string>> = { '.gitignore': rule, 'docs/k.md': rule, 'README.md': rule };
-  const result = await auditFiles(Object.keys(named), async (path: string) => named[path]);
+  const result = await auditFiles(Object.keys(named), async (path: string) => named[path] as string);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['README.md', 'docs/k.md']);
 });
 test('аудит бинарных файлов: допустимы ровно два PNG без чтения; PDF, WSDL, архивы и неизвестные расширения отклоняются по пути без чтения; нечитаемый текст отвергается; .gitignore закрывает те же типы', async () => {
@@ -307,9 +306,9 @@ test('аудит бинарных файлов: допустимы ровно д
   assert.ok((await auditFiles(['docs/logo-512.png'], spy)).violations.some((line) => line.includes('unexpected binary')));
   // Text files of the tree pass; a text file with a NUL or a replacement character is refused.
   const texts: Readonly<Record<string, string>> = { 'a.mjs': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
-  assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path] as string)).violations, []);
   const broken: Readonly<Record<string, string>> = { 'a.mjs': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
-  const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path]);
+  const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path] as string);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['a.mjs', 'b.md']);
   // The ignore rules keep such files out of the repository in the first place.
   const rules = (await read('.gitignore')).split('\n');
@@ -364,9 +363,9 @@ test('аудит: частный путь находится при любой �
   ];
   for (const text of clean) assert.equal(hit(text), false, text);
   const files = Object.fromEntries(clean.map((text, index): [string, string] => [`docs/clean-${index}.md`, `${text}\n`]));
-  assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path] as string)).violations, []);
   const dirty: Readonly<Record<string, string>> = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.mjs': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
-  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path] as string);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: private marker`)), path);
 });
 
@@ -383,7 +382,7 @@ test('аудит меток требований и тестов: метка в 
     if (index === 0) bad.push(`// (see ${label})\n`, `// codes: UTF-16 and ${label}\n`);
   }
   const files = Object.fromEntries(bad.map((text, index): [string, string] => [`test/bad-${index}.mjs`, text]));
-  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
   for (const path of Object.keys(files)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:`) && line.includes(': requirement or test label in a')), `${path}: ${files[path]}`);
   // Documentation prose is not code: the rule is for code, tests and scripts.
   assert.deepEqual((await auditFiles(['docs/x.md'], async () => `${labels[2]} in prose\n`)).violations, []);
@@ -404,7 +403,7 @@ test('аудит меток требований и тестов: метка в 
     "test('ISO-8601 dates and RFC-2616 headers are parsed', () => {});\n",
   ];
   const clean = Object.fromEntries(good.map((text, index): [string, string] => [`test/ok-${index}.mjs`, text]));
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path] as string)).violations, []);
   // A word that merely starts like a standard is still a label; the allowed names match whole tokens only.
   for (const text of [join('// UTF', '-1X: x\n'), join('// SHA', '-2FA text\n'), join('// JSON', '-RPC2 text\n'), join('// SOAP', '-ENVX text\n'), join('// UTF', '-16LEX text\n')]) {
     assert.ok((await auditFiles(['test/p.mjs'], async () => text)).violations.some((line) => line.includes('requirement or test label')), text);
@@ -448,7 +447,7 @@ test('аудит меток, сканер по токенам: заголово�
   assert.deepEqual(kinds(`test('plain title', () => { run('inside ${label} text'); });\n`), []);
   // The audit names the place and never the label, on every line.
   const files: Readonly<Record<string, string>> = { 'test/a.mjs': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.mjs': `/*\n ${other} a\n*/\n` };
-  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path] as string);
   assert.deepEqual(found.violations.map((line) => line.split(':').slice(0, 2).join(':')), ['test/a.mjs:2', 'test/b.mjs:2']);
   assert.ok(found.violations.every((line) => !line.includes(label) && !line.includes(other)));
 });
@@ -527,7 +526,7 @@ test('package.json: repository, bugs и homepage — ровно утверждё
 
 test('публикация: обязательные файлы оформления на месте и вынесены в проверку выпуска; текстовые имена .sh и CODEOWNERS допускаются аудитом, чужие — нет', async () => {
   const release = await read('scripts/release-check.ts');
-  const files = ['.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/workflows/ci.yml', 'scripts/check-dco.sh'];
+  const files = ['.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/workflows/ci.yml', 'scripts/check-dco.ts'];
   for (const file of files) {
     assert.ok(release.includes(`'${file}'`), `${file}: в списке обязательных файлов`);
     assert.ok((await read(file)).length > 0, file);
@@ -590,13 +589,14 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(hygiene, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
   assert.match(hygiene, /node-version: '26\.14\.0'/);
   assert.match(hygiene, /run: node scripts\/release-check\.ts --skip-tests\n/);
-  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: bash scripts\/check-dco\.sh "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
+  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-dco\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
+  assert.doesNotMatch(hygiene, /check-dco\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-dco/g) ?? []).length, 1);
   // The ratchet of the typing backlog: the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
   assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
   assert.doesNotMatch(hygiene, /check-backlog-ratchet\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-backlog-ratchet/g) ?? []).length, 1);
-  assert.ok(hygiene.indexOf('check-dco.sh') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
+  assert.ok(hygiene.indexOf('check-dco.ts') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
   assert.equal((hygiene.match(/^ {6}- name: /gm) ?? []).length, 5, 'hygiene steps: checkout, Node.js, audit, sign-off, ratchet');
   assert.doesNotMatch(hygiene.replace(/^\s*# .*$/gm, ''), /\$\{\{ *github\.(?:base_ref|head_ref)[^}]*\}\}[^\n]*\n {8}(?:run|shell)/, 'значения веток не подставляются в команду');
   const checks = section('checks');
@@ -612,173 +612,6 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.doesNotMatch(text, /package-manager-cache: true|cache: ['"]?npm/);
   assert.doesNotMatch(checks, /fetch-depth/);
   assert.match(text, /^permissions:\n {2}contents: read\n/m);
-});
-
-test('check-dco.sh: LF, синтаксис bash; подписанный и неподписанный коммиты, слияние, неизвестная база', async (t) => {
-  const { spawnSync } = await import('node:child_process');
-  const script = fileURLToPath(new URL('scripts/check-dco.sh', root)).replaceAll('\\', '/');
-  const text = await read('scripts/check-dco.sh');
-  assert.doesNotMatch(text, /\r/, 'LF');
-  assert.ok(text.startsWith('#!/usr/bin/env bash\n'));
-  assert.match(text, /^set -euo pipefail$/m);
-  const dir = makeTempDir('pn3-dco-');
-  try {
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'none'), GIT_CONFIG_SYSTEM: join(dir, 'none'), GIT_AUTHOR_NAME: 'Tester', GIT_AUTHOR_EMAIL: 'tester@example.com', GIT_COMMITTER_NAME: 'Tester', GIT_COMMITTER_EMAIL: 'tester@example.com' };
-    const repo = join(dir, 'repo');
-    const git = (...args: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env });
-    const bash = findBash();
-    const dco = (...args: string[]) => spawnSync(bash ?? 'bash', [script, ...args], { cwd: repo, encoding: 'utf8', env, timeout: 60000 });
-    mkdirInside(dir, 'repo');
-    const init = git('init', '--quiet', '-b', 'main');
-    if (init.status !== 0) return skipWithReason(t, `git is not available (git init exit ${init.status})`);
-    if (bash === null) return skipWithReason(t, `no working bash found (tried: ${bashCandidates().join(', ')}); the behaviour of scripts/check-dco.sh was not checked`);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'chore: base').status, 0);
-    const probe = dco('HEAD', 'HEAD');
-    if (probe.error || probe.status !== 0 || !/DCO: all commits are signed off/.test(probe.stdout)) return skipWithReason(t, `bash (${bash}) cannot run scripts/check-dco.sh on a repository here: exit ${probe.status}, ${probe.error?.message ?? 'no success line in the output'}`);
-    git('branch', 'base');
-    // A signed commit passes.
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: signed').status, 0);
-    const signed = dco('base', 'HEAD');
-    assert.equal(signed.status, 0, signed.stdout + signed.stderr);
-    // An unsigned commit fails and is named; a following signed commit does not hide it.
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: unsigned one').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: signed again').status, 0);
-    const unsigned = dco('base', 'HEAD');
-    assert.equal(unsigned.status, 1, unsigned.stdout + unsigned.stderr);
-    assert.match(unsigned.stdout, /missing or invalid Signed-off-by: [0-9a-f]+ fix: unsigned one/);
-    assert.doesNotMatch(unsigned.stdout, /signed again/);
-    // A line that merely mentions the words, or has no address, is not a sign-off.
-    assert.equal(git('checkout', '--quiet', '-b', 'fakes', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: x\n\nSigned-off-by: nobody').status, 0);
-    assert.equal(dco('base', 'HEAD').status, 1, 'строка без адреса не подпись');
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: y\n\nsee Signed-off-by: A <a@example.com> above').status, 0);
-    assert.equal(dco('base', 'HEAD').status, 1);
-    // An unsigned merge commit is skipped; the commits it brings are checked.
-    assert.equal(git('checkout', '--quiet', '-b', 'merging', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: side').status, 0);
-    assert.equal(git('checkout', '--quiet', '-b', 'trunk', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: trunk').status, 0);
-    assert.equal(git('merge', '--no-ff', '--no-edit', '-m', 'Merge side', 'merging').status, 0);
-    const merged = dco('base', 'HEAD');
-    assert.equal(merged.status, 0, merged.stdout + merged.stderr);
-    // A range that cannot be resolved is a failure, never a pass: unknown base, unknown head, empty argument.
-    for (const args of [['origin/missing', 'HEAD'], ['base', 'nothing-here'], ['', 'HEAD'], ['--all', 'HEAD']]) {
-      const result = dco(...args);
-      assert.notEqual(result.status, 0, args.join(' '));
-      assert.doesNotMatch(result.stdout, /all commits are signed off/);
-    }
-    assert.equal(dco('base', 'HEAD').status, 0, 'повторный запуск даёт тот же исход');
-  } finally { removeTempDir(dir); }
-});
-
-/** Places where a bash may live: the usual folders of Git for Windows first (a bash on PATH can be a launcher without a distribution), then the one on PATH. */
-function bashCandidates(): string[] {
-  const list: string[] = [];
-  if (process.platform === 'win32') for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs')]) if (base) list.push(join(base, 'Git', 'bin', 'bash.exe'));
-  list.push('bash');
-  return list;
-}
-/** The first bash that runs a command, or null. */
-function findBash(): string | null {
-  for (const candidate of bashCandidates()) {
-    const probe = spawnProcess(candidate, ['-c', 'echo ok'], { encoding: 'utf8', timeout: 30000 });
-    if (!probe.error && probe.status === 0 && probe.stdout.trim() === 'ok') return candidate;
-  }
-  return null;
-}
-/** A skipped test says why in its own line of the report. */
-function skipWithReason(t: TestContext, reason: string): void { t.diagnostic(`SKIPPED: ${reason}`); t.skip(reason); }
-
-test('check-dco.sh: отметка должна быть валидной строкой заключительного блока трейлеров; пустая отметка, адрес с пробелом, пример в теле, абзац с текстом и пустая база отвергаются; длинное сообщение и CRLF проходят', async (t) => {
-  const script = fileURLToPath(new URL('scripts/check-dco.sh', root)).replaceAll('\\', '/');
-  const dir = makeTempDir('pn3-dco-form-');
-  try {
-    const bash = findBash();
-    if (bash === null) return skipWithReason(t, `no working bash found (tried: ${bashCandidates().join(', ')}); the forms of the sign-off line were not checked`);
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'none'), GIT_CONFIG_SYSTEM: join(dir, 'none'), GIT_AUTHOR_NAME: 'Tester', GIT_AUTHOR_EMAIL: 'tester@example.com', GIT_COMMITTER_NAME: 'Tester', GIT_COMMITTER_EMAIL: 'tester@example.com' };
-    const repo = join(dir, 'repo');
-    mkdirInside(dir, 'repo');
-    const git = (...args: string[]) => spawnProcess('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env });
-    const dco = (...args: string[]) => spawnProcess(bash, [script, ...args], { cwd: repo, encoding: 'utf8', env, timeout: 120000 });
-    const init = git('init', '--quiet', '-b', 'main');
-    if (init.status !== 0) return skipWithReason(t, `git is not available (git init exit ${init.status})`);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'chore: base').status, 0);
-    const probe = dco('HEAD', 'HEAD');
-    if (probe.error || probe.status !== 0 || !/DCO: all commits are signed off/.test(probe.stdout)) return skipWithReason(t, `bash (${bash}) cannot run scripts/check-dco.sh on a repository here: exit ${probe.status}, ${probe.error?.message ?? 'no success line in the output'}`);
-    git('branch', 'base');
-    const file = join(dir, 'message.txt');
-    /** One commit with exactly this message (verbatim: no clean-up of blank lines, spaces or CR) on top of `base`, then the check of that single commit. */
-    const check = async (message: string) => {
-      writeInside(dir, 'message.txt', message);
-      assert.equal(git('checkout', '--quiet', '-B', 'case', 'base').status, 0);
-      const made = git('commit', '--allow-empty', '--quiet', '--cleanup=verbatim', '-F', file);
-      assert.equal(made.status, 0, made.stderr);
-      return dco('base', 'HEAD');
-    };
-    const sign = 'Signed-off-by: Ivan <ivan@example.com>';
-    const body = 'a long line of the body of the message\n'.repeat(8000);
-    const good = {
-      'одно слово в имени': `fix: a\n\n${sign}\n`,
-      'несколько слов в имени': 'fix: a\n\nBody.\n\nSigned-off-by: Ivan Ivanovich Petrov <ivan.petrov+tag@mail.example.com>\n',
-      'кириллица в имени': 'fix: a\n\nSigned-off-by: Иван Петров <ivan@example.com>\n',
-      'другие трейлеры рядом': `fix: a\n\nBody.\n\nCo-authored-by: Anna B <anna@example.com>\n${sign}\nReviewed-by: Petr <petr@example.com>\n`,
-      'две отметки': `fix: a\n\n${sign}\nSigned-off-by: Anna B <anna@example.com>\n`,
-      'строка cherry-pick': `fix: a\n\nbody\n\n(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n${sign}\n`,
-      'продолжение строки трейлера': `fix: a\n\nCo-authored-by: Anna\n  continued <anna@example.com>\n${sign}\n`,
-      'пробелы и пустые строки в конце': `fix: a\n\n${sign}   \n\n\n`,
-      'CRLF': `fix: a\r\n\r\nbody\r\n\r\n${sign}\r\n`,
-      'CRLF и другие трейлеры': `fix: a\r\n\r\nCo-authored-by: Anna B <anna@example.com>\r\n${sign}\r\n`,
-      'длинное сообщение (около 300 КБ)': `fix: a\n\n${body}\n${sign}\n`,
-      'длинное сообщение и CRLF': `fix: a\r\n\r\n${body.replaceAll('\n', '\r\n')}\r\n${sign}\r\n`,
-    };
-    for (const [name, message] of Object.entries(good)) {
-      const result = await check(message);
-      assert.equal(result.status, 0, `${name}: ${result.stdout}${result.stderr}`);
-    }
-    const bad = {
-      'пустое имя и адрес': 'fix: a\n\nSigned-off-by:   < >\n',
-      'пустой адрес': 'fix: a\n\nSigned-off-by: Ivan <>\n',
-      'нет имени': 'fix: a\n\nSigned-off-by: <ivan@example.com>\n',
-      'пробел в адресе': 'fix: a\n\nSigned-off-by: Ivan <iv an@example.com>\n',
-      'пробел после @': 'fix: a\n\nSigned-off-by: Ivan <ivan@ example.com>\n',
-      'нет домена': 'fix: a\n\nSigned-off-by: Ivan <ivan>\n',
-      'два знака @': 'fix: a\n\nSigned-off-by: Ivan <a@b@example.com>\n',
-      'без угловых скобок': 'fix: a\n\nSigned-off-by: Ivan ivan@example.com\n',
-      'текст после адреса': `fix: a\n\n${sign} and more\n`,
-      'нет пробела после двоеточия': 'fix: a\n\nSigned-off-by:Ivan <ivan@example.com>\n',
-      'имя из пробельных знаков': 'fix: a\n\nSigned-off-by: \t <ivan@example.com>\n',
-      'верная отметка и испорченная рядом': `fix: a\n\n${sign}\nSigned-off-by: X <>\n`,
-      'пример в теле, дальше ещё текст': `fix: a\n\nExample:\n\n${sign}\n\nMore text follows.\n`,
-      'пример с отступом в теле': `fix: a\n\n    ${sign}\n\nMore text.\n`,
-      'абзац с текстом и отметкой': `fix: a\n\nExample of a line:\n${sign}\n`,
-      'абзац после блока трейлеров': `fix: a\n\n${sign}\n\nAnd a closing remark.\n`,
-      'отметка вместо заголовка': `${sign}\n`,
-      'отметка сразу под заголовком без пустой строки': `fix: a\n${sign}\n`,
-      'только другие трейлеры': 'fix: a\n\nCo-authored-by: Anna B <anna@example.com>\n',
-      'только заголовок': 'fix: a\n',
-      'ключ в нижнем регистре': 'fix: a\n\nsigned-off-by: Ivan <ivan@example.com>\n',
-      'CR внутри адреса': 'fix: a\n\nSigned-off-by: Ivan <iv\ran@example.com>\n',
-      'CR внутри домена при CRLF в конце строк': 'fix: a\r\n\r\nSigned-off-by: Ivan <ivan@exam\rple.com>\r\n',
-      'CR внутри имени при CRLF в конце строк': 'fix: a\r\n\r\nSigned-off-by: Iv\ran <ivan@example.com>\r\n',
-      'CR между именем и адресом': 'fix: a\r\n\r\nSigned-off-by: Ivan\r<ivan@example.com>\r\n',
-      'длинное сообщение, отметка испорчена': `fix: a\n\n${body}\nSigned-off-by: Ivan <>\n`,
-      'длинное сообщение, отметки нет': `fix: a\n\n${body}`,
-    };
-    for (const [name, message] of Object.entries(bad)) {
-      const result = await check(message);
-      assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`);
-      assert.match(result.stdout, /missing or invalid Signed-off-by: [0-9a-f]+ /, name);
-    }
-    // An argument that is not passed takes the default; an argument passed empty is an error (code 2), never a default and never a pass.
-    assert.equal((await check(`fix: a\n\n${sign}\n`)).status, 0);
-    assert.equal(dco('base').status, 0, 'голова по умолчанию — HEAD');
-    for (const args of [['', 'HEAD'], ['base', ''], [''], ['', ''], [], ['base', 'HEAD', 'extra'], ['--all', 'HEAD'], ['-x'], ['origin/missing', 'HEAD']]) {
-      const result = dco(...args);
-      assert.equal(result.status, 2, `${JSON.stringify(args)}: ${result.stdout}${result.stderr}`);
-      assert.doesNotMatch(result.stdout, /all commits are signed off/);
-      assert.notEqual(result.stderr.trim(), '', `${JSON.stringify(args)}: причина названа`);
-    }
-  } finally { removeTempDir(dir); }
 });
 
 test('адреса репозитория: приватный канал в английской и русской частях, config.yml, SUPPORT, бейджи README и чужой адрес — по отрицательному примеру на каждый случай; реальное дерево проходит', async () => {
