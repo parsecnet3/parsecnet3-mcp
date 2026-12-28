@@ -9,16 +9,41 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MIN_CHARS, MIN_WORDS, buildIndex, extractExcerpts, findRuns } from './lib/excerpts.ts';
+import type { ExcerptIndex } from './lib/excerpts.ts';
+
+/** The sources to read and the thresholds of the detector. */
+export interface ExcerptOptions {
+  readonly sources: readonly string[];
+  readonly minWords?: number;
+  readonly minChars?: number;
+  readonly all?: boolean;
+}
+/** The result of `loadSources`: the index and the counts that are printed. */
+export interface LoadedSources {
+  readonly index: ExcerptIndex;
+  readonly excerpts: Set<string>;
+  readonly perSource: Array<{ files: number; passages: number; windows: number }>;
+  readonly sourceFiles: number;
+}
+/** The result of `checkExcerpts`: counts and findings (paths and lengths only). */
+export interface ExcerptReport {
+  readonly sourceFiles: number;
+  readonly perSource: LoadedSources['perSource'];
+  readonly excerpts: number;
+  readonly windows: number;
+  readonly filesChecked: number;
+  readonly findings: Array<{ path: string; runs: number; words: number; chars: number }>;
+}
 
 const USAGE = 'usage: node scripts/check-excerpts.ts --source <file-or-folder> [--source <...>] [--tree <root>] [--min-words <n>] [--min-chars <n>] [--all-quotes]';
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.local']);
 const TEXT = /\.(mjs|mts|js|cjs|ts|md|json|yml|yaml|txt|svg|sh)$|^(LICENSE|NOTICE|DCO|CODEOWNERS|\.gitignore|\.gitattributes|\.editorconfig|\.node-version)$/;
 
 /** Files below `path` (or `path` itself) accepted by `accept`, as absolute paths in a stable order. */
-async function collect(path, accept) {
+async function collect(path: string, accept: (name: string) => boolean): Promise<string[]> {
   const info = await stat(path);
   if (info.isFile()) return accept(path) ? [path] : [];
-  const out = [];
+  const out: string[] = [];
   for (const entry of await readdir(path, { withFileTypes: true })) {
     if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name)) out.push(...await collect(join(path, entry.name), accept)); } else if (entry.isFile() && accept(entry.name)) out.push(join(path, entry.name));
   }
@@ -29,18 +54,17 @@ async function collect(path, accept) {
  * Reads the local sources and builds the index. EVERY source named is mandatory: each must hold a Markdown file and contribute at least one usable window to the index
  * (quoted passages that are long enough, after the normalization and the masking of interface identifiers and of the project's own stock phrases). A source that contributes nothing
  * is refused, not ignored: a clean result must never rest on a source that was silently empty. Messages name a source by its number only, never by its path.
- * @returns {Promise<{index: ReturnType<typeof buildIndex>, excerpts: Set<string>, perSource: Array<{files: number, passages: number, windows: number}>, sourceFiles: number}>}
  */
-export async function loadSources({ sources, minWords = MIN_WORDS, minChars = MIN_CHARS, all = false }) {
+export async function loadSources({ sources, minWords = MIN_WORDS, minChars = MIN_CHARS, all = false }: ExcerptOptions): Promise<LoadedSources> {
   if (!Array.isArray(sources) || sources.length === 0 || sources.some((source) => typeof source !== 'string' || source.trim() === '')) throw new Error('a source path is empty (nothing to compare with)');
   const ownPhrases = (await readFile(new URL('./excerpts-own-phrases.txt', import.meta.url), 'utf8')).split('\n').filter((line) => line.trim() !== '' && !line.startsWith('#'));
-  const excerpts = new Set();
-  const perSource = [];
+  const excerpts = new Set<string>();
+  const perSource: LoadedSources['perSource'] = [];
   let sourceFiles = 0;
   for (const [position, source] of sources.entries()) {
     const files = await collect(source, (name) => /\.md$/i.test(name));
     if (files.length === 0) throw new Error(`source ${position + 1} holds no Markdown file (nothing to compare with)`);
-    const own = new Set();
+    const own = new Set<string>();
     for (const file of files) { sourceFiles += 1; for (const excerpt of extractExcerpts(await readFile(file, 'utf8'), { all })) own.add(excerpt); }
     // The usable windows of this source alone: the same index as the one built over all sources, so what is counted here is what can be found later.
     const alone = buildIndex([...own], { minWords, minChars, ownPhrases });
@@ -55,9 +79,9 @@ export async function loadSources({ sources, minWords = MIN_WORDS, minChars = MI
 }
 
 /** Compares the public tree with the sources; returns the findings (paths and lengths only). */
-export async function checkExcerpts({ sources, tree, minWords = MIN_WORDS, minChars = MIN_CHARS, all = false }) {
+export async function checkExcerpts({ sources, tree, minWords = MIN_WORDS, minChars = MIN_CHARS, all = false }: ExcerptOptions & { readonly tree: string }): Promise<ExcerptReport> {
   const { index, excerpts, perSource, sourceFiles } = await loadSources({ sources, minWords, minChars, all });
-  const findings = [];
+  const findings: ExcerptReport['findings'] = [];
   const files = await collect(tree, (name) => TEXT.test(name));
   if (files.length === 0) throw new Error('the public tree holds no text file (nothing was compared)');
   for (const file of files) {
@@ -68,12 +92,13 @@ export async function checkExcerpts({ sources, tree, minWords = MIN_WORDS, minCh
 }
 
 /** Message safe to print: a file-system error carries the private path of the source, so only its code is kept. */
-export function safeError(error) {
-  return typeof error.code === 'string' ? `a source or the tree cannot be read (${error.code})` : error.message;
+export function safeError(error: unknown): string {
+  // The errors that reach this point are thrown by the file system or by this module, so they have the shape of an error with an optional code.
+  return typeof (error as NodeJS.ErrnoException).code === 'string' ? `a source or the tree cannot be read (${(error as NodeJS.ErrnoException).code})` : (error as NodeJS.ErrnoException).message;
 }
 
-async function main(argv) {
-  const sources = [];
+async function main(argv: readonly string[]): Promise<number> {
+  const sources: string[] = [];
   let tree = fileURLToPath(new URL('../', import.meta.url));
   let minWords = MIN_WORDS, minChars = MIN_CHARS;
   let all = false;
@@ -88,7 +113,7 @@ async function main(argv) {
     else { process.stderr.write(`${USAGE}\n`); return 2; }
   }
   if (sources.length === 0) { process.stderr.write(`the detector needs a local source\n${USAGE}\n`); return 2; }
-  let result;
+  let result: ExcerptReport;
   try { result = await checkExcerpts({ sources, tree, minWords, minChars, all }); } catch (error) {
     process.stderr.write(`${safeError(error)}\n`);
     return 2;

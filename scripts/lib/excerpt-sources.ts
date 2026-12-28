@@ -2,21 +2,20 @@
 // A path may contain any character of the platform (the path-list separator `;`/`:` included), so no separator-joined list is used.
 export const SOURCES_ENV = 'PARSECNET_EXCERPT_SOURCES';
 
-/** @param {string[]} sources @returns {string} */
-export function encodeSources(sources) {
+export function encodeSources(sources: unknown): string {
   assertSources(sources);
   return JSON.stringify(sources);
 }
 
-/** @param {string} text the value of the variable @returns {string[]} */
-export function decodeSources(text) {
-  let sources;
+/** @param text the value of the variable */
+export function decodeSources(text: string): string[] {
+  let sources: unknown;
   try { sources = JSON.parse(text); } catch { throw new Error(`${SOURCES_ENV} is not a JSON array of paths`); }
   assertSources(sources);
   return sources;
 }
 
-function assertSources(sources) {
+function assertSources(sources: unknown): asserts sources is string[] {
   if (!Array.isArray(sources) || sources.length === 0) throw new Error('no local source is given (nothing to compare with)');
   if (sources.some((source) => typeof source !== 'string' || source.trim() === '')) throw new Error('a source path is empty (nothing to compare with)');
 }

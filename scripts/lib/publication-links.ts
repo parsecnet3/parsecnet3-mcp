@@ -13,14 +13,11 @@ export const CI_BADGE = `[![CI](${CI_BADGE_URL})](${CI_PAGE_URL})`;
 /** The only addresses under github.com/parsecnet3 that a public text may hold; any other form of them (scheme, case, a trailing slash, another path or repository) is an error. */
 export const APPROVED_URLS = Object.freeze([REPOSITORY_URL, BUGS_URL, HOMEPAGE_URL, ADVISORY_URL, DISCUSSIONS_URL, CI_PAGE_URL, CI_BADGE_URL]);
 
-const sameKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join() === [...keys].sort().join();
+const sameKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join() === [...keys].sort().join();
 
-/**
- * Problems with `repository`, `bugs` and `homepage`: each must be present and equal to the approved value exactly (no other form, no extra keys, no trailing space).
- * @returns {string[]}
- */
-export function packageLinkProblems(pkg) {
-  const problems = [];
+/** Problems with `repository`, `bugs` and `homepage`: each must be present and equal to the approved value exactly (no other form, no extra keys, no trailing space). */
+export function packageLinkProblems(pkg: Readonly<Record<string, unknown>>): string[] {
+  const problems: string[] = [];
   const { repository, bugs, homepage } = pkg;
   if (!sameKeys(repository, ['type', 'url']) || repository.type !== 'git' || repository.url !== REPOSITORY_URL) problems.push(`package.json: "repository" must be exactly { "type": "git", "url": "${REPOSITORY_URL}" }`);
   if (!sameKeys(bugs, ['url']) || bugs.url !== BUGS_URL) problems.push(`package.json: "bugs" must be exactly { "url": "${BUGS_URL}" }`);
@@ -30,7 +27,7 @@ export function packageLinkProblems(pkg) {
 
 // An address that names the organisation, with or without a scheme and in any letter case; it ends at a space, a quote or a closing bracket of Markdown, HTML or YAML.
 const ORG_ADDRESS = /(?:(?:git\+)?https?:\/\/)?(?:www\.)?github\.com\/parsecnet3[^\s)\]>"'`<,;]*/gi;
-const addressesIn = (text) => [...text.matchAll(ORG_ADDRESS)].map((match) => match[0].replace(/[.:!?]+$/, ''));
+const addressesIn = (text: string): string[] => [...text.matchAll(ORG_ADDRESS)].map((match) => match[0].replace(/[.:!?]+$/, ''));
 const CODE_AREAS = new Set(['src', 'test', 'acceptance', 'scripts', 'contracts', 'data']);
 /** The heading that opens the Russian part of a bilingual page. */
 const RUSSIAN_PART = '\n## Русский';
@@ -42,19 +39,19 @@ const LOCALIZED = Object.freeze({
 });
 const CONFIG_PATH = '.github/ISSUE_TEMPLATE/config.yml';
 
-const blank = (text) => text.replace(/[^\n]/g, ' ');
+const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
 /** The text a reader sees as markup: HTML comments, fenced code blocks and code spans are blanked out (line numbers and offsets stay), so a link in them is not a link. */
-export function visibleMarkup(text) {
+export function visibleMarkup(text: string): string {
   const lines = text.replace(/<!--[\s\S]*?-->/g, blank).split('\n');
-  let fence = null;
+  let fence: string | null = null;
   const kept = lines.map((line) => {
     const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fence === null) {
       if (mark === null) return line;
-      fence = mark[1];
+      fence = mark[1] as string;   // the group is not optional: a match always holds it
       return blank(line);
     }
-    if (mark !== null && mark[1][0] === fence[0] && mark[1].length >= fence.length && /^ {0,3}[`~]+\s*$/.test(line)) fence = null;
+    if (mark !== null && (mark[1] as string)[0] === fence[0] && (mark[1] as string).length >= fence.length && /^ {0,3}[`~]+\s*$/.test(line)) fence = null;
     return blank(line);
   });
   return kept.join('\n').replace(/(`+)[^`]*?\1/g, blank);
@@ -62,37 +59,37 @@ export function visibleMarkup(text) {
 
 /**
  * The targets of the links of a Markdown or HTML text: `[text](target)` and images, `<scheme:autolink>`, reference definitions `[label]: target`, and `href`/`src` attributes.
- * @returns {{ target: string, line: number }[]}
  */
-export function linkTargets(text) {
+export function linkTargets(text: string): Array<{ target: string; line: number }> {
   const clean = visibleMarkup(text);
-  const found = [];
-  const add = (target, index) => found.push({ target, line: clean.slice(0, index).split('\n').length });
-  for (const match of clean.matchAll(/\]\(\s*(?:<([^>\n]*)>|([^\s)]*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g)) add(match[1] ?? match[2], match.index);
-  for (const match of clean.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]*)>/gi)) add(match[1], match.index);
-  for (const match of clean.matchAll(/^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]*)>|(\S+))/gm)) add(match[1] ?? match[2], match.index);
-  for (const match of clean.matchAll(/\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(match[1] ?? match[2] ?? match[3], match.index);
+  const found: Array<{ target: string; line: number }> = [];
+  const add = (target: string, index: number): number => found.push({ target, line: clean.slice(0, index).split('\n').length });
+  // In each pattern one of the groups is always set (the alternatives of a link target), so the target is a string.
+  for (const match of clean.matchAll(/\]\(\s*(?:<([^>\n]*)>|([^\s)]*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g)) add((match[1] ?? match[2]) as string, match.index);
+  for (const match of clean.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]*)>/gi)) add(match[1] as string, match.index);
+  for (const match of clean.matchAll(/^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^>\n]*)>|(\S+))/gm)) add((match[1] ?? match[2]) as string, match.index);
+  for (const match of clean.matchAll(/\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add((match[1] ?? match[2] ?? match[3]) as string, match.index);
   return found;
 }
 
-const decoded = (value) => { try { return decodeURIComponent(value); } catch { return value; } };
+const decoded = (value: string): string => { try { return decodeURIComponent(value); } catch { return value; } };
 
 // The format of the issue chooser, narrow on purpose: two top-level keys and a list of items with the keys name, url, about; keys and values may be bare or quoted; anything else is refused.
 const CONFIG_KEY_VALUE = /^(?:"([^"\\]*)"|'([^']*)'|([A-Za-z_][\w-]*))[ ]*:(?:[ ]+(.*))?$/;
-function configKeyValue(body) {
+function configKeyValue(body: string): { key: string; rest: string | undefined } | null {
   const match = CONFIG_KEY_VALUE.exec(body.trimEnd());
-  return match === null ? null : { key: match[1] ?? match[2] ?? match[3], rest: match[4] };
+  return match === null ? null : { key: (match[1] ?? match[2] ?? match[3]) as string, rest: match[4] };   // one of the three spellings of the key always matches
 }
 /** A single-line YAML scalar (bare, 'single' or "double" quoted, with an optional trailing comment) as a string, or null when the form is not recognised. */
-function configScalar(rest) {
+function configScalar(rest: string | undefined): string | null {
   if (rest === undefined) return null;
   const text = rest.trim();
   let match = /^"((?:[^"\\]|\\["\\])*)"\s*(?:#.*)?$/.exec(text);
-  if (match !== null) return match[1].replace(/\\(["\\])/g, '$1');
+  if (match !== null) return (match[1] as string).replace(/\\(["\\])/g, '$1');
   match = /^'((?:[^']|'')*)'\s*(?:#.*)?$/.exec(text);
-  if (match !== null) return match[1].replaceAll("''", "'");
+  if (match !== null) return (match[1] as string).replaceAll("''", "'");
   match = /^(.*?)(?:\s+#.*)?$/.exec(text);
-  const value = match[1];
+  const value = (match as RegExpExecArray)[1] as string;   // this pattern matches every line, and its group is not optional
   if (value === '' || /^[[\]{}&*!|>%@`'"#,?]/.test(value) || /:(?:\s|$)/.test(value) || /^-(?:\s|$)/.test(value)) return null;
   return value;
 }
@@ -100,19 +97,19 @@ function configScalar(rest) {
  * The issue chooser as data: `{ blank: <value of blank_issues_enabled or null>, contacts: [{ name, url, about }], errors: string[] }`. Quoted and bare keys are read alike; a tab, a flow
  * collection, an anchor, a block scalar, an unknown key, a duplicate key, a wrong indentation or any other unrecognised line is an error, never skipped.
  */
-export function parseIssueConfig(text) {
-  const errors = [];
-  const top = new Set();
-  const contacts = [];
-  let blankIssues = null;
+export function parseIssueConfig(text: string): { blank: string | null; contacts: Array<Record<string, string>>; errors: string[] } {
+  const errors: string[] = [];
+  const top = new Set<string>();
+  const contacts: Array<Record<string, string>> = [];
+  let blankIssues: string | null = null;
   let inList = false;
-  let dashIndent = null;
-  let current = null;
+  let dashIndent: number | null = null;
+  let current: Record<string, string> | null = null;
   text.split('\n').forEach((raw, index) => {
     const at = `line ${index + 1}`;
     if (/^\s*(?:#.*)?$/.test(raw)) return;
     if (raw.includes('\t')) { errors.push(`${at}: a tab`); return; }
-    const indent = /^ */.exec(raw)[0].length;
+    const indent = (/^ */.exec(raw) as RegExpExecArray)[0].length;   // the pattern matches every line
     let body = raw.slice(indent);
     if (indent === 0) {
       inList = false;
@@ -138,7 +135,8 @@ export function parseIssueConfig(text) {
       if (body.startsWith(' ')) { errors.push(`${at}: extra space after the dash`); return; }
       current = {};
       contacts.push(current);
-    } else if (current === null || indent !== dashIndent + 2) { errors.push(`${at}: unexpected indentation`); return; }
+    // `current` is set only after a list item set `dashIndent`, so the cast below holds whenever the right side of `||` runs.
+    } else if (current === null || indent !== (dashIndent as number) + 2) { errors.push(`${at}: unexpected indentation`); return; }
     else if (body.startsWith('-')) { errors.push(`${at}: unrecognised line`); return; }
     if (current === null) return;
     const pair = configKeyValue(body);
@@ -159,13 +157,12 @@ export function parseIssueConfig(text) {
  * address is the TARGET of a link in the English AND in the Russian part of the security policy, the contribution guide and the support page (the guide and the page also link
  * Discussions); the issue chooser is read as a structure and holds exactly the two contact links; both READMEs carry the CI badge. `files` are the paths of the tree, `read(path)`
  * returns a text.
- * @returns {Promise<string[]>}
  */
-export async function publicationLinkProblems(files, read) {
-  const problems = [];
+export async function publicationLinkProblems(files: readonly string[], read: (path: string) => Promise<string>): Promise<string[]> {
+  const problems: string[] = [];
   const org = new RegExp(ORG_ADDRESS.source, 'i');
   for (const path of files) {
-    if (!isTextPath(path) || CODE_AREAS.has(path.split('/')[0])) continue;
+    if (!isTextPath(path) || CODE_AREAS.has(path.split('/')[0] as string)) continue;   // `split` always returns a first element
     const text = await read(path);
     text.split('\n').forEach((line, index) => {
       for (const address of addressesIn(line)) if (!APPROVED_URLS.includes(address)) problems.push(`${path}:${index + 1}: address ${address} is not one of the approved repository addresses`);
@@ -174,7 +171,7 @@ export async function publicationLinkProblems(files, read) {
       if ((org.test(target) || org.test(decoded(target))) && !APPROVED_URLS.includes(target)) problems.push(`${path}:${line}: link target ${target} is not one of the approved repository addresses`);
     }
   }
-  const text = {};
+  const text: Record<string, string> = {};
   for (const path of [...Object.keys(LOCALIZED), CONFIG_PATH, 'README.md', 'README.ru.md']) {
     if (!files.includes(path)) { problems.push(`${path}: missing`); continue; }
     text[path] = await read(path);
@@ -183,7 +180,7 @@ export async function publicationLinkProblems(files, read) {
     if (text[path] === undefined) continue;
     const split = text[path].indexOf(RUSSIAN_PART);
     if (split < 0) { problems.push(`${path}: no Russian part (heading "## Русский")`); continue; }
-    for (const [language, part] of [['English', text[path].slice(0, split)], ['Russian', text[path].slice(split)]]) {
+    for (const [language, part] of [['English', text[path].slice(0, split)], ['Russian', text[path].slice(split)]] as const) {
       const targets = linkTargets(part).map((link) => link.target);
       for (const url of required) if (!targets.includes(url)) problems.push(`${path}: the ${language} part must hold the address ${url} as the target of a link`);
     }

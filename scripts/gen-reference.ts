@@ -12,18 +12,78 @@ import { resolve, sep } from 'node:path';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 import { LANGS, loadNotes, loadVerification } from './lib/data-files.ts';
+import type { Lang, NoteEntry, VerificationEntry, VerificationStatus } from './lib/data-files.ts';
+import type { Effect, Operation, Paging, Registry, RegistryEntry, RefKind, ResultPolicy, Revision, Risk, RootKind, SessionClass, ToolAnnotations } from '../contracts/kernel.d.mts';
 
 const ROOT = new URL('../', import.meta.url);
-const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const code = (value) => `\`${value}\``;
-const codes = (list) => (list.length === 0 ? '—' : list.map(code).join(', '));
-const cell = (value) => String(value).replaceAll('|', '\\|');
-const table = (header, rows) => [`| ${header.join(' | ')} |`, `|${header.map(() => '---').join('|')}|`, ...rows.map((row) => `| ${row.map(cell).join(' | ')} |`)];
-const list = (items) => items.map((item) => `- ${item}`);
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const code = (value: unknown): string => `\`${value}\``;
+const codes = (list: readonly string[]): string => (list.length === 0 ? '—' : list.map(code).join(', '));
+const cell = (value: unknown): string => String(value).replaceAll('|', '\\|');
+const table = (header: readonly string[], rows: ReadonlyArray<readonly string[]>): string[] => [`| ${header.join(' | ')} |`, `|${header.map(() => '---').join('|')}|`, ...rows.map((row) => `| ${row.map(cell).join(' | ')} |`)];
+const list = (items: readonly string[]): string[] => items.map((item) => `- ${item}`);
 
-/** UI texts of the cards. Both languages have the same structure: seven sections, the same tables. */
-export const DICTIONARY = Object.freeze({
-  en: Object.freeze({
+/**
+ * The part of a JSON schema of an operation that the cards read. The schemas are built by `defineOperation` from the declaration, and these are the keys it writes;
+ * the contract types a schema as a plain JSON object, so a schema is viewed through this type where it is read.
+ */
+type SchemaNode = {
+  readonly $ref?: string;
+  readonly $defs?: Readonly<Record<string, SchemaNode>>;
+  readonly oneOf?: readonly SchemaNode[];
+  readonly type?: string;
+  readonly items?: SchemaNode;
+  readonly format?: string;
+  readonly pattern?: unknown;
+  readonly enum?: unknown;
+  readonly required?: readonly string[];
+  readonly properties?: Readonly<Record<string, SchemaNode>>;
+};
+
+/** The texts of the cards in one language. Both languages have the same structure: seven sections, the same tables. */
+export interface ReferenceText {
+  readonly title: (name: string, stem: string) => string;
+  readonly sections: Readonly<Record<'overview' | 'metadata' | 'parameters' | 'result' | 'risk' | 'verification' | 'enable', string>>;
+  readonly generated: string;
+  readonly metaHeader: readonly string[];
+  readonly meta: Readonly<Record<'operation' | 'risk' | 'domain' | 'data' | 'effect' | 'session' | 'changes' | 'receipt' | 'paging' | 'action' | 'annotations' | 'refs' | 'deps' | 'lifecycle', string>>;
+  readonly riskLabelNote: string;
+  readonly riskGloss: Readonly<Record<Risk, string>>;
+  readonly effectUnestablished: string;
+  readonly effectGloss: Readonly<Record<Effect, string>>;
+  readonly sessionGloss: Readonly<Record<SessionClass, (op: Operation) => string>>;
+  readonly changesGloss: Readonly<Record<'yes' | 'no' | 'unknown', string>>;
+  readonly receiptGloss: Readonly<Record<ResultPolicy, string>>;
+  readonly noData: string;
+  /** No text for the root kind `base64`: no operation of the registry has it (the card would show `undefined` for such an operation). */
+  readonly shapeGloss: Readonly<Partial<Record<RootKind, string>>>;
+  readonly pagingGloss: Readonly<Record<Paging, string>>;
+  readonly annotationsFormat: (a: ToolAnnotations) => string;
+  readonly actionSame: (uri: string) => string;
+  readonly actionDiff: (a: string, b: string) => string;
+  readonly lifecycle: Readonly<Record<'open' | 'close' | 'consume' | 'touch', (kind: string) => string>>;
+  readonly paramHeader: readonly string[];
+  readonly yes: string;
+  readonly no: string;
+  readonly none: string;
+  readonly types: Readonly<Record<'string' | 'integer' | 'number' | 'boolean' | 'object' | 'any' | 'guid' | 'base64' | 'or' | 'nullable', string>>
+    & { readonly arrayOf: (item: string) => string; readonly record: (name: string) => string; readonly poly: (name: string) => string; readonly enumOf: (values: string) => string };
+  readonly refNotes: { readonly sessionOptional: (openers: string) => string; readonly sessionRequired: (openers: string) => string; readonly child: (openers: string) => string; readonly generic: string };
+  readonly cursor: string;
+  readonly structured: string;
+  readonly resultTexts: Readonly<Record<'baseResult' | 'absentOk' | 'absentReceipt' | 'value' | 'valueRequired' | 'valueEffect' | 'emptyReceipt' | 'continueCode' | 'damagedEffect' | 'damagedRead'
+    | 'refusalFrameKeeps' | 'refusalFrameFails' | 'refusalUnsafeKeeps' | 'refusalUnsafeFails' | 'pagedLocal' | 'outcomes', string>>
+    & { readonly damagedBaseEffect: (requiredValue: boolean, opener: boolean) => string; readonly damagedBaseRead: (requiredValue: boolean, opener: boolean) => string; readonly shape: (gloss: string | undefined) => string };
+  readonly riskTexts: Readonly<Record<Risk | 'writeUnestablished', readonly string[]>>;
+  readonly effectTexts: Readonly<Partial<Record<Effect, string>>>;
+  readonly riskCommon: Readonly<Record<'noRetry' | 'rights' | 'changesYes' | 'changesNo' | 'changesUnknown' | 'notesTitle', string>>;
+  readonly verificationTexts: { readonly status: (status: string) => string; readonly gloss: Readonly<Record<VerificationStatus, string>>; readonly reason: (text: string) => string; readonly scope: string };
+  readonly enableTexts: { readonly intro: string; readonly fragment: (name: string) => string; readonly steps: (op: Operation) => string[] };
+}
+
+/** UI texts of the cards. */
+export const DICTIONARY: Readonly<Record<Lang, ReferenceText>> = Object.freeze({
+  en: Object.freeze<ReferenceText>({
     title: (name) => `# ${name}`,
     sections: Object.freeze({ overview: 'Overview', metadata: 'Metadata', parameters: 'Parameters', result: 'Result', risk: 'Risk and effects', verification: 'Verification', enable: 'How to enable' }),
     generated: 'This card is generated from the operation declaration, the pinned selector revision and the data files of the repository (`scripts/gen-reference.ts`). Names, types and obligations of arguments are those of the declaration.',
@@ -33,7 +93,7 @@ export const DICTIONARY = Object.freeze({
     riskGloss: Object.freeze({ read: 'reads data', session: 'session and reference management', write: 'changes business data', security: 'affects access control, identifiers or where data is sent', destructive: 'deletes data or ends objects', hardware: 'sends a command to equipment' }),
     effectUnestablished: 'declared as a write as a precaution; changing business data is not established',
     effectGloss: Object.freeze({ read: 'reads', write: 'writes business data', security_write: 'writes access-related data', destructive: 'deletes or irreversibly changes data', hardware: 'sends a command to equipment', resource_open: 'opens a service resource and returns a reference', resource_close: 'closes a service resource', session_touch: 'extends the operator session', credential_issue: 'issues a credential-like value' }),
-    sessionGloss: Object.freeze({
+    sessionGloss: Object.freeze<ReferenceText['sessionGloss']>({
       S0: (op) => (op.lifecycle?.action === 'open' ? 'no ready session is needed; the call opens an operator session' : 'no ready session is needed; the call takes no operator session'),
       S1: () => '`sessionRef` is optional; without it the server can sign in internally and close the session after the call when the settings allow it',
       S2: (op) => `explicit references are required: ${codes(op.refs.map((ref) => ref.arg))}`,
@@ -52,16 +112,16 @@ export const DICTIONARY = Object.freeze({
     annotationsFormat: (a) => `${code(`readOnlyHint: ${a.readOnlyHint}`)}, ${code(`idempotentHint: ${a.idempotentHint}`)}, ${code(`destructiveHint: ${a.destructiveHint}`)}, ${code(`openWorldHint: ${a.openWorldHint}`)}`,
     actionSame: (uri) => `${code(uri)} (SOAP 1.1 and 1.2)`,
     actionDiff: (a, b) => `SOAP 1.1: ${code(a)}; SOAP 1.2: ${code(b)}`,
-    lifecycle: Object.freeze({
+    lifecycle: Object.freeze<ReferenceText['lifecycle']>({
       open: (kind) => `opens a ${code(kind)} reference`, close: (kind) => `closes a ${code(kind)} reference`, consume: (kind) => `consumes a ${code(kind)} reference after a confirmed receipt`, touch: (kind) => `extends a ${code(kind)} reference`,
     }),
     paramHeader: ['Argument', 'Type', 'Required', 'Notes'],
     yes: 'yes', no: 'no', none: 'The operation takes no arguments.',
-    types: Object.freeze({
+    types: Object.freeze<ReferenceText['types']>({
       string: 'string', integer: 'integer', number: 'number', boolean: 'boolean', object: 'object', any: 'any JSON value', guid: 'GUID string', base64: 'Base64 string', or: 'or', nullable: 'or null',
       arrayOf: (item) => `array of ${item}`, record: (name) => `object ${code(name)}`, poly: (name) => `object ${code(name)} or a derived type (with \`$type\`)`, enumOf: (values) => `string, one of ${values}`,
     }),
-    refNotes: Object.freeze({
+    refNotes: Object.freeze<ReferenceText['refNotes']>({
       sessionOptional: (openers) => `Optional. An opaque session reference from ${openers}. Without it an internal sign-in is used only when the settings allow it (\`"internal-session": "allow"\`). A supplied but invalid reference is not replaced by a sign-in.`,
       sessionRequired: (openers) => `Required. An opaque session reference from ${openers}.`,
       child: (openers) => `Required. An opaque reference returned by ${openers}; it belongs to the session that opened it.`,
@@ -69,7 +129,7 @@ export const DICTIONARY = Object.freeze({
     }),
     cursor: 'Continuation cursor of a result delivered in pages. Use it alone, without other arguments; it is valid for this process only.',
     structured: 'Structure as declared by the SDK type; the exact schema is in `tools/list`.',
-    resultTexts: Object.freeze({
+    resultTexts: Object.freeze<ReferenceText['resultTexts']>({
       baseResult: 'The service answers with a `BaseResult` or a type derived from it. `Result` equal to `0` is a success receipt; any other value is a rejection by the service, returned with `isError: true` and `mcp.outcome: "rejected"`. `ErrorMessage` is shown according to `service-messages` of the settings.',
       absentOk: 'A missing result element is not an error: `data` is omitted and the answer is marked `mcp.dataState: "absent"`.',
       absentReceipt: 'A missing result element is not a success: the answer has `isError: true`, `mcp.dataState: "absent"`, `mcp.outcome: "unknown"`, the warning `receipt_absent` and no `data`. Check the state on the service before repeating the call.',
@@ -115,13 +175,13 @@ export const DICTIONARY = Object.freeze({
       changesUnknown: 'Whether the operation changes business data is not established.',
       notesTitle: 'Notes on this operation:',
     }),
-    verificationTexts: Object.freeze({
+    verificationTexts: Object.freeze<ReferenceText['verificationTexts']>({
       status: (status) => `Status: ${code(status)}.`,
       gloss: Object.freeze({ confirmed: 'The operation was exercised on the laboratory installation, on both SOAP versions, in the scenarios described in the verification report.', conditional: 'The operation was exercised only partly; the reason is below.', not_called: 'The operation was not called in the laboratory run.' }),
       reason: (text) => `Reason: ${text}`,
       scope: 'A status describes the laboratory run, not other installations, arguments, permissions or controller states; see [what was verified](../verification.md).',
     }),
-    enableTexts: Object.freeze({
+    enableTexts: Object.freeze<ReferenceText['enableTexts']>({
       intro: 'Nothing is selected by default. To make this operation available, name it in the settings file:',
       fragment: (name) => `\`\`\`json\n{\n  "allow-rule": ["name:${name}"]\n}\n\`\`\``,
       steps: (op) => [
@@ -132,7 +192,7 @@ export const DICTIONARY = Object.freeze({
       ],
     }),
   }),
-  ru: Object.freeze({
+  ru: Object.freeze<ReferenceText>({
     title: (name, stem) => `# ${name} — ${stem}`,
     sections: Object.freeze({ overview: 'Назначение', metadata: 'Метаданные', parameters: 'Параметры', result: 'Результат', risk: 'Риски и последствия', verification: 'Проверка', enable: 'Как включить' }),
     generated: 'Справочник создан из декларации операции, закреплённой редакции селекторов и файлов данных репозитория (`scripts/gen-reference.ts`). Имена, типы и обязательность аргументов — по декларации.',
@@ -142,7 +202,7 @@ export const DICTIONARY = Object.freeze({
     riskGloss: Object.freeze({ read: 'читает данные', session: 'управление сеансом и ссылками', write: 'изменяет бизнес-данные', security: 'влияет на управление доступом, идентификаторы или адресата данных', destructive: 'удаляет данные или завершает объекты', hardware: 'посылает команду оборудованию' }),
     effectUnestablished: 'объявлена записью на всякий случай; изменение бизнес-данных не установлено',
     effectGloss: Object.freeze({ read: 'читает', write: 'записывает бизнес-данные', security_write: 'записывает данные, связанные с доступом', destructive: 'удаляет или необратимо изменяет данные', hardware: 'посылает команду оборудованию', resource_open: 'открывает ресурс службы и возвращает ссылку', resource_close: 'закрывает ресурс службы', session_touch: 'продлевает операторский сеанс', credential_issue: 'выдаёт значение, работающее как реквизит' }),
-    sessionGloss: Object.freeze({
+    sessionGloss: Object.freeze<ReferenceText['sessionGloss']>({
       S0: (op) => (op.lifecycle?.action === 'open' ? 'готовый сеанс не нужен; вызов открывает операторский сеанс' : 'готовый сеанс не нужен; вызов не принимает операторский сеанс'),
       S1: () => '`sessionRef` необязателен; без него сервер может войти внутренне и закрыть сеанс после вызова, если это разрешено настройками',
       S2: (op) => `обязательны явные ссылки: ${codes(op.refs.map((ref) => ref.arg))}`,
@@ -161,16 +221,16 @@ export const DICTIONARY = Object.freeze({
     annotationsFormat: (a) => `${code(`readOnlyHint: ${a.readOnlyHint}`)}, ${code(`idempotentHint: ${a.idempotentHint}`)}, ${code(`destructiveHint: ${a.destructiveHint}`)}, ${code(`openWorldHint: ${a.openWorldHint}`)}`,
     actionSame: (uri) => `${code(uri)} (SOAP 1.1 и 1.2)`,
     actionDiff: (a, b) => `SOAP 1.1: ${code(a)}; SOAP 1.2: ${code(b)}`,
-    lifecycle: Object.freeze({
+    lifecycle: Object.freeze<ReferenceText['lifecycle']>({
       open: (kind) => `открывает ссылку ${code(kind)}`, close: (kind) => `закрывает ссылку ${code(kind)}`, consume: (kind) => `расходует ссылку ${code(kind)} после подтверждённой квитанции`, touch: (kind) => `продлевает ссылку ${code(kind)}`,
     }),
     paramHeader: ['Аргумент', 'Тип', 'Обязателен', 'Примечание'],
     yes: 'да', no: 'нет', none: 'Операция не принимает аргументов.',
-    types: Object.freeze({
+    types: Object.freeze<ReferenceText['types']>({
       string: 'строка', integer: 'целое число', number: 'число', boolean: 'логическое значение', object: 'объект', any: 'любое значение JSON', guid: 'строка GUID', base64: 'строка Base64', or: 'или', nullable: 'или null',
       arrayOf: (item) => `массив: ${item}`, record: (name) => `объект ${code(name)}`, poly: (name) => `объект ${code(name)} или производный тип (с \`$type\`)`, enumOf: (values) => `строка, одно из: ${values}`,
     }),
-    refNotes: Object.freeze({
+    refNotes: Object.freeze<ReferenceText['refNotes']>({
       sessionOptional: (openers) => `Необязательна. Непрозрачная ссылка сеанса от ${openers}. Без неё внутренний вход применяется только если это разрешено настройками (\`"internal-session": "allow"\`). Переданная, но недействительная ссылка входом не заменяется.`,
       sessionRequired: (openers) => `Обязательна. Непрозрачная ссылка сеанса от ${openers}.`,
       child: (openers) => `Обязательна. Непрозрачная ссылка, возвращённая ${openers}; она принадлежит открывшему её сеансу.`,
@@ -178,7 +238,7 @@ export const DICTIONARY = Object.freeze({
     }),
     cursor: 'Курсор продолжения результата, выдаваемого страницами. Передавайте его один, без других аргументов; он действителен только в этом процессе.',
     structured: 'Структура — по типу SDK; точная схема — в `tools/list`.',
-    resultTexts: Object.freeze({
+    resultTexts: Object.freeze<ReferenceText['resultTexts']>({
       baseResult: 'Служба отвечает `BaseResult` или производным типом. `Result`, равный `0`, — квитанция об успехе; любое другое значение — отказ службы, он возвращается с `isError: true` и `mcp.outcome: "rejected"`. `ErrorMessage` показывается по настройке `service-messages`.',
       absentOk: 'Отсутствие элемента результата не ошибка: `data` опускается, а ответ помечается `mcp.dataState: "absent"`.',
       absentReceipt: 'Отсутствие элемента результата не считается успехом: ответ приходит с `isError: true`, `mcp.dataState: "absent"`, `mcp.outcome: "unknown"`, предупреждением `receipt_absent` и без `data`. Перед повтором проверьте состояние на службе.',
@@ -222,13 +282,13 @@ export const DICTIONARY = Object.freeze({
       changesUnknown: 'Изменяет ли операция бизнес-данные, не установлено.',
       notesTitle: 'Заметки об операции:',
     }),
-    verificationTexts: Object.freeze({
+    verificationTexts: Object.freeze<ReferenceText['verificationTexts']>({
       status: (status) => `Статус: ${code(status)}.`,
       gloss: Object.freeze({ confirmed: 'Операцию вызывали на лабораторной установке, на обеих версиях SOAP, в сценариях из отчёта о проверке.', conditional: 'Операцию проверили лишь частично; причина — ниже.', not_called: 'Операцию в лабораторном прогоне не вызывали.' }),
       reason: (text) => `Причина: ${text}`,
       scope: 'Статус описывает лабораторный прогон, а не другие установки, аргументы, права и состояния контроллеров; см. [что проверено](../verification.md).',
     }),
-    enableTexts: Object.freeze({
+    enableTexts: Object.freeze<ReferenceText['enableTexts']>({
       intro: 'По умолчанию не выбрано ничего. Чтобы операция стала доступной, назовите её в файле настроек:',
       fragment: (name) => `\`\`\`json\n{\n  "allow-rule": ["name:${name}"]\n}\n\`\`\``,
       steps: (op) => [
@@ -242,22 +302,22 @@ export const DICTIONARY = Object.freeze({
 });
 
 /** Names of the operations that open a reference of the given kind (by the declared lifecycle). */
-export function openersByKind(registry) {
-  const map = new Map();
+export function openersByKind(registry: Registry): Map<RefKind, string[]> {
+  const map = new Map<RefKind, string[]>();
   for (const { name, operation } of registry) {
     if (operation?.lifecycle?.action !== 'open') continue;
     if (!map.has(operation.lifecycle.kind)) map.set(operation.lifecycle.kind, []);
-    map.get(operation.lifecycle.kind).push(name);
+    (map.get(operation.lifecycle.kind) as string[]).push(name);   // set just above
   }
   for (const names of map.values()) names.sort(compare);
   return map;
 }
 
-function typeText(text, schema, defs) {
+function typeText(text: ReferenceText, schema: SchemaNode | null | undefined, defs: Readonly<Record<string, SchemaNode>>): string {
   const t = text.types;
   if (schema === undefined || schema === null || Object.keys(schema).length === 0) return t.any;
   if (schema.$ref !== undefined) {
-    const raw = decodeURIComponent(schema.$ref.split('/').pop());
+    const raw = decodeURIComponent(schema.$ref.split('/').pop() as string);   // `split` always yields an element
     const name = raw.replace(/__\d+$/, '');
     const base = name.replace(/\$(any|derived)$/, '');
     const def = defs[raw];
@@ -287,14 +347,14 @@ function typeText(text, schema, defs) {
 }
 
 /** Rows of the parameter table: the public input schema of the bound operation (the main branch; `mcpCursor` of a paged result is added as its own row). */
-export function parameterRows(text, operation, openers) {
-  const schema = operation.inputSchema;
+export function parameterRows(text: ReferenceText, operation: Operation, openers: ReadonlyMap<RefKind, readonly string[]>): string[][] {
+  const schema = operation.inputSchema as SchemaNode;
   const defs = schema.$defs ?? {};
   const branches = schema.oneOf ?? [schema];
-  const main = branches.find((branch) => !(branch.required ?? []).includes('mcpCursor')) ?? branches[0];
-  const refByArg = new Map(operation.refs.map((ref) => [ref.arg, ref]));
+  const main = (branches.find((branch) => !(branch.required ?? []).includes('mcpCursor')) ?? branches[0]) as SchemaNode;   // a schema has at least one branch
+  const refByArg = new Map(operation.refs.map((ref) => [ref.arg, ref] as const));
   const required = new Set(main.required ?? []);
-  const rows = [];
+  const rows: string[][] = [];
   for (const [arg, property] of Object.entries(main.properties ?? {})) {
     const ref = refByArg.get(arg);
     let note = '';
@@ -309,19 +369,19 @@ export function parameterRows(text, operation, openers) {
   return rows;
 }
 
-function lifecycleText(text, operation) {
+function lifecycleText(text: ReferenceText, operation: Operation): string {
   const life = operation.lifecycle;
   if (life === undefined) return '—';
   return text.lifecycle[life.action]?.(life.kind) ?? '—';
 }
 
 /** The risk class a call belongs to by its declared effect (the selector label may say otherwise: a report opener is labelled `read`, an editing opener `write`). */
-const RISK_BY_EFFECT = Object.freeze({ read: 'read', write: 'write', security_write: 'security', credential_issue: 'security', destructive: 'destructive', hardware: 'hardware', resource_open: 'session', resource_close: 'session', session_touch: 'session' });
+const RISK_BY_EFFECT: Readonly<Record<Effect, Risk>> = Object.freeze({ read: 'read', write: 'write', security_write: 'security', credential_issue: 'security', destructive: 'destructive', hardware: 'hardware', resource_open: 'session', resource_close: 'session', session_touch: 'session' });
 
 /** True when the data of a successful answer carries a required field beyond `Result` and `ErrorMessage` (the `Value` of a GUID or session result, which a reference-opening call shows under the name of the reference): the example of the damaged-data text. */
-export function requiresValue(operation) {
-  const defs = operation.outputSchema.$defs ?? {};
-  const resolve = (schema) => (schema?.$ref === undefined ? schema : resolve(defs[schema.$ref.split('/').pop()]));
+export function requiresValue(operation: Operation): boolean {
+  const defs = (operation.outputSchema as SchemaNode).$defs ?? {};
+  const resolve = (schema: SchemaNode | undefined): SchemaNode | undefined => (schema?.$ref === undefined ? schema : resolve(defs[schema.$ref.split('/').pop() as string]));
   // `Present` is one object or a choice between the success shape and the shapes that carry an outcome (a refusal); the success shape is the one without a required `mcp.outcome`.
   const shapes = defs.Present?.oneOf ?? (defs.Present === undefined ? [] : [defs.Present]);
   const success = shapes.find((shape) => !(shape.properties?.mcp?.required ?? []).includes('outcome'));
@@ -334,9 +394,9 @@ export function requiresValue(operation) {
  * the policy of the receipt, whether the effect is a read, and which branches the schema has (a missing result element is a success with `mcp.dataState: "absent"` only where the `Absent`
  * branch exists, an unknown outcome with the warning `receipt_absent` where `AbsentReceipt` exists, and an error where the element is required).
  */
-export function resultTexts(text, operation) {
+export function resultTexts(text: ReferenceText, operation: Operation): string[] {
   const rt = text.resultTexts;
-  const branches = new Set(Object.keys(operation.outputSchema.$defs ?? {}));
+  const branches = new Set(Object.keys((operation.outputSchema as SchemaNode).$defs ?? {}));
   const significant = operation.effect !== 'read';
   const missing = branches.has('Absent') ? [rt.absentOk] : branches.has('AbsentReceipt') ? [rt.absentReceipt] : [];
   const shape = [rt.shape(text.shapeGloss[operation.rootKind])];
@@ -361,10 +421,16 @@ export function resultTexts(text, operation) {
 
 /**
  * Text of one card. Pure: the registry entry, the notes of the operation and its verification entry are injected.
- * @returns {string}
  */
-export function buildCard({ lang, entry, notes, verification, openers, revision = REVISION }) {
-  const text = DICTIONARY[lang];
+export function buildCard({ lang, entry, notes, verification, openers, revision = REVISION }: {
+  readonly lang: string;
+  readonly entry: RegistryEntry;
+  readonly notes?: NoteEntry | undefined;
+  readonly verification?: VerificationEntry | undefined;
+  readonly openers: ReadonlyMap<RefKind, readonly string[]>;
+  readonly revision?: Revision;
+}): string {
+  const text = (DICTIONARY as Readonly<Record<string, ReferenceText | undefined>>)[lang];   // `lang` comes from the command line: any string, an unknown one is refused below
   if (text === undefined) throw new Error(`Unknown language ${lang}.`);
   const { name, operation } = entry;
   if (operation === undefined) throw new Error(`${name}: no operation declaration, a card cannot be generated.`);
@@ -404,7 +470,7 @@ export function buildCard({ lang, entry, notes, verification, openers, revision 
   const params = parameterRows(text, operation, openers);
   const riskLines = [
     ...text.riskTexts[riskKey],
-    ...(text.effectTexts[operation.effect] === undefined ? [] : [text.effectTexts[operation.effect]]),
+    ...(text.effectTexts[operation.effect] === undefined ? [] : [text.effectTexts[operation.effect] as string]),
     ...(changes === 'yes' ? [text.riskCommon.changesYes] : changes === 'unknown' ? [text.riskCommon.changesUnknown] : significant ? [text.riskCommon.changesNo] : []),
     ...(significant ? [text.riskCommon.noRetry] : []),
     text.riskCommon.rights,
@@ -412,43 +478,50 @@ export function buildCard({ lang, entry, notes, verification, openers, revision 
   const vt = text.verificationTexts;
   const et = text.enableTexts;
   const lines = [
-    text.title(name, operation.titleStem ?? operation.title.replace(/ \([A-Za-z0-9]+\)$/, '')), '',
-    `## ${s.overview}`, '', notes.purpose[lang], '', text.generated, '',
+    text.title(name, operation.title.replace(/ \([A-Za-z0-9]+\)$/, '')), '',
+    // `lang` names a language of the dictionary here (an unknown one was refused above), so it is a key of the notes and of the reasons.
+    `## ${s.overview}`, '', notes.purpose[lang as Lang], '', text.generated, '',
     `## ${s.metadata}`, '', ...table(text.metaHeader, metaRows), '',
     `## ${s.parameters}`, '', ...(params.length === 0 ? [text.none] : table(text.paramHeader, params)), '',
     `## ${s.result}`, '', ...resultLines.flatMap((line) => [line, '']),
-    `## ${s.risk}`, '', ...list(riskLines), ...(notes.notes[lang].length === 0 ? [] : ['', text.riskCommon.notesTitle, '', ...list(notes.notes[lang])]), '',
-    `## ${s.verification}`, '', vt.status(verification.status), '', vt.gloss[verification.status], ...(verification.reason === undefined ? [] : ['', vt.reason(verification.reason[lang])]), '', vt.scope, '',
+    `## ${s.risk}`, '', ...list(riskLines), ...(notes.notes[lang as Lang].length === 0 ? [] : ['', text.riskCommon.notesTitle, '', ...list(notes.notes[lang as Lang])]), '',
+    `## ${s.verification}`, '', vt.status(verification.status), '', vt.gloss[verification.status], ...(verification.reason === undefined ? [] : ['', vt.reason(verification.reason[lang as Lang])]), '', vt.scope, '',
     `## ${s.enable}`, '', et.intro, '', et.fragment(name), '', ...list(et.steps(operation)), '',
   ];
   return lines.join('\n');
 }
 
 /** All cards of one language: Map name → text. Refuses when a data file does not cover the registry. */
-export function buildCards({ lang, registry = REGISTRY, notes, verification, revision = REVISION }) {
+export function buildCards({ lang, registry = REGISTRY, notes, verification, revision = REVISION }: {
+  readonly lang: string;
+  readonly registry?: Registry;
+  readonly notes: ReadonlyMap<string, NoteEntry>;
+  readonly verification: ReadonlyMap<string, VerificationEntry>;
+  readonly revision?: Revision;
+}): Map<string, string> {
   const openers = openersByKind(registry);
-  const cards = new Map();
+  const cards = new Map<string, string>();
   for (const entry of [...registry].sort((a, b) => compare(a.name, b.name))) {
     cards.set(entry.name, buildCard({ lang, entry, notes: notes.get(entry.name), verification: verification.get(entry.name), openers, revision }));
   }
   return cards;
 }
 
-export async function loadData(registry = REGISTRY, dataRoot) {
+export async function loadData(registry: Registry = REGISTRY, dataRoot?: URL): Promise<{ notes: Map<string, NoteEntry>; verification: Map<string, VerificationEntry> }> {
   const names = registry.map((entry) => entry.name);
   return { notes: await loadNotes(names, dataRoot), verification: await loadVerification(names, dataRoot) };
 }
 
 // `resolve` drops a trailing separator, so the separator is always put back after it: "dir" and "dir/" name the same directory and give the same URL.
-export const asDirUrl = (path) => { const dir = resolve(path); return pathToFileURL(dir.endsWith(sep) ? dir : `${dir}${sep}`); };
+export const asDirUrl = (path: string): URL => { const dir = resolve(path); return pathToFileURL(dir.endsWith(sep) ? dir : `${dir}${sep}`); };
 
-async function main(argv) {
-  let mode = null, languages = [...LANGS], dataRoot, docsRoot = new URL('docs/', ROOT);
+async function main(argv: readonly string[]): Promise<void> {
+  let mode: string | null = null, languages: string[] = [...LANGS], dataRoot: URL | undefined, docsRoot = new URL('docs/', ROOT);
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = argv[i] as string;   // the loop bound keeps `i` inside `argv`
     if (arg === '--check' || arg === '--write') { if (mode !== null && mode !== arg) throw new Error('Use either --check or --write.'); mode = arg; } else if (arg === '--lang') {
       const value = argv[i += 1];
-      if (value === 'all') languages = [...LANGS]; else if (LANGS.includes(value)) languages = [value]; else throw new Error('--lang expects en, ru or all.');
+      if (value === 'all') languages = [...LANGS]; else if (value !== undefined && (LANGS as readonly string[]).includes(value)) languages = [value]; else throw new Error('--lang expects en, ru or all.');
     } else if (arg.startsWith('--data-root=') && arg.length > 12) dataRoot = asDirUrl(arg.slice(12));
     else if (arg.startsWith('--docs-root=') && arg.length > 12) docsRoot = asDirUrl(arg.slice(12));
     else throw new Error('Usage: node scripts/gen-reference.ts [--write|--check] [--lang en|ru|all] [--data-root=<dir>] [--docs-root=<dir>]');
@@ -464,7 +537,7 @@ async function main(argv) {
       console.log(`reference cards (${lang}): ${cards.size} written`);
     } else {
       const present = (await readdir(fileURLToPath(dir)).catch(() => [])).filter((file) => file.endsWith('.md'));
-      const problems = [];
+      const problems: string[] = [];
       for (const file of present) if (!cards.has(file.slice(0, -3))) problems.push(`extra card ${file}`);
       for (const [name, card] of cards) {
         const actual = await readFile(new URL(`${name}.md`, dir), 'utf8').catch(() => null);
@@ -478,5 +551,5 @@ async function main(argv) {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { await main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; }
+  try { await main(process.argv.slice(2)); } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
 }

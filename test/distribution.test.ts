@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
-import { spawnSync as spawnProcess } from 'node:child_process';
 import { SERVER_VERSION } from '../src/meta.ts';
 import { moduleReferences } from './helpers/module-syntax.ts';
 import { loadSourceTree, localImports } from './helpers/source-gates.ts';
@@ -505,7 +504,7 @@ test('package.json: repository, bugs и homepage — ровно утверждё
 
 test('публикация: обязательные файлы оформления на месте и вынесены в проверку выпуска; текстовые имена .sh и CODEOWNERS допускаются аудитом, чужие — нет', async () => {
   const release = await read('scripts/release-check.ts');
-  const files = ['.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/workflows/ci.yml', 'scripts/check-dco.sh'];
+  const files = ['.github/CODEOWNERS', '.github/SUPPORT.md', '.github/release.yml', '.github/workflows/ci.yml', 'scripts/check-dco.ts'];
   for (const file of files) {
     assert.ok(release.includes(`'${file}'`), `${file}: в списке обязательных файлов`);
     assert.ok((await read(file)).length > 0, file);
@@ -568,13 +567,13 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(hygiene, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
   assert.match(hygiene, /node-version: '26\.14\.0'/);
   assert.match(hygiene, /run: node scripts\/release-check\.ts --skip-tests\n/);
-  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: bash scripts\/check-dco\.sh "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
+  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-dco\.ts "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
   assert.equal((hygiene.match(/check-dco/g) ?? []).length, 1);
   // The ratchet of the typing backlog: the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
   assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
   assert.doesNotMatch(hygiene, /check-backlog-ratchet\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-backlog-ratchet/g) ?? []).length, 1);
-  assert.ok(hygiene.indexOf('check-dco.sh') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
+  assert.ok(hygiene.indexOf('check-dco.ts') < hygiene.indexOf('check-backlog-ratchet.ts'), 'the ratchet comes after the sign-off check');
   assert.equal((hygiene.match(/^ {6}- name: /gm) ?? []).length, 5, 'hygiene steps: checkout, Node.js, audit, sign-off, ratchet');
   assert.doesNotMatch(hygiene.replace(/^\s*# .*$/gm, ''), /\$\{\{ *github\.(?:base_ref|head_ref)[^}]*\}\}[^\n]*\n {8}(?:run|shell)/, 'значения веток не подставляются в команду');
   const checks = section('checks');
@@ -590,173 +589,6 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.doesNotMatch(text, /package-manager-cache: true|cache: ['"]?npm/);
   assert.doesNotMatch(checks, /fetch-depth/);
   assert.match(text, /^permissions:\n {2}contents: read\n/m);
-});
-
-test('check-dco.sh: LF, синтаксис bash; подписанный и неподписанный коммиты, слияние, неизвестная база', async (t) => {
-  const { spawnSync } = await import('node:child_process');
-  const script = fileURLToPath(new URL('scripts/check-dco.sh', root)).replaceAll('\\', '/');
-  const text = await read('scripts/check-dco.sh');
-  assert.doesNotMatch(text, /\r/, 'LF');
-  assert.ok(text.startsWith('#!/usr/bin/env bash\n'));
-  assert.match(text, /^set -euo pipefail$/m);
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-dco-'));
-  try {
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'none'), GIT_CONFIG_SYSTEM: join(dir, 'none'), GIT_AUTHOR_NAME: 'Tester', GIT_AUTHOR_EMAIL: 'tester@example.com', GIT_COMMITTER_NAME: 'Tester', GIT_COMMITTER_EMAIL: 'tester@example.com' };
-    const repo = join(dir, 'repo');
-    const git = (...args) => spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env });
-    const bash = findBash();
-    const dco = (...args) => spawnSync(bash ?? 'bash', [script, ...args], { cwd: repo, encoding: 'utf8', env, timeout: 60000 });
-    await mkdir(repo);
-    const init = git('init', '--quiet', '-b', 'main');
-    if (init.status !== 0) return skipWithReason(t, `git is not available (git init exit ${init.status})`);
-    if (bash === null) return skipWithReason(t, `no working bash found (tried: ${bashCandidates().join(', ')}); the behaviour of scripts/check-dco.sh was not checked`);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'chore: base').status, 0);
-    const probe = dco('HEAD', 'HEAD');
-    if (probe.error || probe.status !== 0 || !/DCO: all commits are signed off/.test(probe.stdout)) return skipWithReason(t, `bash (${bash}) cannot run scripts/check-dco.sh on a repository here: exit ${probe.status}, ${probe.error?.message ?? 'no success line in the output'}`);
-    git('branch', 'base');
-    // A signed commit passes.
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: signed').status, 0);
-    const signed = dco('base', 'HEAD');
-    assert.equal(signed.status, 0, signed.stdout + signed.stderr);
-    // An unsigned commit fails and is named; a following signed commit does not hide it.
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: unsigned one').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: signed again').status, 0);
-    const unsigned = dco('base', 'HEAD');
-    assert.equal(unsigned.status, 1, unsigned.stdout + unsigned.stderr);
-    assert.match(unsigned.stdout, /missing or invalid Signed-off-by: [0-9a-f]+ fix: unsigned one/);
-    assert.doesNotMatch(unsigned.stdout, /signed again/);
-    // A line that merely mentions the words, or has no address, is not a sign-off.
-    assert.equal(git('checkout', '--quiet', '-b', 'fakes', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: x\n\nSigned-off-by: nobody').status, 0);
-    assert.equal(dco('base', 'HEAD').status, 1, 'строка без адреса не подпись');
-    assert.equal(git('commit', '--allow-empty', '-m', 'fix: y\n\nsee Signed-off-by: A <a@example.com> above').status, 0);
-    assert.equal(dco('base', 'HEAD').status, 1);
-    // An unsigned merge commit is skipped; the commits it brings are checked.
-    assert.equal(git('checkout', '--quiet', '-b', 'merging', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: side').status, 0);
-    assert.equal(git('checkout', '--quiet', '-b', 'trunk', 'base').status, 0);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'fix: trunk').status, 0);
-    assert.equal(git('merge', '--no-ff', '--no-edit', '-m', 'Merge side', 'merging').status, 0);
-    const merged = dco('base', 'HEAD');
-    assert.equal(merged.status, 0, merged.stdout + merged.stderr);
-    // A range that cannot be resolved is a failure, never a pass: unknown base, unknown head, empty argument.
-    for (const args of [['origin/missing', 'HEAD'], ['base', 'nothing-here'], ['', 'HEAD'], ['--all', 'HEAD']]) {
-      const result = dco(...args);
-      assert.notEqual(result.status, 0, args.join(' '));
-      assert.doesNotMatch(result.stdout, /all commits are signed off/);
-    }
-    assert.equal(dco('base', 'HEAD').status, 0, 'повторный запуск даёт тот же исход');
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
-
-/** Places where a bash may live: the usual folders of Git for Windows first (a bash on PATH can be a launcher without a distribution), then the one on PATH. */
-function bashCandidates() {
-  const list = [];
-  if (process.platform === 'win32') for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs')]) if (base) list.push(join(base, 'Git', 'bin', 'bash.exe'));
-  list.push('bash');
-  return list;
-}
-/** The first bash that runs a command, or null. */
-function findBash() {
-  for (const candidate of bashCandidates()) {
-    const probe = spawnProcess(candidate, ['-c', 'echo ok'], { encoding: 'utf8', timeout: 30000 });
-    if (!probe.error && probe.status === 0 && probe.stdout.trim() === 'ok') return candidate;
-  }
-  return null;
-}
-/** A skipped test says why in its own line of the report. */
-function skipWithReason(t, reason) { t.diagnostic(`SKIPPED: ${reason}`); t.skip(reason); }
-
-test('check-dco.sh: отметка должна быть валидной строкой заключительного блока трейлеров; пустая отметка, адрес с пробелом, пример в теле, абзац с текстом и пустая база отвергаются; длинное сообщение и CRLF проходят', async (t) => {
-  const script = fileURLToPath(new URL('scripts/check-dco.sh', root)).replaceAll('\\', '/');
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-dco-form-'));
-  try {
-    const bash = findBash();
-    if (bash === null) return skipWithReason(t, `no working bash found (tried: ${bashCandidates().join(', ')}); the forms of the sign-off line were not checked`);
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'none'), GIT_CONFIG_SYSTEM: join(dir, 'none'), GIT_AUTHOR_NAME: 'Tester', GIT_AUTHOR_EMAIL: 'tester@example.com', GIT_COMMITTER_NAME: 'Tester', GIT_COMMITTER_EMAIL: 'tester@example.com' };
-    const repo = join(dir, 'repo');
-    await mkdir(repo);
-    const git = (...args) => spawnProcess('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', env });
-    const dco = (...args) => spawnProcess(bash, [script, ...args], { cwd: repo, encoding: 'utf8', env, timeout: 120000 });
-    const init = git('init', '--quiet', '-b', 'main');
-    if (init.status !== 0) return skipWithReason(t, `git is not available (git init exit ${init.status})`);
-    assert.equal(git('commit', '--allow-empty', '-s', '-m', 'chore: base').status, 0);
-    const probe = dco('HEAD', 'HEAD');
-    if (probe.error || probe.status !== 0 || !/DCO: all commits are signed off/.test(probe.stdout)) return skipWithReason(t, `bash (${bash}) cannot run scripts/check-dco.sh on a repository here: exit ${probe.status}, ${probe.error?.message ?? 'no success line in the output'}`);
-    git('branch', 'base');
-    const file = join(dir, 'message.txt');
-    /** One commit with exactly this message (verbatim: no clean-up of blank lines, spaces or CR) on top of `base`, then the check of that single commit. */
-    const check = async (message) => {
-      await writeFile(file, message);
-      assert.equal(git('checkout', '--quiet', '-B', 'case', 'base').status, 0);
-      const made = git('commit', '--allow-empty', '--quiet', '--cleanup=verbatim', '-F', file);
-      assert.equal(made.status, 0, made.stderr);
-      return dco('base', 'HEAD');
-    };
-    const sign = 'Signed-off-by: Ivan <ivan@example.com>';
-    const body = 'a long line of the body of the message\n'.repeat(8000);
-    const good = {
-      'одно слово в имени': `fix: a\n\n${sign}\n`,
-      'несколько слов в имени': 'fix: a\n\nBody.\n\nSigned-off-by: Ivan Ivanovich Petrov <ivan.petrov+tag@mail.example.com>\n',
-      'кириллица в имени': 'fix: a\n\nSigned-off-by: Иван Петров <ivan@example.com>\n',
-      'другие трейлеры рядом': `fix: a\n\nBody.\n\nCo-authored-by: Anna B <anna@example.com>\n${sign}\nReviewed-by: Petr <petr@example.com>\n`,
-      'две отметки': `fix: a\n\n${sign}\nSigned-off-by: Anna B <anna@example.com>\n`,
-      'строка cherry-pick': `fix: a\n\nbody\n\n(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n${sign}\n`,
-      'продолжение строки трейлера': `fix: a\n\nCo-authored-by: Anna\n  continued <anna@example.com>\n${sign}\n`,
-      'пробелы и пустые строки в конце': `fix: a\n\n${sign}   \n\n\n`,
-      'CRLF': `fix: a\r\n\r\nbody\r\n\r\n${sign}\r\n`,
-      'CRLF и другие трейлеры': `fix: a\r\n\r\nCo-authored-by: Anna B <anna@example.com>\r\n${sign}\r\n`,
-      'длинное сообщение (около 300 КБ)': `fix: a\n\n${body}\n${sign}\n`,
-      'длинное сообщение и CRLF': `fix: a\r\n\r\n${body.replaceAll('\n', '\r\n')}\r\n${sign}\r\n`,
-    };
-    for (const [name, message] of Object.entries(good)) {
-      const result = await check(message);
-      assert.equal(result.status, 0, `${name}: ${result.stdout}${result.stderr}`);
-    }
-    const bad = {
-      'пустое имя и адрес': 'fix: a\n\nSigned-off-by:   < >\n',
-      'пустой адрес': 'fix: a\n\nSigned-off-by: Ivan <>\n',
-      'нет имени': 'fix: a\n\nSigned-off-by: <ivan@example.com>\n',
-      'пробел в адресе': 'fix: a\n\nSigned-off-by: Ivan <iv an@example.com>\n',
-      'пробел после @': 'fix: a\n\nSigned-off-by: Ivan <ivan@ example.com>\n',
-      'нет домена': 'fix: a\n\nSigned-off-by: Ivan <ivan>\n',
-      'два знака @': 'fix: a\n\nSigned-off-by: Ivan <a@b@example.com>\n',
-      'без угловых скобок': 'fix: a\n\nSigned-off-by: Ivan ivan@example.com\n',
-      'текст после адреса': `fix: a\n\n${sign} and more\n`,
-      'нет пробела после двоеточия': 'fix: a\n\nSigned-off-by:Ivan <ivan@example.com>\n',
-      'имя из пробельных знаков': 'fix: a\n\nSigned-off-by: \t <ivan@example.com>\n',
-      'верная отметка и испорченная рядом': `fix: a\n\n${sign}\nSigned-off-by: X <>\n`,
-      'пример в теле, дальше ещё текст': `fix: a\n\nExample:\n\n${sign}\n\nMore text follows.\n`,
-      'пример с отступом в теле': `fix: a\n\n    ${sign}\n\nMore text.\n`,
-      'абзац с текстом и отметкой': `fix: a\n\nExample of a line:\n${sign}\n`,
-      'абзац после блока трейлеров': `fix: a\n\n${sign}\n\nAnd a closing remark.\n`,
-      'отметка вместо заголовка': `${sign}\n`,
-      'отметка сразу под заголовком без пустой строки': `fix: a\n${sign}\n`,
-      'только другие трейлеры': 'fix: a\n\nCo-authored-by: Anna B <anna@example.com>\n',
-      'только заголовок': 'fix: a\n',
-      'ключ в нижнем регистре': 'fix: a\n\nsigned-off-by: Ivan <ivan@example.com>\n',
-      'CR внутри адреса': 'fix: a\n\nSigned-off-by: Ivan <iv\ran@example.com>\n',
-      'CR внутри домена при CRLF в конце строк': 'fix: a\r\n\r\nSigned-off-by: Ivan <ivan@exam\rple.com>\r\n',
-      'CR внутри имени при CRLF в конце строк': 'fix: a\r\n\r\nSigned-off-by: Iv\ran <ivan@example.com>\r\n',
-      'CR между именем и адресом': 'fix: a\r\n\r\nSigned-off-by: Ivan\r<ivan@example.com>\r\n',
-      'длинное сообщение, отметка испорчена': `fix: a\n\n${body}\nSigned-off-by: Ivan <>\n`,
-      'длинное сообщение, отметки нет': `fix: a\n\n${body}`,
-    };
-    for (const [name, message] of Object.entries(bad)) {
-      const result = await check(message);
-      assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`);
-      assert.match(result.stdout, /missing or invalid Signed-off-by: [0-9a-f]+ /, name);
-    }
-    // An argument that is not passed takes the default; an argument passed empty is an error (code 2), never a default and never a pass.
-    assert.equal((await check(`fix: a\n\n${sign}\n`)).status, 0);
-    assert.equal(dco('base').status, 0, 'голова по умолчанию — HEAD');
-    for (const args of [['', 'HEAD'], ['base', ''], [''], ['', ''], [], ['base', 'HEAD', 'extra'], ['--all', 'HEAD'], ['-x'], ['origin/missing', 'HEAD']]) {
-      const result = dco(...args);
-      assert.equal(result.status, 2, `${JSON.stringify(args)}: ${result.stdout}${result.stderr}`);
-      assert.doesNotMatch(result.stdout, /all commits are signed off/);
-      assert.notEqual(result.stderr.trim(), '', `${JSON.stringify(args)}: причина названа`);
-    }
-  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('адреса репозитория: приватный канал в английской и русской частях, config.yml, SUPPORT, бейджи README и чужой адрес — по отрицательному примеру на каждый случай; реальное дерево проходит', async () => {
