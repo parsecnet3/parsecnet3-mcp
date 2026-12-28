@@ -11,7 +11,7 @@ import test from 'node:test';
 import { checkExcerpts, loadSources, safeError } from '../../scripts/check-excerpts.ts';
 import { SOURCES_ENV, decodeSources, encodeSources } from '../../scripts/lib/excerpt-sources.ts';
 import { buildIndex, extractExcerpts, findRuns, normalize } from '../../scripts/lib/excerpts.ts';
-import { makeTempDir, mkdirInside, removeInside, removeTempDir, writeInside } from '../helpers/temp-tree.ts';
+import { makeTempDir, mkdirInside, removeInsideStrict, removeTempDir, writeInside } from '../helpers/temp-tree.ts';
 
 // The scripts under test are not typed yet (slice D): the shapes of their results that the tests read are named here, and a result is narrowed with `as` where it is read.
 type Run = { readonly chars: number; readonly words: number };
@@ -96,7 +96,7 @@ test('командная строка: находка даёт код 1 и то�
     assert.match(found.stdout, /^src\/copied\.mjs: \d+ words, \d+ characters \(1 run\)$/m);
     assert.doesNotMatch(found.stdout, /clean\.mjs/);
     for (const word of ['неиспользуемых', 'бланков', 'канцелярии', 'dormant', 'ledger']) assert.ok(!found.stdout.includes(word) && !found.stderr.includes(word), `текст источника не выводится: ${word}`);
-    removeInside(dir, 'tree/src/copied.mjs');
+    removeInsideStrict(dir, 'tree/src/copied.mjs');
     const clean = run('--source', source, '--tree', tree);
     assert.equal(clean.status, 0, clean.stdout);
     assert.match(clean.stdout, /no shared runs/);

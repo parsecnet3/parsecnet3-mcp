@@ -19,8 +19,8 @@ const events = 'EventsSubscribe';
 const selected = (...names: string[]) => names;
 const personWarning = (reason: string) => `${person}: открывающая операция для ссылки personEdit (${personOpener}) ${reason}.`;
 
-/** Строка предпросмотра: поля, которые читают проверки этого файла. */
-type PreviewRow = { readonly name: string; readonly allow: readonly number[]; readonly deny: readonly number[]; readonly state: string; readonly denied?: boolean; readonly domain: string; readonly risk: string; readonly data: readonly string[] };
+/** Строка предпросмотра: поля, которые читают проверки этого файла; domain, risk и data есть не у каждой строки (их нет, если имени нет в ревизии), сценарии с метками сверяют их точным сравнением. */
+type PreviewRow = { readonly name: string; readonly allow: readonly number[]; readonly deny: readonly number[]; readonly state: string; readonly denied?: boolean; readonly domain?: string; readonly risk?: string; readonly data?: readonly string[] };
 /** Отчёт предпросмотра (одна строка JSON): поля, которые читают проверки этого файла; `warnings` есть не всегда. */
 type PreviewReport = { readonly selected: string[]; readonly rows: PreviewRow[]; readonly warnings?: string[]; readonly rules: { readonly allow: string[]; readonly deny: string[] }; readonly delta: unknown };
 type PreviewOptions = { deny?: string; previous?: string[]; registry?: Registry; allowRules?: string[]; denyRules?: string[] };
@@ -39,7 +39,7 @@ async function preview(names: readonly string[], { deny, previous, registry, all
   const sink = (append: (text: string) => void) => new Writable({ write(chunk, _, done) { append(chunk.toString('utf8')); done(); } });
   const exit = await bootstrap(launch, {
     env: {}, input: new PassThrough(), output: sink((s) => { stdout += s; }),
-    diagnostics: sink((s) => { stderr += s; }), registry: registry as Registry,   // `as`: контракт хоста при exactOptionalPropertyTypes не допускает явный `undefined`, а по умолчанию тест передаёт именно его
+    diagnostics: sink((s) => { stderr += s; }), ...(registry === undefined ? {} : { registry }),
   });
   assert.equal(exit, 0, stderr);
   assert.equal(stderr, '');

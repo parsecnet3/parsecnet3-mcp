@@ -13,7 +13,7 @@ import { DICTIONARY, asDirUrl, buildCard, buildCards, openersByKind, parameterRo
 import { NOTE_PARTS, STATUSES, assertNoDuplicateKeys, loadNotes, loadVerification, parseNotes, parseVerification } from '../scripts/lib/data-files.ts';
 import { NAMES, asParts, makeRoot, splitParts, syntheticNotes } from './helpers/doc-data.ts';
 import type { OperationNotes } from './helpers/doc-data.ts';
-import { removeInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
+import { removeInside, removeInsideStrict, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 
 // The scripts are not typed yet: what the test reads from their results is named here.
 type Lang = 'en' | 'ru';
@@ -355,7 +355,7 @@ test('загрузчик заметок: читаются только part-1/2/
   for (const missing of NOTE_PARTS) {
     const holder = await makeRoot();
     try {
-      removeInside(holder.root, `data/notes/${missing}`);
+      removeInsideStrict(holder.root, `data/notes/${missing}`);
       writeInside(holder.root, 'data/notes/part-7.json', JSON.stringify(syntheticNotes()));
       await assert.rejects(loadNotes(NAMES, rootUrl(holder.data)), new RegExp(`the part file data/notes/${missing.replace('.', '\\.')} is missing`), missing);
     } finally { removeTempDir(holder.root); }
@@ -433,12 +433,12 @@ test('командная строка: запись создаёт 156 карт�
     assert.equal(check('--lang', 'ru').status, 0, 'другой язык не затронут');
     writeInside(root, 'docs/en/reference/GetVersion.md', original.replaceAll('\n', '\r\n'));
     assert.equal(check('--lang', 'en').status, 0, 'CRLF при сравнении нормализуется');
-    removeInside(root, 'docs/en/reference/GetVersion.md');
+    removeInsideStrict(root, 'docs/en/reference/GetVersion.md');
     assert.match(check('--lang', 'en').stderr, /missing card GetVersion\.md/);
     writeInside(root, 'docs/en/reference/GetVersion.md', original);
     writeInside(root, 'docs/en/reference/Orphan.md', '# Orphan\n');
     assert.match(check('--lang', 'en').stderr, /extra card Orphan\.md/);
-    removeInside(root, 'docs/en/reference/Orphan.md');
+    removeInsideStrict(root, 'docs/en/reference/Orphan.md');
     const part = join(data, 'notes', 'part-1.json');
     writeInside(root, 'data/notes/part-1.json', (await readFile(part, 'utf8')).replace('Synthetic purpose of', 'Changed purpose of'));
     assert.equal(check().status, 1, 'изменение заметки делает карточки устаревшими');
