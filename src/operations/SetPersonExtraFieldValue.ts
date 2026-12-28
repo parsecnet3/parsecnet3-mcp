@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetPersonExtraFieldValue and SetPersonExtraFieldValueResponse, types BaseResult, guid; reference docs/en/reference/SetPersonExtraFieldValue.md and docs/ru/reference/SetPersonExtraFieldValue.md.
 // PDF автозакрытия не обещает: ссылка остаётся и после Result=0. Требование PDF об xsi:type MCP не навязывает: без `type` (`{lexical}`) xsi:type не отправляется. Результат объявлен BaseResult.
 
-import { ANY_TYPE, GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
+import { type Declaration, ANY_TYPE, GUID, PERSON_EDIT_REF, S3_WRITE, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetPersonExtraFieldValue',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('SetPersonExtraFieldValue', [field('personEditSessionID', GUID), field('templateID', GUID), field('value', ANY_TYPE, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

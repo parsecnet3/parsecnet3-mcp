@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetTransactionTypes and GetTransactionTypesResponse, types BaseObject, ArrayOfTransactionType, TransactionType, guid; reference docs/en/reference/GetTransactionTypes.md and docs/ru/reference/GetTransactionTypes.md.
 
-import { LONG, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, LONG, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetTransactionTypes',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetTransactionTypes', [SESSION_ID, field('classMask', LONG)], q('ArrayOfTransactionType')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

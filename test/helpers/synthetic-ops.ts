@@ -13,8 +13,8 @@ import { buildInternalOps } from '../../src/kernel/bootstrap-internal.ts';
 /** Декларация операции без меток редакции: `domain`, `risk` и `data` берутся из строки редакции (`labelsOf`), поэтому `risk` здесь необязателен. */
 type Declaration = Omit<OperationDeclaration, 'domain' | 'risk' | 'data'> & { readonly risk?: Risk };
 const wsdlOf = (name: string): WsdlSpec => REGISTRY.find((entry) => entry.name === name)!.wsdl;   // `!`: имя взято из штатного реестра
-// `!` в labelsOf: строка редакции есть у каждого имени штатного реестра; `!` у domain: kernel/revision.ts ещё не типизирован (выведено `string | undefined`).
-const labelsOf = (name: string) => { const row = REVISION.rowFor(name)!; return { domain: row.domain!, risk: row.risk, data: [...row.data] }; };
+// `!` в labelsOf: строка редакции есть у каждого имени штатного реестра.
+const labelsOf = (name: string) => { const row = REVISION.rowFor(name)!; return { domain: row.domain, risk: row.risk, data: [...row.data] }; };
 const bind = (declaration: Declaration) => bindOperation({ ...declaration, ...labelsOf(declaration.name) }, wsdlOf(declaration.name));
 const S1_WRITE = { sessionClass: 'S1', effect: 'write', changesData: true, refs: S1_READ.refs, internalDeps: S1_READ.internalDeps } as const;
 const SESSION_REF = S1_READ.refs[0];

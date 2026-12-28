@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetIdentifierExtraData and SetIdentifierExtraDataResponse, types BaseObject, BaseResult, IdentifierExData, ArrayOfGuid, guid; reference docs/en/reference/SetIdentifierExtraData.md and docs/ru/reference/SetIdentifierExtraData.md.
 // exData необязателен (minOccurs=0), в записи OWNED_COMPONENT_IDS пропуск ≠ [] (оба различаются на проводе); ограничение ENTRY_LIMIT (127) MCP не навязывает. Результат объявлен BaseResult.
 
-import { S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetIdentifierExtraData',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SetIdentifierExtraData', [SESSION_ID, field('cardCode', STRING, { min: 0 }), field('exData', q('IdentifierExData'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

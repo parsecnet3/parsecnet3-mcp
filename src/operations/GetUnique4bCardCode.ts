@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetUnique4bCardCode and GetUnique4bCardCodeResponse, types BaseResult, StringResult, guid; reference docs/en/reference/GetUnique4bCardCode.md and docs/ru/reference/GetUnique4bCardCode.md.
 // Результат — StringResult (Result, ErrorMessage?, Value?). В указателе PDF имя написано с кириллической «С» — реализация использует латиницу WSDL.
 
-import { S1_READ, SESSION_ID, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetUnique4bCardCode',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetUnique4bCardCode', [SESSION_ID], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

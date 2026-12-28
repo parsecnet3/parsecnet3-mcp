@@ -187,10 +187,9 @@ export type StrictDeclarationIsContractDeclaration = Conforms<Declare.Declaratio
 export type BindOperationTakesTheContractDeclaration = MustBeTrue<Equal<Parameters<typeof Bind.bindOperation>, [declaration: Contract.OperationDeclaration, wsdl: Contract.WsdlSpec]>>;
 export type BindOperationReturnsTheOperation = MustBeTrue<Equal<ReturnType<typeof Bind.bindOperation>, Readonly<Contract.Operation>>>;
 
-// `index.ts` is not annotated (it may import nothing but the modules of the operations): its type is inferred from them. Until the declarations with `check` or `warnings` are typed (the callbacks of the
-// untyped ones have narrower parameter types than the contract), these two keys are compared apart; this transition is removed with the last typed declaration (test/operations-declaration-types.test.ts).
-type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-export type IndexConforms = Conforms<{ readonly DECLARATIONS: readonly OmitEach<(typeof OperationsIndex.DECLARATIONS)[number], 'check' | 'warnings'>[] }, { readonly DECLARATIONS: readonly OmitEach<Contract.OperationDeclaration, 'check' | 'warnings'>[] }>;
+// `index.ts` is not annotated (it may import nothing but the modules of the operations): its type is inferred from them, and every declaration is held by `satisfies Declaration`.
+// The whole list is compared with the contract as it is, the callbacks `check` and `warnings` included (test/operations-declaration-types.test.ts keeps this line plain).
+export type IndexConforms = Conforms<typeof OperationsIndex, Pick<typeof Contract, 'DECLARATIONS'>>;
 
 // The helpers return the declarations of the contract, not wider or other types: a field and a record are what the codecs take, a name is a `QName`.
 export type QReturnsQName = MustBeTrue<Equal<ReturnType<typeof Declare.q>, Contract.QName>>;

@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPersonExtraFieldValueString and GetPersonExtraFieldValueStringResponse, types BaseResult, StringResult, guid; reference docs/en/reference/GetPersonExtraFieldValueString.md and docs/ru/reference/GetPersonExtraFieldValueString.md.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPersonExtraFieldValueString',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetPersonExtraFieldValueString', [SESSION_ID, field('personID', GUID), field('templateID', GUID)], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

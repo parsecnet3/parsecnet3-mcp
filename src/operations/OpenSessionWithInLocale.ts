@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements OpenSessionWithInLocale and OpenSessionWithInLocaleResponse, types BaseResult, Session, SessionResult, guid; reference docs/en/reference/OpenSessionWithInLocale.md and docs/ru/reference/OpenSessionWithInLocale.md.
 // `domain` и `locale` — аргументы вызова (пропуск и "" различаются; список языков MCP не ведёт); `userName`/`password` — только из настроек запуска. Ключ `Value.SessionID` заменяется ссылкой `Value.sessionRef`.
 
-import { STRING, field, sessionOpen } from './declare.ts';
+import { type Declaration, STRING, field, sessionOpen } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'OpenSessionWithInLocale',
@@ -12,4 +12,4 @@ export const declaration = Object.freeze({
   domain: 'session',
   data: Object.freeze(['credentials']),
   ...sessionOpen('OpenSessionWithInLocale', [field('domain', STRING, { min: 0 }), field('userName', STRING, { min: 0 }), field('password', STRING, { min: 0 }), field('locale', STRING, { min: 0 })]),
-});
+} satisfies Declaration);

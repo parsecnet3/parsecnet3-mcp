@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetPersonsChangedAfter and GetPersonsChangedAfterResponse, types BaseObject, BasePerson, Person, ArrayOfPerson, guid; reference docs/en/reference/GetPersonsChangedAfter.md and docs/ru/reference/GetPersonsChangedAfter.md.
 
-import { BOOLEAN, DATETIME, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, BOOLEAN, DATETIME, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetPersonsChangedAfter',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
     field('includeSubOrg', BOOLEAN)], q('ArrayOfPerson')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

@@ -318,4 +318,4 @@ export const DECLARATIONS = Object.freeze([
   SetScheduleFix,
   UnblockPerson,
   ValidateExtraFieldValue,
-]);
+] as const);

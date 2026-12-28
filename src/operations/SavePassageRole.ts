@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SavePassageRole and SavePassageRoleResponse, types PassageRole, BaseObject, BaseResult, guid; reference docs/en/reference/SavePassageRole.md and docs/ru/reference/SavePassageRole.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники, поля производного выдаются целиком; Result≠0 — отказ службы; без квитанции исход неизвестен.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SavePassageRole',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SavePassageRole', [SESSION_ID, field('role', q('PassageRole'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

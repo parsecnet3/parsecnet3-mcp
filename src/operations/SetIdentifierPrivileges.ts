@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements SetIdentifierPrivileges and SetIdentifierPrivilegesResponse, types BaseResult, guid; reference docs/en/reference/SetIdentifierPrivileges.md and docs/ru/reference/SetIdentifierPrivileges.md.
 // privilegesMask — xs:long: безопасное JSON-целое или десятичная строка, диапазон проверяется точно (кодек типов); смысл битов MCP не ограничивает. Замена это или добавление битов, PDF не уточняет. Результат объявлен BaseResult (по WSDL допустимы наследники).
 
-import { LONG, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, LONG, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'SetIdentifierPrivileges',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('SetIdentifierPrivileges', [SESSION_ID, field('cardCode', STRING, { min: 0 }), field('privilegesMask', LONG)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

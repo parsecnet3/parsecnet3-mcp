@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements LicenseRegisterFeatureObject and LicenseRegisterFeatureObjectResponse, types BaseResult, guid; reference docs/en/reference/LicenseRegisterFeatureObject.md and docs/ru/reference/LicenseRegisterFeatureObject.md.
 
-import { ANY_TYPE, COMPONENT_KEY_HISTORY_WARNING, GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, ANY_TYPE, COMPONENT_KEY_HISTORY_WARNING, GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'LicenseRegisterFeatureObject',
@@ -20,4 +20,4 @@ export const declaration = Object.freeze({
   ], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

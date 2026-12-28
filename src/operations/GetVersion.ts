@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetVersion and GetVersionResponse; reference docs/en/reference/GetVersion.md and docs/ru/reference/GetVersion.md.
 
-import { S0_READ, STRING, wire } from './declare.ts';
+import { type Declaration, S0_READ, STRING, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetVersion',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetVersion', [], STRING),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

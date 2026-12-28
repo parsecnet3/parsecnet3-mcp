@@ -4,7 +4,7 @@
 // Ключ отчёта службы (`Value`) наружу не выдаётся: ядро заменяет его непрозрачной `reportRef` (родитель — `sessionRef`); неподтверждённое открытие остаётся в карантине, повторов и закрытия «за пользователя» нет.
 // `parameters` необязателен (пропуск — нет элемента); у `EventHistoryQueryParams` девять обязательных nillable-полей опустить нельзя (значение либо null), `UseLocalTime` обязателен без nil.
 
-import { S2_OPEN_REPORT, SESSION_ID, field, q, record } from './declare.ts';
+import { type Declaration, S2_OPEN_REPORT, SESSION_ID, field, q, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'OpenEventHistorySession',
@@ -19,4 +19,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'baseResult',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'open', kind: 'report', receiptPath: '/Value' }),
-});
+} satisfies Declaration);
