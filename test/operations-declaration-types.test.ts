@@ -52,6 +52,9 @@ const VALID: Record<string, string> = {
     warnings: (data: unknown, args: object) => { const local = { result(count: number) { return count; }, input: (name: string) => name }; return local.result(1) > 0 && local.input('x') !== '' && data === args ? [] : []; },`),
   'warnings and check that come with a spread of correct callbacks': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`).replace(HEAD, `${HEAD}const addon = { warnings: (data: unknown) => (data === null ? [] : []), check: Object.freeze({ input: (args: object) => { void args; } }) };\n`),
   'the callbacks of the contract under string keys': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (data) => (data === null ? [] : []), 'check': Object.freeze({ 'result': (data: unknown) => { void data; } }),`),
+  'check and warnings chosen by a condition between exact callbacks (each arm is walked, not refused)': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: flag ? (data: unknown) => (data === null ? [] : []) : (data: unknown, args: object) => (data === args ? [] : []),
+    check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`),
   'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => (data === args ? [] : [{ code: 'c', message: 'm' }]),
     check: Object.freeze({ input: (args: object) => { void args; }, result: (data: unknown, args: unknown) => { void data; void args; }, captureValueReceipt: (fields: unknown) => (data: unknown) => fields !== null && data !== null }),`),
@@ -129,6 +132,13 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'check that comes with a spread of an object': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { check: Object.freeze({ input: (args: Parsed) => { void args; } }) };\n"), /not the type of the contract/],
   'check that is a reference to an object of the file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: checks,`, "const checks = Object.freeze({ result: (data: unknown, args: Parsed) => { void data; void args; } });\n"), /not the type of the contract/],
   'warnings that is a reference to a function of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: loose,`), /not the type of the contract/],
+  'check built by Object.fromEntries (an index signature)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.fromEntries([['input', (args: Parsed) => { void args; }]]),`), /index signature|is any|not the type of the contract/],
+  'check chosen by a condition between objects with the keys input and result (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: Parsed) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'check chosen by a condition, the hidden any in the other arm': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: Parsed) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'warnings chosen by a condition between two functions (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data: unknown) => (data === null ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
+  'check made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.assign({}, { input: (args: Parsed) => { void args; } }, {}, {}, {}),`), /is any/],
+  'warnings made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: Object.assign((_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []), {}, {}, {}, {}),`), /is any/],
+  'the whole declaration spread from a value of the type any': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...Object.assign({}, { warnings: (_data: unknown, args: Parsed) => [] }, {}, {}, {}),`), /is any|not the type of the contract|index signature/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -147,7 +157,11 @@ const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.t
  * What is read is the type of the exported `declaration` of the module, that is the properties it has in the end, however they were put there: a plain key, a string key, a spread of
  * another object, a static computed key, a reference to a function of another file. The contract is read from the types `Warnings` and `Checks` of declare.ts. A key that the compiler
  * cannot name (a computed key of the type `string`, which the type of the declaration does not show) is refused where it is written, and so is an index signature in the type. A local object inside a callback is not a callback.
- * Out of reach and not attempted: a `declare module` that substitutes the contract, and the type of what a callback returns (apart from the predicate of `captureValueReceipt`).
+ * Every branch of a union or an intersection is walked, at every level: the declaration, `check` and each callback (a condition between two objects, or two functions, is checked in each of its
+ * arms); a branch typed `any` or `unknown` or with an index signature (`Object.assign` with four sources, `Object.fromEntries`) is refused before its keys are looked for.
+ * REMAINING LIMITS of the gate (decided, not attempted): it protects the template `Object.freeze({ … } satisfies Declaration)` and not declarations built dynamically in a way that the template
+ * does not have (a declaration made by a function, by a loop, from data read at run time): such declarations are not allowed in the repository. Out of reach as well: a `declare module` that
+ * substitutes the contract, and the type of what a callback returns (apart from the predicate of `captureValueReceipt`).
  */
 const PASSTHROUGH = ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Never;
 
@@ -191,14 +205,25 @@ function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts
   const module = checker.getSymbolAtLocation(file);
   const exported = module === undefined ? undefined : checker.getExportsOfModule(module).find((symbol) => symbol.name === 'declaration');
   if (exported === undefined) return [...problems, 'the module exports no `declaration`'];
-  const declared = checker.getTypeOfSymbol(exported);
-  if (checker.getIndexInfosOfType(declared).length > 0) problems.push('the declaration has an index signature (a computed key of a type that is not a literal): its keys are unknown');
-  const warnings = propertyOf(declared, 'warnings');
-  if (warnings !== undefined) compare(warnings, contractOf('Warnings'), 'the callback `warnings`');
-  const checks = propertyOf(declared, 'check');
-  if (checks !== undefined) for (const name of ['input', 'result', 'captureValueReceipt']) {
-    const value = propertyOf(checks, name);
-    if (value !== undefined) compare(value, propertyOf(contractOf('Checks'), name), `the callback \`check.${name}\``);
+  // The branches of a type: each member of a union or an intersection, however deep (a callback chosen by a condition is one of them). A branch typed `any` or `unknown` (what
+  // `Object.assign` with four sources returns) hides its keys, and an index signature (what `Object.fromEntries` makes) hides them as well: both are refused, since no callback can be read there.
+  const branches = (type: ts.Type, where: string): ts.Type[] => {
+    if (type.isUnionOrIntersection()) return type.types.flatMap((member) => branches(member, where));
+    if ((type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) { problems.push(`${where} is any (its keys and callbacks are unknown)`); return []; }
+    if (checker.getIndexInfosOfType(type).length > 0) { problems.push(`${where} has an index signature (its keys are unknown)`); return []; }
+    return [type];
+  };
+  const members = (type: ts.Type | undefined, name: string, where: string): ts.Type[] => {
+    const value = type === undefined ? undefined : propertyOf(type, name);
+    return value === undefined ? [] : branches(value, where);
+  };
+  for (const declared of branches(checker.getTypeOfSymbol(exported), 'the declaration')) {
+    for (const warnings of members(declared, 'warnings', 'the callback `warnings`')) compare(warnings, contractOf('Warnings'), 'the callback `warnings`');
+    for (const checks of members(declared, 'check', '`check`')) {
+      for (const name of ['input', 'result', 'captureValueReceipt']) {
+        for (const value of members(checks, name, `the callback \`check.${name}\``)) compare(value, propertyOf(contractOf('Checks'), name), `the callback \`check.${name}\``);
+      }
+    }
   }
   return problems;
 }
