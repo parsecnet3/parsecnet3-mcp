@@ -16,11 +16,9 @@ import type { FixtureRun } from './helpers/integ-run.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
 import type { AbsentReceiptBranch, Failure, Present, SoapVersion, Warning } from '../contracts/kernel.d.mts';
 
-/** Квитанция StringResult (и её производного) в `data`; `mcp` — служебный блок выдачи. */
+/** Квитанция StringResult (и её производного): есть в `data` только у ответов службы; у `unsafe_output`, ошибок ядра и пустой квитанции `data` нет, поэтому кадр остаётся `CycleFrame`, а квитанция читается приведением там, где сценарий её ожидает. */
 type Receipt = { readonly Result: number; readonly ErrorMessage: string; readonly $type: string; readonly Value: string };
 type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: string | undefined };
-type ReceiptFrame = Omit<CycleFrame, 'structuredContent'> & { readonly structuredContent: Omit<CycleFrame['structuredContent'], 'data'> & { readonly data: Receipt } };
-type Called = { run: FixtureRun; frame: ReceiptFrame };
 type ReceiptPresent = Omit<Present, 'data'> & { readonly data: Receipt };
 
 const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -92,14 +90,13 @@ test('неподтверждённое закрытие (Fault на CloseSession
 
 // Ключ сеанса с буквами a–f: верхний регистр отличается от нижнего.
 const KEY = 'abcdef12-abcd-4abc-8abc-abcdef123456';
-// `as`: data ответа записи — квитанция Receipt; поля читаются поимённо
-const callWithKey = (options: CallOnceOptions) => callOnce({ key: KEY, ...options }) as Promise<Called>;
+const callWithKey = (options: CallOnceOptions) => callOnce({ key: KEY, ...options });
 const SECRETS = () => [KEY, CREDENTIALS.password, CREDENTIALS.username];
 const assertNoSecrets = (run: { stdout: string; stderr: string }, secrets: readonly string[], text: string) => {
   for (const secret of secrets) for (const [stream, out] of [['stdout', run.stdout], ['stderr', run.stderr]] as const) assert.ok(!out.toLowerCase().includes(secret.toLowerCase()), `${text}: ${stream} содержит секрет`);
 };
 const refusedWith = (op: { readonly name: string; readonly args: object }, message: string, argv: string[] = []) => callWithKey({ name: op.name, args: op.args, argv, contents: stringResult(op.name, { result: -1, message }) });
-const omitted = (frame: ReceiptFrame) => [frame.isError, mcp(frame).outcome, mcp(frame).warnings!.map((w) => w.code), frame.structuredContent.data.Result, 'ErrorMessage' in frame.structuredContent.data];   // `!`: при опущенном сообщении предупреждения есть
+const omitted = (frame: CycleFrame) => [frame.isError, mcp(frame).outcome, mcp(frame).warnings!.map((w) => w.code), (frame.structuredContent.data as Receipt).Result, 'ErrorMessage' in (frame.structuredContent.data as Receipt)];   // `!`: при опущенном сообщении предупреждения есть
 
 test('служебный текст (режим по умолчанию exact): ErrorMessage, равный ключу сеанса (в любом регистре), паролю или имени оператора ЦЕЛИКОМ, либо длиннее 4096 Б, опускается с service_message_omitted — Result и исход rejected сохраняются, секреты отсутствуют в stdout И stderr; обычный текст не блокируется', async () => {
   for (const op of OPS) {
@@ -109,7 +106,7 @@ test('служебный текст (режим по умолчанию exact): 
       assertNoSecrets(run, SECRETS(), `${op.name}: ${message.slice(0, 20)}`);
     }
     const legit = await refusedWith(op, 'Нет прав на изменение');
-    assert.equal(legit.frame.structuredContent.data.ErrorMessage, 'Нет прав на изменение', `${op.name}: обычный текст не блокируется`);
+    assert.equal((legit.frame.structuredContent.data as Receipt).ErrorMessage, 'Нет прав на изменение', `${op.name}: обычный текст не блокируется`);
   }
 });
 
@@ -125,28 +122,28 @@ test('пароль и имя оператора ВНУТРИ фразы: exact �
   for (const op of OPS) for (const secret of [CREDENTIALS.password, CREDENTIALS.username]) {
     const phrase = `ошибка ${secret} в тексте`;
     const exact = await refusedWith(op, phrase);
-    assert.equal(exact.frame.structuredContent.data.ErrorMessage, phrase, `${op.name}: exact — вхождение не блокируется (граница режима)`);
+    assert.equal((exact.frame.structuredContent.data as Receipt).ErrorMessage, phrase, `${op.name}: exact — вхождение не блокируется (граница режима)`);
     const substring = await refusedWith(op, phrase, ['--credential-reflection=substring']);
     assert.deepEqual(omitted(substring.frame), [true, 'rejected', ['service_message_omitted'], -1, false], `${op.name}: substring`);
     assertNoSecrets(substring.run, SECRETS(), `${op.name}: substring`);
     const off = await refusedWith(op, secret, ['--credential-reflection=off']);
-    assert.equal(off.frame.structuredContent.data.ErrorMessage, secret, `${op.name}: off — совпадение целиком не проверяется`);
+    assert.equal((off.frame.structuredContent.data as Receipt).ErrorMessage, secret, `${op.name}: off — совпадение целиком не проверяется`);
     const legit = await refusedWith(op, 'Нет прав на изменение', ['--credential-reflection=substring']);
-    assert.equal(legit.frame.structuredContent.data.ErrorMessage, 'Нет прав на изменение', `${op.name}: substring не блокирует обычный текст`);
+    assert.equal((legit.frame.structuredContent.data as Receipt).ErrorMessage, 'Нет прав на изменение', `${op.name}: substring не блокирует обычный текст`);
   }
 });
 
 test('--service-messages=hide: ErrorMessage не выдаётся (остаётся Result), исход сохраняется; фраза с паролем, именем и ключом внутри текста не попадает в stdout и stderr даже в режиме exact; Value допустимого наследника hide не скрывает', async () => {
   for (const op of OPS) {
     const { frame } = await callWithKey({ name: op.name, args: op.args, contents: stringResult(op.name, { result: -2, message: 'обычный текст' }), argv: ['--service-messages=hide'] });
-    assert.deepEqual([frame.isError, mcp(frame).outcome, frame.structuredContent.data.Result, 'ErrorMessage' in frame.structuredContent.data], [true, 'rejected', -2, false], op.name);
+    assert.deepEqual([frame.isError, mcp(frame).outcome, (frame.structuredContent.data as Receipt).Result, 'ErrorMessage' in (frame.structuredContent.data as Receipt)], [true, 'rejected', -2, false], op.name);
     const phrase = `ошибка ${CREDENTIALS.password} и ${CREDENTIALS.username} и ${KEY} в тексте`;
     const hidden = await refusedWith(op, phrase, ['--service-messages=hide']);
-    assert.deepEqual([hidden.frame.structuredContent.data.Result, 'ErrorMessage' in hidden.frame.structuredContent.data], [-1, false], op.name);
+    assert.deepEqual([(hidden.frame.structuredContent.data as Receipt).Result, 'ErrorMessage' in (hidden.frame.structuredContent.data as Receipt)], [-1, false], op.name);
     assertNoSecrets(hidden.run, SECRETS(), `${op.name}: hide`);
     const typed = `<${op.name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="StringResult"><Result>-1</Result><ErrorMessage>скрыто</ErrorMessage><Value>значение-службы</Value></${op.name}Result>`;
     const derived = await callWithKey({ name: op.name, args: op.args, contents: typed, argv: ['--service-messages=hide'] });
-    assert.deepEqual([derived.frame.structuredContent.data.$type, derived.frame.structuredContent.data.Value, 'ErrorMessage' in derived.frame.structuredContent.data], ['StringResult', 'значение-службы', false], `${op.name}: hide скрывает корневой ErrorMessage, не Value`);
+    assert.deepEqual([(derived.frame.structuredContent.data as Receipt).$type, (derived.frame.structuredContent.data as Receipt).Value, 'ErrorMessage' in (derived.frame.structuredContent.data as Receipt)], ['StringResult', 'значение-службы', false], `${op.name}: hide скрывает корневой ErrorMessage, не Value`);
   }
 });
 
@@ -164,18 +161,18 @@ test('Value допустимого наследника StringResult: ключ �
 test('(запись, часть 1): ErrorMessage, не помещающийся в кадр, опускается с service_message_omitted, а Result и исход сохраняются; граница по реальному кадру: ровно помещается (сообщение на месте) / на 1 байт меньше (опущено); подтверждённая запись с большим сообщением — успех без текста', async () => {
   for (const op of OPS) {
     const contents = stringResult(op.name, { result: -1, message: 'Z'.repeat(4000) });
-    const whole = await callOnce({ name: op.name, args: op.args, contents }) as Called;
+    const whole = await callOnce({ name: op.name, args: op.args, contents });
     const size = frameBytesOf(whole.run);
-    assert.equal(whole.frame.structuredContent.data.ErrorMessage.length, 4000, op.name);
+    assert.equal((whole.frame.structuredContent.data as Receipt).ErrorMessage.length, 4000, op.name);
     assert.ok(size > 4096, `${op.name}: опорный кадр больше минимального предела`);
-    const exact = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size}`] }) as Called;
-    assert.deepEqual([exact.frame.isError, 'ErrorMessage' in exact.frame.structuredContent.data, mcp(exact.frame).warnings], [true, true, undefined], `${op.name}: ровно помещается`);
-    const less = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size - 1}`] }) as Called;
-    assert.deepEqual([less.frame.isError, mcp(less.frame).outcome, 'ErrorMessage' in less.frame.structuredContent.data, less.frame.structuredContent.data.Result, mcp(less.frame).warnings!.map((w) => w.code)], [true, 'rejected', false, -1, ['service_message_omitted']], `${op.name}: на 1 байт меньше`);
+    const exact = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size}`] });
+    assert.deepEqual([exact.frame.isError, 'ErrorMessage' in (exact.frame.structuredContent.data as Receipt), mcp(exact.frame).warnings], [true, true, undefined], `${op.name}: ровно помещается`);
+    const less = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size - 1}`] });
+    assert.deepEqual([less.frame.isError, mcp(less.frame).outcome, 'ErrorMessage' in (less.frame.structuredContent.data as Receipt), (less.frame.structuredContent.data as Receipt).Result, mcp(less.frame).warnings!.map((w) => w.code)], [true, 'rejected', false, -1, ['service_message_omitted']], `${op.name}: на 1 байт меньше`);
     assert.ok(frameBytesOf(less.run) <= size - 1, op.name);
     assert.equal(less.run.posts.length, 3, `${op.name}: отказ выдачи не повторяет вызов`);
-    const confirmed = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents: okReceipt(op, { message: 'Z'.repeat(4000) }), argv: ['--max-frame-bytes=4096'] }) as Called;
-    assert.deepEqual([confirmed.frame.isError, confirmed.frame.structuredContent.data.Result, 'ErrorMessage' in confirmed.frame.structuredContent.data], [undefined, 0, false], `${op.name}: подтверждённая запись с большим сообщением — успех без текста`);
+    const confirmed = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents: okReceipt(op, { message: 'Z'.repeat(4000) }), argv: ['--max-frame-bytes=4096'] });
+    assert.deepEqual([confirmed.frame.isError, (confirmed.frame.structuredContent.data as Receipt).Result, 'ErrorMessage' in (confirmed.frame.structuredContent.data as Receipt)], [undefined, 0, false], `${op.name}: подтверждённая запись с большим сообщением — успех без текста`);
   }
 });
 
@@ -183,12 +180,12 @@ test('(запись, часть 2): допустимый производный 
   const derived = (name: string, result: number) => `<${name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="StringResult"><Result>${result}</Result><Value>${'Z'.repeat(2400)}</Value></${name}Result>`;
   for (const op of OPS) for (const [result, outcome] of [[0, 'executed_unreadable'], [-1, 'rejected']] as [number, string][]) {
     const contents = derived(op.name, result);
-    const whole = await callOnce({ name: op.name, args: op.args, contents }) as Called;
+    const whole = await callOnce({ name: op.name, args: op.args, contents });
     const size = frameBytesOf(whole.run);
     assert.ok(size > 4096, `${op.name}: опорный кадр больше минимального предела (${size})`);
-    assert.deepEqual([whole.frame.structuredContent.data.$type, whole.frame.structuredContent.data.Value.length, whole.frame.isError], ['StringResult', 2400, result === 0 ? undefined : true], `${op.name} Result=${result}: без предела выдан целиком`);
-    const exact = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size}`] }) as Called;
-    assert.deepEqual([exact.frame.structuredContent.data.Value.length, exact.frame.structuredContent.data.Result], [2400, result], `${op.name} Result=${result}: ровно помещается`);
+    assert.deepEqual([(whole.frame.structuredContent.data as Receipt).$type, (whole.frame.structuredContent.data as Receipt).Value.length, whole.frame.isError], ['StringResult', 2400, result === 0 ? undefined : true], `${op.name} Result=${result}: без предела выдан целиком`);
+    const exact = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size}`] });
+    assert.deepEqual([(exact.frame.structuredContent.data as Receipt).Value.length, (exact.frame.structuredContent.data as Receipt).Result], [2400, result], `${op.name} Result=${result}: ровно помещается`);
     const less = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size - 1}`] });
     const error = errorOf(less.frame);
     assert.deepEqual([less.frame.isError, error.code, error.phase, error.outcome, error.limit], [true, 'frame_limit', 'deliver', outcome, { name: 'max-frame-bytes', max: size - 1, actual: size }], `${op.name} Result=${result}: на 1 байт меньше`);
