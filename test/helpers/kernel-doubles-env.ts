@@ -2,8 +2,8 @@
 // xml/soap/types/schema/wsdl-types статически, поэтому подмена идёт хуком разрешения модулей. Хук нужно зарегистрировать ДО динамического импорта src: тест вызывает
 // `await loadKernel()` и берёт модули из результата. При REAL_TYPE_LAYER=1 подмены нет (те же тесты можно прогнать на реальных модулях слоя XML/SOAP/кодеков: тесты не опираются на формы двойников,
 // кроме выбора типов из kernel-xsd-doubles.TYPES — для реальных модулей их подставит `compileTypes(WSDL_TYPES)`).
-// Модули — `.mjs` и `.ts` (одно логическое имя — один файл): хук узнаёт подменяемый модуль по логическому имени и ведёт на двойник с тем расширением, которое есть у двойника;
-// импорты оснастки находят файл по логическому имени так же (scripts/lib/source-files.ts), поэтому переименование модулей слоя не отключает подмену молча.
+// Модули — файлы `.ts`: хук узнаёт подменяемый модуль по логическому имени (путь без расширения) и ведёт на двойник с тем же именем; импорты оснастки находят файл по логическому имени так же
+// (scripts/lib/source-files.ts), поэтому переименование модулей слоя не отключает подмену молча.
 import { registerHooks } from 'node:module';
 import type { ResolveFnOutput, ResolveHookContext } from 'node:module';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -47,11 +47,11 @@ function areaOf(trusted: URL, directory: URL): string {
   return path;
 }
 
-/** URL модуля `<name>.mjs|ts` в папке `area` доверенного корня: ровно один из двух файлов существует (иначе ошибка), путь собирается из найденного, каждая папка пути проверена. */
+/** URL модуля `<name>.ts` в папке `area` доверенного корня: файл существует (иначе ошибка), путь собирается из найденного, каждая папка пути проверена. */
 const moduleUrl = (trusted: URL, area: string, name: string): string => new URL(resolveSourceModule(trusted, area === '' ? name : `${area}/${name}`), trusted).href;
 
 /**
- * Хук разрешения: модуль `<kernel>/<имя>` из набора REPLACED (с любым из двух расширений) заменяется двойником `<shims>/<имя>`; остальное — без изменений.
+ * Хук разрешения: модуль `<kernel>/<имя>` из набора REPLACED заменяется двойником `<shims>/<имя>`; остальное — без изменений.
  * Корни и поиск двойника внедряются, чтобы поведение проверялось на синтетическом дереве `.ts` (test/kernel-doubles-hook.test.ts).
  */
 export type ResolveHookOptions = { kernelRoot?: string; shimsRoot?: URL; replaced?: ReadonlySet<string>; trustedRoot?: URL };
@@ -86,7 +86,7 @@ export function createResolveHook({ kernelRoot = kernelUrl.href, shimsRoot = shi
       const extension = sourceExtension(path);
       if (extension !== null) {
         const name = path.slice(root.length, -extension.length);
-        // Формат берётся загрузчиком по расширению двойника (`format` реального модуля к нему не относится: `.mjs` → `.ts` иначе читался бы как JavaScript).
+        // Формат берётся загрузчиком по расширению двойника: `format` реального модуля к нему не относится.
         if (replaced.has(name)) { const { format: _real, ...rest } = resolved; return { ...rest, url: moduleUrl(trustedRoot, shimsArea, name) }; }
       }
     }

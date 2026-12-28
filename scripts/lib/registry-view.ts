@@ -27,7 +27,7 @@ export interface RegistryRow {
 
 /**
  * `modulePath(name)` gives the path of the declaration module of an operation; the default names the `.ts` file without looking at the file system (the catalog does not print it).
- * A caller that prints the path passes a resolver that looks at the file system and names the file that exists (`.mjs` or `.ts`, exactly one; a missing or doubled module is an error),
+ * A caller that prints the path passes a resolver that looks at the file system and names the file that exists (a missing module is an error),
  * see scripts/gen-implementation-matrix.ts, so a nonexistent path is never printed.
  * @returns rows sorted by operation name.
  */

@@ -11,7 +11,7 @@ import test from 'node:test';
 import { checkExcerpts, loadSources, safeError } from '../../scripts/check-excerpts.ts';
 import { SOURCES_ENV, decodeSources, encodeSources } from '../../scripts/lib/excerpt-sources.ts';
 import { buildIndex, extractExcerpts, findRuns, normalize } from '../../scripts/lib/excerpts.ts';
-import { makeTempDir, mkdirInside, removeInsideStrict, removeTempDir, writeInside } from '../helpers/temp-tree.ts';
+import { makeTempDir, mkdirInside, mkdirInsideStrict, removeInsideStrict, removeTempDir, writeInside } from '../helpers/temp-tree.ts';
 
 // The scripts under test are not typed yet (slice D): the shapes of their results that the tests read are named here, and a result is narrowed with `as` where it is read.
 type Run = { readonly chars: number; readonly words: number };
@@ -102,7 +102,7 @@ test('командная строка: находка даёт код 1 и то�
     assert.match(clean.stdout, /no shared runs/);
     for (const args of [[], ['--tree', tree], ['--source'], ['--source', source, '--bogus', 'x'], ['--source', source, '--min-words', '1']]) assert.equal(run(...args).status, 2, args.join(' '));
     const empty = join(dir, 'empty');
-    mkdirInside(dir, 'empty');
+    mkdirInsideStrict(dir, 'empty');
     writeInside(dir, 'empty/plain.md', 'nothing quoted here\n');
     const none = run('--source', empty, '--tree', tree);
     assert.equal(none.status, 2);

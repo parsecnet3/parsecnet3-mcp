@@ -1,6 +1,16 @@
-// The ratchet of the typing backlog against the TARGET branch of a pull request: `typing-backlog.txt` of the head may only hold entries that the list of the base holds too.
-// `npm run typecheck` already compares the list with the snapshot of the first list (`typing-backlog.initial.txt`), which stops a new file; it cannot see that an entry that an
-// earlier change removed (a file that was typed) is put back, because the snapshot still holds it. Only the target branch knows what was removed, so this check reads both lists.
+// The ratchet of the typing, kept for good: after the migration to TypeScript the typing queue is closed and the type check is strict, and a pull request cannot open the queue again or weaken
+// the check. The commit of the pull request (the head) is read through git; the rules themselves are the pure functions of scripts/lib/typing-policy.ts, which test/typescript-strictness.test.ts
+// proves on the working tree and on synthetic variants. A rule names what is forbidden, so it holds for the head whatever the target branch holds. The head is refused (exit 1) when it holds:
+//  - a typing queue file (`typing-backlog*`: a list, a snapshot, any file that names files exempt from the type check) or a file of the earlier driver of the type check (`scripts/typecheck.ts`,
+//    `scripts/lib/typecheck.ts`);
+//  - a `.ts` file outside `src/`, `test/`, `acceptance/`, `scripts/` (it would be outside the program of `tsconfig.json`);
+//  - a `tsconfig.json` that is not plain JSON, holds a key other than `compilerOptions` and `include` (`exclude`, `files`, `extends`, `references` narrow or replace the program), lacks one of the five
+//    include patterns, or relaxes an option (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noEmit`, `skipLibCheck`, `allowJs`, a member of
+//    `strict` set to `false`, an option that silences diagnostics);
+//  - a `package.json` whose script `typecheck` is not exactly `tsc --noEmit`.
+// The target branch (the base) is read with the same rules, only to say for every problem whether the pull request introduces it or the target branch already holds it; it is a failure either way.
+// What this script does not do: it runs from the commit that it checks, so a pull request that rewrites this script is stopped only by the review of its owner (`.github/CODEOWNERS`); the directives
+// `// @ts-nocheck`, `@ts-ignore`, `@ts-expect-error` and the keyword `any` are refused by test/typescript-strictness.test.ts (`npm test`), which reads the syntax of every source.
 // Usage: node scripts/check-backlog-ratchet.ts [BASE_REF [HEAD_REF]]   (defaults when an argument is not passed: refs/remotes/origin/main, HEAD)
 //
 // References. A name such as `origin/main` is ambiguous: a TAG of that name wins over the remote branch, and anyone who can push a tag could then point the base at an old commit.
@@ -13,29 +23,18 @@
 //  - A commit id: its length must be the one of the hash of the repository (40 for SHA-1, 64 for SHA-256; `git rev-parse --show-object-format`), and the commit that it resolves to must
 //    have exactly that id, so a tag or a branch that is named like an id is never taken for it (git prefers the id; a name of the wrong length is refused before any lookup).
 //
-// The lists are read from the commits (`git show <commit>:typing-backlog.txt`), not from the work tree; a line is trimmed (CRLF and spaces do not matter), a blank line is skipped.
+// The files are read from the commits (`git ls-tree -r`, `git show <commit>:<path>`), not from the work tree.
 //
-// A base without the list has two meanings, told apart by the ratchet itself (`scripts/check-backlog-ratchet.ts`):
-//  - The base does not have the ratchet: this is the FIRST introduction (the branch before the driver). There is nothing to compare with, so the head list is compared with the head
-//    snapshot (`typing-backlog.initial.txt` of HEAD_REF), which is what `npm run typecheck` also enforces.
-//  - The base has the ratchet: the typing backlog is FINISHED (the final slice of the migration deletes the driver, the list and the snapshot, and keeps this script, its test and
-//    its CI step for good). The queue cannot be opened again: a head that holds the list or the snapshot, even an empty one, is refused (exit 1) and its entries are named; a head
-//    without both passes. A base that has the snapshot but no list is inconsistent and refused (exit 2).
-// A head without the list is the finished state as well: it holds no entry, so nothing can be put back.
-//
-// Exit codes: 0 every entry of the head list is in the base list; 1 the head list holds entries that the base list does not hold (a returned or a new entry), or reopens a finished
-// backlog; 2 the check cannot run (wrong arguments, an empty, short, option-like or unknown reference, git cannot be run, a list cannot be read). An unusable input is never a pass.
+// Exit codes: 0 the head holds none of the forbidden things; 1 it holds one (every problem is printed, with its path); 2 the check cannot run (wrong arguments, an empty, short, option-like or
+// unknown reference, git cannot be run, a file cannot be read). An unusable input is never a pass.
 import { spawnSync } from 'node:child_process';
-
-const LIST = 'typing-backlog.txt';
-const SNAPSHOT = 'typing-backlog.initial.txt';
-const RATCHET = 'scripts/check-backlog-ratchet.ts';
+import { pathProblems, packageProblems, tsconfigProblems } from './lib/typing-policy.ts';
 
 class Refusal extends Error {}
 
 /** Runs git with an argument array (no shell). */
 function git(args: readonly string[]): { readonly status: number; readonly stdout: string; readonly stderr: string } {
-  const run = spawnSync('git', [...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const run = spawnSync('git', [...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (run.error !== undefined) throw new Refusal(`cannot run git: ${run.error.message}`);
   return { status: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
 }
@@ -77,18 +76,26 @@ function commitOf(ref: string, role: 'base' | 'head'): string {
   return sha;
 }
 
-/** The text of `path` in a commit, or `undefined` when the commit has no such file. */
-function fileIn(commit: string, path: string): string | undefined {
-  const listed = git(['ls-tree', '--name-only', commit, '--', path]);
+/** Every file path of the tree of a commit, `/`-separated (`-z`: names are not quoted or escaped). */
+function pathsIn(commit: string): string[] {
+  const listed = git(['ls-tree', '-r', '-z', '--name-only', commit]);
   if (listed.status !== 0) throw new Refusal(`cannot read the tree of ${commit}: ${listed.stderr.trim()}`);
-  if (listed.stdout.split('\n').every((line) => line !== path)) return undefined;
+  return listed.stdout.split('\0').filter((path) => path !== '');
+}
+
+/** The text of `path` in a commit, or `undefined` when the commit has no such file. */
+function fileIn(commit: string, path: string, paths: readonly string[]): string | undefined {
+  if (!paths.includes(path)) return undefined;
   const shown = git(['show', `${commit}:${path}`]);
   if (shown.status !== 0) throw new Refusal(`cannot read ${path} of ${commit}: ${shown.stderr.trim()}`);
   return shown.stdout;
 }
 
-/** The entries of a list text: trimmed lines, blank ones skipped (CRLF and spaces do not matter here; the format itself is checked by `npm run typecheck`). */
-const entriesOf = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+/** The problems of the typing rules in a commit (the text of a problem does not depend on the commit, so the two commits can be compared). */
+function problemsOf(commit: string): string[] {
+  const paths = pathsIn(commit);
+  return [...pathProblems(paths), ...tsconfigProblems(fileIn(commit, 'tsconfig.json', paths)), ...packageProblems(fileIn(commit, 'package.json', paths))];
+}
 
 function main(args: readonly string[]): number {
   if (args.length > 2) throw new Refusal(`usage: node scripts/check-backlog-ratchet.ts [BASE_REF [HEAD_REF]]`);
@@ -97,44 +104,14 @@ function main(args: readonly string[]): number {
   const base = commitOf(baseRef, 'base');
   const head = commitOf(headRef, 'head');
 
-  const headText = fileIn(head, LIST);
-  const headEntries = headText === undefined ? [] : entriesOf(headText);
-  const baseText = fileIn(base, LIST);
-  let allowed: Set<string>;
-  let against: string;
-  if (baseText !== undefined) {
-    allowed = new Set(entriesOf(baseText));
-    against = `the list of ${baseRef}`;
-  } else if (fileIn(base, SNAPSHOT) !== undefined) {
-    throw new Refusal(`${baseRef} has ${SNAPSHOT} but no ${LIST}; the list of the target branch is missing, so nothing can be compared`);
-  } else if (fileIn(base, RATCHET) !== undefined) {
-    // The ratchet is in the base and the list is not: the typing backlog is finished. Nothing may come back, neither the list nor the snapshot.
-    const reopened = [...headEntries.map((entry) => `${LIST}: ${entry} (the typing backlog of ${baseRef} is finished; no entry can be added)`),
-      ...(headText !== undefined && headEntries.length === 0 ? [`${LIST}: the file is restored (the typing backlog of ${baseRef} is finished)`] : []),
-      ...(fileIn(head, SNAPSHOT) !== undefined ? [`${SNAPSHOT}: the file is restored (the typing backlog of ${baseRef} is finished)`] : [])];
-    if (reopened.length > 0) {
-      process.stderr.write(`${reopened.join('\n')}\nThe migration is finished: the list and the snapshot were deleted with the driver, and a pull request cannot open the typing backlog again.\n`);
-      return 1;
-    }
-    process.stdout.write(`backlog ratchet: the typing backlog of ${baseRef} is finished and ${headRef} holds no list\n`);
-    return 0;
-  } else {
-    // The base has no ratchet: the first introduction of the backlog (the branch before the driver); the list is compared with the snapshot of the head.
-    const snapshot = fileIn(head, SNAPSHOT);
-    if (snapshot === undefined) {
-      if (headEntries.length === 0 && headText === undefined) { process.stdout.write(`backlog ratchet: ${baseRef} has no typing backlog and ${headRef} holds no entry\n`); return 0; }
-      throw new Refusal(`${baseRef} has no typing backlog and ${headRef} has ${LIST} but no ${SNAPSHOT}; nothing to compare the list with`);
-    }
-    allowed = new Set(entriesOf(snapshot));
-    against = `${SNAPSHOT} of ${headRef} (${baseRef} has no typing backlog yet)`;
-  }
-
-  const extra = headEntries.filter((entry) => !allowed.has(entry));
-  if (extra.length > 0) {
-    process.stderr.write(`${extra.map((entry) => `${LIST}: ${entry} is not in ${against}`).join('\n')}\nThe typing backlog only shrinks: a pull request cannot return an entry that the target branch removed, nor add a new one.\n`);
+  const inherited = new Set(problemsOf(base));
+  const found = problemsOf(head);
+  if (found.length > 0) {
+    process.stderr.write(`${found.map((problem) => `${problem} (${inherited.has(problem) ? `already in ${baseRef}` : 'introduced by this pull request'})`).join('\n')}\n`
+      + 'The migration to TypeScript is finished: the typing queue is closed for good and the type check is strict, so a pull request cannot open the queue again, narrow the program or relax the compiler options.\n');
     return 1;
   }
-  process.stdout.write(`backlog ratchet: ${headEntries.length} entries of ${headRef}, all in ${against} (${allowed.size})\n`);
+  process.stdout.write(`backlog ratchet: ${headRef} holds no typing queue, the type check is plain tsc --noEmit on a strict tsconfig.json (checked against ${baseRef})\n`);
   return 0;
 }
 
