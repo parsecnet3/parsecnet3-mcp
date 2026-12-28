@@ -53,7 +53,7 @@ for (const op of OPS) {
   test(`${op.name}: stdio/TLS на обеих версиях SOAP — ноль попыток до вызова, в списке только это имя, три POST с точными телами, ответ без isError, ключ сеанса и пароль не выдаются, код выхода 0`, async (t) => {
     for (const version of ['1.1', '1.2'] as const) {
       await tlsOrSkip(t, async () => {
-        const run = await exerciseOperation({
+        const run = await exerciseOperation<CycleFrame>({
           op: { name: op.name }, argv: argvFor(op.name, version), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, op.contents) },
           expectedPosts: s1Posts(version, op.name, op.fields),
@@ -76,7 +76,7 @@ for (const name of ['GetFreeStockIdentifier', 'GetUnique4bCardCode', 'GetCardCod
   test(`${name}: прикладной отказ службы (Result=-1) по stdio/TLS — isError и исход rejected с точным Result и текстом; вход, метод и закрытие выполнены`, async (t) => {
     await tlsOrSkip(t, async () => {
       const op = OPS.find((item) => item.name === name)!;   // `!`: имя взято из набора OPS
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name }, argv: argvFor(name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', name, stringResult(name, { result: -1, message: 'нет доступа' })) },
         expectedPosts: s1Posts('1.1', name, op.fields),

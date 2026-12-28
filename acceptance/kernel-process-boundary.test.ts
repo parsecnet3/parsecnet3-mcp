@@ -233,7 +233,7 @@ test('HTTP-матрица на процессе: без флага — отка�
 test('версия SOAP на процессе (exerciseOperation): 1.1 и 1.2 — точные тела и заголовки; Fault 500 обеих версий доходит до клиента со статусом и ПОЛНЫМ телом', async () => {
   for (const version of ['1.1', '1.2'] as const) {
     const faultText = fault({ version, text: `SYNTHETIC-FAULT ${version}` });
-    const run = await exerciseOperation({
+    const run = await exerciseOperation<CycleFrame>({
       op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http', ...(version === '1.2' ? ['--soap=1.2'] : [])], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS,
       fixture: { protocol: 'http', version, replies: [reply(version), { status: 500, body: faultText }] },
       calls: [{ arguments: {} }, { arguments: {} }],
@@ -246,7 +246,7 @@ test('версия SOAP на процессе (exerciseOperation): 1.1 и 1.2 �
     else assert.deepEqual([post.headers['content-type'], 'soapaction' in post.headers], [`application/soap+xml; charset=utf-8; action="${NS}/GetVersion"`, false]);
     assert.equal(run.exit.stderr.trim(), 'HTTP не шифрует запросы и не проверяет подлинность службы.');
   }
-  const explicit = await exerciseOperation({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal((frame!.structuredContent.data as Pong).status, 200)] });   // `as`: data BenchPing — { status, base64 }
+  const explicit = await exerciseOperation<CycleFrame>({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal((frame!.structuredContent.data as Pong).status, 200)] });   // `as`: data BenchPing — { status, base64 }
   assert.equal(explicit.frames.length, 1);
 });
 

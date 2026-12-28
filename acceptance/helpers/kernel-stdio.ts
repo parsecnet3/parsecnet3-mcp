@@ -28,7 +28,7 @@ export type WireTool = { readonly name: string; readonly [key: string]: unknown 
 export type ParsedResult = { capabilities?: { tools?: unknown; [key: string]: unknown }; tools?: WireTool[]; nextCursor?: string; [key: string]: unknown };
 /** Разобранный кадр ответа ребёнка (jsonrpc и id проверены `read`). */
 export type ParsedFrame = { jsonrpc: string; id: unknown; result?: ParsedResult; error?: { code: number; message: string; data?: unknown }; [key: string]: unknown };
-/** Кадр ответа на `tools/call` (тест приводит `read(id)` к нему там, где ждёт результат вызова): `result` — кадр результата ядра, а `ParsedResult` описывает `tools/list` и `initialize`. */
+/** Кадр ответа на `tools/call` (тест приводит `read(id)` к нему там, где ждёт результат вызова): `result` — структурированный кадр результата ядра (сценарий, где кадр помещается в предел; текстовый отказ без `structuredContent` при превышении кадра — `TextResult` в exercise-operation.ts), а `ParsedResult` описывает `tools/list` и `initialize`. */
 export type ToolCallFrame = ParsedFrame & { result: CycleFrame };
 /** Интерактивный обмен с ребёнком (параметр `exchange`). */
 export type StdioExchange = {

@@ -20,17 +20,26 @@ import type { CycleFrame } from '../../test/helpers/op-cycles.ts';
 
 /** Вызов инструмента: `arguments` передаются как есть (null — тоже), без `id` берётся 100 + номер. */
 export type ExerciseCall = { arguments?: unknown; id?: number };
-/** Ответ на `tools/call`: `result` — кадр результата ядра; его нет у ответа с ошибкой JSON-RPC (например, `arguments: null` → -32602). */
-type ToolCallReply = ParsedFrame & { result?: CycleFrame };
-/** Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция; кадра может не быть, сценарий, ожидающий результат ядра, сужает его (`frame!`). */
-export type FrameExpectation = ((result: CycleFrame | undefined) => void) | { readonly [key: string]: unknown };
+/**
+ * Текстовый результат `tools/call` без `structuredContent`: кадр с обеими копиями данных не поместился в предел кадра, и RPC выдал только текст отказа
+ * (`bound()` в src/rpc.ts; так отвечает, например, `BenchPing` тестового входа при ответе службы, который сам помещается, а кадр целиком — нет).
+ */
+export type TextResult = { readonly content: readonly [{ readonly type: string; readonly text: string }]; readonly isError?: boolean | undefined; readonly structuredContent?: undefined };
+/** Ответ на `tools/call`: `result` — результат (структурированный кадр ядра или текст); его нет у ответа с ошибкой JSON-RPC (например, `arguments: null` → -32602). */
+type ToolCallReply<R> = ParsedFrame & { result?: R };
+/**
+ * Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция. Результата может не быть, а без явного типа в `<…>` вызова он может быть и текстовым:
+ * сценарий, ожидающий структурированный ответ (`exerciseOperation<CycleFrame>(…)`), берёт `CycleFrame` и сужает отсутствие кадра (`frame!`); сценарий с текстовым
+ * исходом оставляет широкий тип и сужает ветвь сам.
+ */
+export type FrameExpectation<R extends CycleFrame | TextResult = CycleFrame | TextResult> = ((result: R | undefined) => void) | { readonly [key: string]: unknown };
 /** Параметры сквозного прогона (см. шапку файла). */
-export type ExerciseOptions = {
+export type ExerciseOptions<R extends CycleFrame | TextResult = CycleFrame | TextResult> = {
   op: { name: string }; argv?: readonly string[]; calls: readonly ExerciseCall[]; expectedPosts?: readonly (Buffer | string)[] | ((posts: FixturePost[]) => void) | undefined;
-  expectedFrames?: readonly FrameExpectation[] | undefined; fixture?: FixtureOptions; entry?: string; forbidden?: readonly unknown[]; flags?: readonly string[]; expectExit?: number;
+  expectedFrames?: readonly FrameExpectation<R>[] | undefined; fixture?: FixtureOptions; entry?: string; forbidden?: readonly unknown[]; flags?: readonly string[]; expectExit?: number;
 };
 
-export async function exerciseOperation({ op, argv = [], calls, expectedPosts, expectedFrames, fixture = {}, entry = SERVER_FILE, forbidden = [], flags = [], expectExit = 0 }: ExerciseOptions) {
+export async function exerciseOperation<R extends CycleFrame | TextResult = CycleFrame | TextResult>({ op, argv = [], calls, expectedPosts, expectedFrames, fixture = {}, entry = SERVER_FILE, forbidden = [], flags = [], expectExit = 0 }: ExerciseOptions<R>) {
   assert.ok(op && typeof op.name === 'string', 'op.name');
   assert.ok(Array.isArray(calls) && calls.length > 0, 'calls');
   const { result, posts, counters } = await withSoapFixture(fixture, async (fx) => {
@@ -39,7 +48,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
     const barrier = await assertNoAttemptsBeforeCall({ args, cert: fx.caFile, script: entry, flags, forbidden });
     const afterBarrier = fx.counters();
     // (2) вызовы
-    const frames: (CycleFrame | undefined)[] = [], ids: number[] = [];
+    const frames: (R | undefined)[] = [], ids: number[] = [];
     const seen: { list?: WireTool[] } = {};
     const exit = await runKernelStdio({
       args, cert: fx.caFile, script: entry, forbidden, flags, barrier: barrier.barrier,
@@ -50,7 +59,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
           const id = entryCall.id ?? 100 + i;                       // явно заданный id используется как есть, без прибавления
           ids.push(id);
           io.send(call(id, op.name, entryCall.arguments === undefined ? {} : entryCall.arguments));   // default — только для пропуска; null передаётся как есть
-          frames.push((await io.read(id) as ToolCallReply).result);   // `as`: ответ на `tools/call` — `result` необязателен
+          frames.push((await io.read(id) as ToolCallReply<R>).result);   // `as`: ответ на `tools/call` — `result` необязателен, его форму называет сценарий (`R`)
         }
       },
     });

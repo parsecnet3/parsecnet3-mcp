@@ -57,7 +57,7 @@ for (const op of OPS) {
   test(`${op.name}: stdio/TLS на обеих версиях SOAP — ноль попыток до вызова, в списке только это имя с аннотациями записи, три POST с точными телами, успех со всеми полями, ключ сеанса и пароль не выдаются, код выхода 0`, async (t) => {
     for (const version of ['1.1', '1.2'] as const) {
       await tlsOrSkip(t, async () => {
-        const run = await exerciseOperation({
+        const run = await exerciseOperation<CycleFrame>({
           op: { name: op.name }, argv: argvFor(op.name, version), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, op.contents) },
           expectedPosts: cyclePosts(version, op.name, op.nodes),
@@ -82,19 +82,19 @@ for (const op of OPS) {
   test(`${op.name}: по stdio/TLS отказ службы (Result=-1) — isError и исход rejected с точными Result и текстом; ответ без результата — unknown и receipt_absent; Fault на методе — unknown, метод один раз, закрытие выполнено, текст Fault не выдаётся`, async (t) => {
     await tlsOrSkip(t, async () => {
       const guid = op.guid ? { value: g(0) } : {};
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, stringResult(op.name, { result: -1, message: 'нет доступа', ...guid })) },
         expectedPosts: cyclePosts('1.1', op.name, op.nodes),
         expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); assert.equal((frame!.structuredContent.data as { Result: unknown }).Result, -1); assert.equal((frame!.structuredContent.data as { ErrorMessage: unknown }).ErrorMessage, 'нет доступа'); }],   // `!`: у отказа службы есть `mcp`; `as`: data — { Result, ErrorMessage }
       });
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, '') },
         expectedPosts: cyclePosts('1.1', op.name, op.nodes),
         expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'unknown'); assert.equal(frame!.structuredContent.mcp!.dataState, 'absent'); assert.equal(frame!.structuredContent.mcp!.warnings![0]!.code, 'receipt_absent'); assert.equal('data' in frame!.structuredContent, false); }],   // `!`: у ответа без результата есть `mcp` и его предупреждение
       });
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: [...FORBIDDEN, 'SYNTH-FAULT-TEXT'], calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: [openReply('1.1'), { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' }, closeReply('1.1')] },
         expectedPosts: cyclePosts('1.1', op.name, op.nodes),

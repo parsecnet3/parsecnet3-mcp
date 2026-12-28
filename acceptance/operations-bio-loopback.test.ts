@@ -59,7 +59,7 @@ for (const op of OPS) {
     const isWrite = WRITES.includes(op);
     for (const version of ['1.1', '1.2'] as const) {
       await tlsOrSkip(t, async () => {
-        const run = await exerciseOperation({
+        const run = await exerciseOperation<CycleFrame>({
           op: { name: op.name }, argv: argvFor(op.name, version), forbidden: isWrite ? [...FORBIDDEN, TEMPLATE_B64] : FORBIDDEN, calls: [{ arguments: op.args }],
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, op.contents) },
           expectedPosts: s1Posts(version, op.name, op.fields),
@@ -85,19 +85,19 @@ for (const op of WRITES) {
     await tlsOrSkip(t, async () => {
       const guid = op.name === 'AddBioIdentifier' ? { value: G(0) } : {};
       const forbidden = [...FORBIDDEN, TEMPLATE_B64];
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, receipt(op.name, { result: -1, message: 'нет доступа', ...guid })) },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
         expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); assert.equal((frame!.structuredContent.data as { Result: number }).Result, -1); assert.equal((frame!.structuredContent.data as { ErrorMessage: string }).ErrorMessage, 'нет доступа'); }],   // `!`: у отказа службы есть `mcp`; `as`: data ответа S1 — { Result, ErrorMessage }
       });
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, '') },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
         expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'unknown'); assert.equal(frame!.structuredContent.mcp!.dataState, 'absent'); assert.equal(frame!.structuredContent.mcp!.warnings![0]!.code, 'receipt_absent'); assert.equal('data' in frame!.structuredContent, false); }],   // `!`: у ответа без результата есть `mcp` с предупреждением
       });
-      await exerciseOperation({
+      await exerciseOperation<CycleFrame>({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: [...forbidden, 'SYNTH-FAULT-TEXT'], calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: [openReply('1.1'), { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' }, closeReply('1.1')] },
         expectedPosts: s1Posts('1.1', op.name, op.fields),

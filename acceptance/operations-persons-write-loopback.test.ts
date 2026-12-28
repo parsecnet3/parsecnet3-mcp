@@ -44,7 +44,7 @@ for (const [name, card] of CASES) for (const version of ['1.1', '1.2'] as const)
     };
     let run: Awaited<ReturnType<typeof exerciseOperation>>;
     try {
-      run = await exerciseOperation({
+      run = await exerciseOperation<CycleFrame>({
         op: { name },
         argv: [CATALOG_FLAG, `--allow-rule=name:${name}`, `--soap=${version}`, '--internal-session=allow',
           '--service-messages=show', '--credential-reflection=exact',

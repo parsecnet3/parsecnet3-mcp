@@ -12,6 +12,7 @@ import type { WireTool } from './helpers/kernel-stdio.ts';
 import { exerciseOperation } from './helpers/exercise-operation.ts';
 import { request as soapRequest } from '../test/helpers/expected-xml.ts';
 import type { FieldEntry } from '../test/helpers/expected-xml.ts';
+import type { CycleFrame } from '../test/helpers/op-cycles.ts';
 import { FixtureUnavailableError } from '../test/helpers/soap-fixture.ts';
 import { CREDENTIALS, KEYS, baseReply, closeReply, holidaysReply, openReply } from '../test/helpers/integ-samples.ts';
 import type { SoapVersion } from '../contracts/kernel.d.mts';
@@ -54,7 +55,7 @@ const posts = (version: SoapVersion, method: string, fields: readonly FieldEntry
 test('S1-чтение по HTTPS: ноль попыток до вызова, три POST с точными телами в обеих версиях SOAP, ключ сеанса и пароль в stdio не попадают, код выхода 0', async (t) => {
   for (const version of ['1.1', '1.2'] as const) {
     await tlsOrSkip(t, async () => {
-      const run = await exerciseOperation({
+      const run = await exerciseOperation<CycleFrame>({
         op: { name: 'GetHolidays' }, argv: [...S1, '--allow-rule=name:GetHolidays', `--soap=${version}`], entry: ENTRY, flags: [...FLAGS], forbidden: FORBIDDEN,
         fixture: { version, protocol: 'https', replies: [openReply(version), holidaysReply(version, ['Новый год', 'Весна']), closeReply(version)] },
         calls: [{ arguments: {} }],
@@ -71,9 +72,9 @@ test('S1-запись с квитанцией по HTTPS: DeleteOrgUnit — то
   await tlsOrSkip(t, async () => {
     const args = { op: { name: 'DeleteOrgUnit' }, argv: [...S1, '--allow-rule=name:DeleteOrgUnit'], entry: ENTRY, flags: [...FLAGS], forbidden: FORBIDDEN, calls: [{ arguments: { orgUnitID: KEYS.unit } }],
       expectedPosts: posts('1.1', 'DeleteOrgUnit', [['sessionID', KEYS.internal], ['orgUnitID', KEYS.unit]]) };
-    await exerciseOperation({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', 0), closeReply('1.1')] },
+    await exerciseOperation<CycleFrame>({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', 0), closeReply('1.1')] },
       expectedFrames: [(frame) => { assert.equal(frame!.isError, undefined); assert.deepEqual(frame!.structuredContent.data, { Result: 0 }); }] });
-    await exerciseOperation({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', -3, 'нет доступа'), closeReply('1.1')] },
+    await exerciseOperation<CycleFrame>({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', -3, 'нет доступа'), closeReply('1.1')] },
       expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); }] });   // `!`: у прикладного отказа есть `mcp`
   });
 });
