@@ -1,12 +1,12 @@
 // Synthetic data files for the documentation generators: notes of the operations written in parts, and a temporary data/docs root for the command-line runs.
 // The real notes (data/notes/part-*.json) are written by people; tests never depend on them.
-import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { REGISTRY } from '../../src/registry.ts';
+import { copyRegularFiles, makeTempDir, mkdirInside, writeInside } from './temp-tree.ts';
 
 export const NAMES = Object.freeze(REGISTRY.map((entry) => entry.name).sort());
-const REAL_VERIFICATION = new URL('../../data/verification.json', import.meta.url);
+const REPOSITORY = fileURLToPath(new URL('../../', import.meta.url));
 
 /** One operation's notes: purpose and notes per language. */
 export type OperationNotes = { purpose: { en: string; ru: string }; notes: { en: string[]; ru: string[] } };
@@ -30,12 +30,12 @@ export const asParts = (texts: readonly string[]): { file: string; text: string 
 
 /** A temporary root with data/verification.json (a copy of the real one unless `verification` is given) and data/notes/part-N.json; returns { root, data, docs }. */
 export async function makeRoot({ notes = syntheticNotes(), parts = 3, verification }: { notes?: Record<string, unknown> | null; parts?: number; verification?: string | undefined } = {}): Promise<{ root: string; data: string; docs: string }> {
-  const root = await mkdtemp(join(tmpdir(), 'pn3-docdata-'));
+  const root = makeTempDir('pn3-docdata-');
   const data = join(root, 'data'), docs = join(root, 'docs');
-  await mkdir(join(data, 'notes'), { recursive: true });
-  await mkdir(docs, { recursive: true });
-  if (verification === undefined) await cp(REAL_VERIFICATION, join(data, 'verification.json'));
-  else await writeFile(join(data, 'verification.json'), verification, 'utf8');
-  if (notes !== null) await Promise.all(splitParts(notes, parts).map((text, index) => writeFile(join(data, 'notes', `part-${index + 1}.json`), text, 'utf8')));
+  mkdirInside(root, 'data/notes');
+  mkdirInside(root, 'docs');
+  if (verification === undefined) copyRegularFiles(root, REPOSITORY, ['data/verification.json']);
+  else writeInside(root, 'data/verification.json', verification);
+  if (notes !== null) splitParts(notes, parts).forEach((text, index) => writeInside(root, `data/notes/part-${index + 1}.json`, text));
   return { root, data, docs };
 }

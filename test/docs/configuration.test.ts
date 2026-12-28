@@ -8,8 +8,8 @@ import { LANGS, readText } from './_lib.ts';
 const KEYS = ['catalog', 'allow-rule', 'deny-rule', 'local', 'internal-session', 'endpoint', 'domain', 'soap', 'allow-insecure-http', 'allow-remote-http', 'tls-ca-file', 'username', 'password',
   'service-messages', 'credential-reflection', 'expect-selection', 'event-url-allow', 'previous-selection', 'budgets'];
 /** Numbers as the documents write them: thousands separators and no-break spaces removed. */
-const squeeze = (text) => text.replace(/[,\s\u00a0\u202f_]/g, '');
-const asText = (value) => (Array.isArray(value) ? `[${value.join(',')}]` : String(value));
+const squeeze = (text: string) => text.replace(/[,\s\u00a0\u202f_]/g, '');
+const asText = (value: unknown) => (Array.isArray(value) ? `[${value.join(',')}]` : String(value));
 
 for (const lang of LANGS) {
   test(`docs/${lang}/configuration.md: every settings key, every flag of the three arguments`, async () => {
@@ -24,10 +24,10 @@ for (const lang of LANGS) {
     for (const spec of BUDGET_SPECS) {
       const row = rows.find((line) => line.split('|')[1]?.includes(`\`${spec.flag}\``));
       assert.ok(row, `row of ${spec.flag}`);
-      const cells = row.split('|').map(squeeze);
-      if (spec.default !== undefined) assert.ok(cells[2].includes(squeeze(asText(spec.default))), `${spec.flag}: default ${asText(spec.default)}`);
-      assert.ok(cells[3].includes(squeeze(String(spec.min))), `${spec.flag}: minimum ${spec.min}`);
-      if (spec.default !== undefined) assert.ok(cells[3].includes(squeeze(String(spec.max))), `${spec.flag}: maximum ${spec.max}`);
+      const cells = row.split('|').map(squeeze);   // as: the cells are read by position; a missing cell still fails the test
+      if (spec.default !== undefined) assert.ok((cells[2] as string).includes(squeeze(asText(spec.default))), `${spec.flag}: default ${asText(spec.default)}`);
+      assert.ok((cells[3] as string).includes(squeeze(String(spec.min))), `${spec.flag}: minimum ${spec.min}`);
+      if (spec.default !== undefined) assert.ok((cells[3] as string).includes(squeeze(String(spec.max))), `${spec.flag}: maximum ${spec.max}`);
     }
   });
 }

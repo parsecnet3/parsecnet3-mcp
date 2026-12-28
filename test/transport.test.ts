@@ -8,7 +8,7 @@ const MAX = LIMITS.maxMessageBytes;
 const OVER = '{"over":1}';
 
 function collector({ slow = false, hwm = 16 * 1024 } = {}) {
-  const chunks = [];
+  const chunks: string[] = [];
   const state = { needDrainAtCall: [] };
   const out = new Writable({
     highWaterMark: hwm,
@@ -21,12 +21,12 @@ function collector({ slow = false, hwm = 16 * 1024 } = {}) {
   return { out, chunks, state, lines: () => chunks.join('').split('\n').filter(Boolean) };
 }
 
-function run({ handle, out, input = new PassThrough(), max = MAX }) {
+function run({ handle, out, input = new PassThrough(), max = MAX }: { handle: (line: Buffer) => Promise<string | null>; out: Writable; input?: PassThrough; max?: number }) {
   const done = serveStdio({ input, output: out, handleLine: handle, oversize: () => OVER, internalError: () => '{"internal":1}', maxLineBytes: max });
   return { input, done };
 }
 
-const echo = async (buf) => (buf.length === 0 ? null : `{"echo":${JSON.stringify(buf.toString('utf8'))}}`);
+const echo = async (buf: Buffer) => (buf.length === 0 ? null : `{"echo":${JSON.stringify(buf.toString('utf8'))}}`);
 
 test('транспорт: строки, разбитые на куски (в т.ч. посреди UTF-8 символа), собираются целиком', async () => {
   const c = collector();
@@ -56,7 +56,7 @@ test('транспорт: handleLine вернул null — ничего не п�
 
 test('транспорт: строка ровно максимального размера принимается, на байт больше — отвергается', async () => {
   const c = collector();
-  const seen = [];
+  const seen: number[] = [];
   const { input, done } = run({ handle: async (b) => { seen.push(b.length); return '{"ok":1}'; }, out: c.out });
   input.write(`${'a'.repeat(MAX)}\n`);
   input.write(`${'b'.repeat(MAX + 1)}\n`);
@@ -68,7 +68,7 @@ test('транспорт: строка ровно максимального р�
 
 test('транспорт: бесконечная строка без перевода — одна ошибка, память ограничена, следующая строка обрабатывается', async () => {
   const c = collector();
-  const seen = [];
+  const seen: string[] = [];
   const { input, done } = run({ handle: async (b) => { seen.push(b.toString()); return '{"ok":1}'; }, out: c.out });
   const chunk = Buffer.alloc(65_536, 0x61);
   for (let i = 0; i < 160; i++) { // ≈10 МиБ
@@ -85,8 +85,8 @@ test('транспорт: порядок ответов и последоват�
   const c = collector();
   let active = 0;
   let maxActive = 0;
-  const order = [];
-  const handle = async (b) => {
+  const order: string[] = [];
+  const handle = async (b: Buffer) => {
     active++;
     maxActive = Math.max(maxActive, active);
     await new Promise((r) => setTimeout(r, b.toString() === '1' ? 15 : 1));
@@ -103,8 +103,8 @@ test('транспорт: порядок ответов и последоват�
 
 test('транспорт: обратное давление — пока выход не освободился, следующие строки не обрабатываются и вход приостановлен', async () => {
   const c = collector({ slow: true, hwm: 1 });
-  const flags = [];
-  const handle = async (b) => {
+  const flags: boolean[] = [];
+  const handle = async (b: Buffer) => {
     flags.push(c.out.writableNeedDrain);
     return `{"n":${b}}`;
   };
@@ -123,7 +123,7 @@ test('транспорт: обратное давление — пока вых�
 
 test('транспорт: исключение обработчика не обрывает обмен', async () => {
   const c = collector();
-  const handle = async (b) => { if (b.toString() === 'bad') throw new Error('x'); return '{"ok":1}'; };
+  const handle = async (b: Buffer) => { if (b.toString() === 'bad') throw new Error('x'); return '{"ok":1}'; };
   const { input, done } = run({ handle, out: c.out });
   input.end('bad\ngood\n');
   await done;
@@ -149,8 +149,8 @@ test('транспорт: вход закрыт сразу — завершен�
   assert.equal(c.chunks.length, 0);
 });
 
-const withTimeout = (p, ms = 2000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('зависание: обмен не завершился')), ms))]);
-const counts = (s, events) => Object.fromEntries(events.map((e) => [e, s.listenerCount(e)]));
+const withTimeout = <T>(p: Promise<T>, ms = 2000) => Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('зависание: обмен не завершился')), ms))]);
+const counts = (s: NodeJS.EventEmitter, events: readonly string[]) => Object.fromEntries(events.map((e) => [e, s.listenerCount(e)]));
 
 test('транспорт: успешный обмен возвращает {ok:true}', async () => {
   const c = collector();
@@ -263,7 +263,7 @@ test('транспорт: поздняя ошибка выхода после з
 
 test('транспорт: при аварии выхода собственный stdin приостанавливается и снимается с цикла событий (pause + unref), хост-поток не закрывается', async () => {
   let unrefs = 0;
-  const input = new PassThrough();
+  const input: PassThrough & { unref?: () => PassThrough } = new PassThrough();
   input.unref = () => { unrefs++; return input; }; // как у process.stdin-сокета
   const broken = new Writable({ write(_c, _e, cb) { cb(new Error('EPIPE')); } });
   const { done } = run({ handle: echo, out: broken, input });
@@ -288,7 +288,7 @@ test('транспорт: входной поток без unref (файл/те�
 test('транспорт: уже записанные корректные ответы не теряются при штатном завершении, а unref не мешает EOF', async () => {
   const c = collector();
   let unrefs = 0;
-  const input = new PassThrough();
+  const input: PassThrough & { unref?: () => PassThrough } = new PassThrough();
   input.unref = () => { unrefs++; return input; };
   const { done } = run({ handle: echo, out: c.out, input });
   input.end('a\nb\n');

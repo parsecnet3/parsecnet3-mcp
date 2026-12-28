@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { moduleReferences, textTest } from './helpers/module-syntax.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
 import { ENVELOPE_NS, NS, XSI, el, envelope, escapeAttr, escapeText, expectedHeaders, fault, request, response, serialize } from './helpers/expected-xml.ts';
 
 const soap = 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -19,7 +20,7 @@ test('построитель воспроизводит буквальные т�
 });
 
 test('состояния поля различаются: пропуск, пустая строка, nil, вложенная запись, пустой массив', () => {
-  const body = (fields) => request({ method: 'M', fields }).replace(/^.*<M xmlns="[^"]+"/s, '<M').replace('</s:Body></s:Envelope>', '');
+  const body = (fields: readonly FieldEntry[]) => request({ method: 'M', fields }).replace(/^.*<M xmlns="[^"]+"/s, '<M').replace('</s:Body></s:Envelope>', '');
   assert.equal(body([['a', undefined]]), '<M/>');                         // пропуск: нет элемента
   assert.equal(body([['a', '']]), '<M><a/></M>');                          // пустая строка
   assert.equal(body([['a', null]]), `<M><a xmlns:i="${XSI}" i:nil="true"/></M>`); // nil
