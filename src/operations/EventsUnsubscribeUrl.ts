@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements EventsUnsubscribeUrl and EventsUnsubscribeUrlResponse, types BaseResult, guid; reference docs/en/reference/EventsUnsubscribeUrl.md and docs/ru/reference/EventsUnsubscribeUrl.md.
 // Префикс передаётся буквально; какие подписки совпали, служба в документированном ответе не сообщает.
 
-import { SESSION_ID, S2_DESTRUCTIVE, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, SESSION_ID, S2_DESTRUCTIVE, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'EventsUnsubscribeUrl',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('EventsUnsubscribeUrl', [SESSION_ID, field('urlDestination', STRING, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

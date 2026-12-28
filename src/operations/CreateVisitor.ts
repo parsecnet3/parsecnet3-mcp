@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateVisitor and CreateVisitorResponse, types BaseObject, BasePerson, Person, GuidResult, BaseResult, guid; reference docs/en/reference/CreateVisitor.md and docs/ru/reference/CreateVisitor.md.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateVisitor',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('CreateVisitor', [SESSION_ID, field('person', q('Person'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

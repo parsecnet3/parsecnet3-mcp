@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteIdentifier and DeleteIdentifierResponse, types BaseResult, guid; reference docs/en/reference/DeleteIdentifier.md and docs/ru/reference/DeleteIdentifier.md.
 // Параметр называется Code (заглавная буква, как в WSDL), необязателен (minOccurs=0): пропуск, "" и пробелы различаются. Субъект не указывается — цель определяет служба. MCP не откатывает удаление. Результат объявлен BaseResult.
 
-import { S1_DESTRUCTIVE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_DESTRUCTIVE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteIdentifier', [SESSION_ID, field('Code', STRING, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

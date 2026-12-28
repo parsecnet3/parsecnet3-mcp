@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetAllBioIdentifiers and GetAllBioIdentifiersResponse, types BaseObject, ArrayOfBioIdentifier, BioIdentifier, guid; reference docs/en/reference/GetAllBioIdentifiers.md and docs/ru/reference/GetAllBioIdentifiers.md.
 // Результат — массив БЕЗ поля Result (resultPolicy value); охват и размер ответа схемой не ограничены: ответ больше --max-soap-response или снимочного бюджета — отказ без частичной выдачи. Шаблоны не логируются.
 
-import { S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetAllBioIdentifiers',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetAllBioIdentifiers', [SESSION_ID, field('systemID', STRING, { min: 0 })], q('ArrayOfBioIdentifier')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

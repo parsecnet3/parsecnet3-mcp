@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeletePerson and DeletePersonResponse, types BaseResult, guid; reference docs/en/reference/DeletePerson.md and docs/ru/reference/DeletePerson.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Каскады, судьба связанных записей и откат в PDF не описаны; MCP их не выполняет и не проверяет.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, wire, q } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, wire, q } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeletePerson',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeletePerson', [SESSION_ID, field('personID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

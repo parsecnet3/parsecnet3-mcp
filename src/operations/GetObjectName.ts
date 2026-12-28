@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetObjectName and GetObjectNameResponse, types BaseResult, StringResult, guid; reference docs/en/reference/GetObjectName.md and docs/ru/reference/GetObjectName.md.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetObjectName',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetObjectName', [SESSION_ID, field('objectID', GUID)], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateStockIdentifier and CreateStockIdentifierResponse, types BaseResult, guid; reference docs/en/reference/CreateStockIdentifier.md and docs/ru/reference/CreateStockIdentifier.md.
 // cardCode необязателен (minOccurs=0): пропуск, "" и пробелы различаются, формат кода MCP не проверяет. Код карты — значение доступа: MCP не пишет его в stderr и собственные ошибки. Результат объявлен BaseResult.
 
-import { GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateStockIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreateStockIdentifier', [SESSION_ID, field('cardCode', STRING, { min: 0 }), field('accessGroupID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetMultipleBioIdentifiers and GetMultipleBioIdentifiersResponse, types BaseObject, ArrayOfGuid, ArrayOfBioIdentifier, BioIdentifier, guid; reference docs/en/reference/GetMultipleBioIdentifiers.md and docs/ru/reference/GetMultipleBioIdentifiers.md.
 // personIDs — ArrayOfGuid (порядок и повторы сохраняются; пропуск ≠ []), массив не усекается и не дробится; результат — массив БЕЗ поля Result (resultPolicy value), большой ответ — страницы из снимка. Шаблоны не логируются.
 
-import { GUID, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetMultipleBioIdentifiers',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetMultipleBioIdentifiers', [SESSION_ID, field('personIDs', q('ArrayOfGuid'), { min: 0 }), field('systemID', STRING, { min: 0 })], q('ArrayOfBioIdentifier')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

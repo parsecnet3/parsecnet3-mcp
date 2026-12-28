@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateTempAccessGroup and CreateTempAccessGroupResponse, types GuidResult, BaseResult, ArrayOfGuid, guid; reference docs/en/reference/CreateTempAccessGroup.md and docs/ru/reference/CreateTempAccessGroup.md.
 // scheduleID обязателен, territories необязателен (пропуск ≠ []). Value обязателен по WSDL и выдаётся как данные (ключ группы); Result≠0 — отказ службы; без квитанции исход неизвестен.
 
-import { GUID, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateTempAccessGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreateTempAccessGroup', [SESSION_ID, field('scheduleID', GUID), field('territories', q('ArrayOfGuid'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

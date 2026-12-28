@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements EventsSubscribe and EventsSubscribeResponse, types GuidResult, BaseResult, EventFilter, ArrayOfUnsignedInt, guid; reference docs/en/reference/EventsSubscribe.md and docs/ru/reference/EventsSubscribe.md.
 // Value — обычный GUID подписки, без ссылки MCP; `urlDestination` передаётся службе как аргумент SDK.
 
-import { INT, SESSION_ID, S2_SECURITY, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, INT, SESSION_ID, S2_SECURITY, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'EventsSubscribe',
@@ -21,4 +21,4 @@ export const declaration = Object.freeze({
   ], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

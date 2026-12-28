@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteHolidays and DeleteHolidaysResponse, types BaseObject, BaseResult, ArrayOfHoliday, Holiday, guid; reference docs/en/reference/DeleteHolidays.md and docs/ru/reference/DeleteHolidays.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Критерий выбора удаляемых записей PDF не описывает; MCP его не задаёт.
 
-import { S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteHolidays',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteHolidays', [SESSION_ID, field('holidays', q('ArrayOfHoliday'), { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

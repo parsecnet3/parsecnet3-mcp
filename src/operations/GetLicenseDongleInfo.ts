@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetLicenseDongleInfo and GetLicenseDongleInfoResponse, types guid; reference docs/en/reference/GetLicenseDongleInfo.md and docs/ru/reference/GetLicenseDongleInfo.md.
 
-import { S1_READ, SESSION_ID, STRING, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, STRING, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetLicenseDongleInfo',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetLicenseDongleInfo', [SESSION_ID], STRING),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

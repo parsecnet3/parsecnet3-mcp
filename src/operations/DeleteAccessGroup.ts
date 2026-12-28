@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteAccessGroup and DeleteAccessGroupResponse, types BaseResult, guid; reference docs/en/reference/DeleteAccessGroup.md and docs/ru/reference/DeleteAccessGroup.md.
 // Результат объявлен BaseResult: по WSDL допустимы наследники; Result≠0 — отказ службы; без квитанции исход неизвестен. Каскады и откат MCP не выполняет.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteAccessGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteAccessGroup', [SESSION_ID, field('accessGroupID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);
