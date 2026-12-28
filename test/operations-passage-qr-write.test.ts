@@ -5,29 +5,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
+import type { Failure, JsonObject } from '../contracts/kernel.d.mts';
 import { bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 
-const VERSIONS = ['1.1', '1.2'];
-const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const VERSIONS = ['1.1', '1.2'] as const;
+/** Данные квитанции записи (BaseResult/GuidResult), читаемые поимённо. */
+type ReceiptData = { readonly Result?: unknown; readonly ErrorMessage?: unknown; readonly Value?: unknown };
+/** Служебные сведения ответа; `dataState` в общем типе кадра не описан. */
+type McpInfo = NonNullable<CycleFrame['structuredContent']['mcp']> & { readonly dataState?: string };
+type RoleFields = { ID?: string | undefined; NAME?: string | undefined; DESCRIPTION?: string | undefined };
+/** Операция таблицы: типовые аргументы, ожидаемые поля запроса, риск; `guid` — результат GuidResult. */
+type Op = { name: string; args: JsonObject; fields: readonly FieldEntry[]; risk: string; guid?: true };
+type NameArgs = readonly [name: string, args: unknown];
+const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ROLE_ID = G(0xa1);
 const ZERO = '00000000-0000-0000-0000-000000000000';
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+// `as`: data кадра — запись результата записи; `mcp` присутствует во всех ветвях, кроме отказа до сети, и дополняется dataState.
+const data = (frame: CycleFrame) => frame.structuredContent.data as ReceiptData;
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as McpInfo;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;   // `!`: вызывается только там, где по замыслу теста ответ — отказ ядра
 /** Разметка Result, ErrorMessage?, Value? у GuidResult и BaseResult (WSDL: одна и та же цепочка полей). */
 const receipt = stringResult;
 /** Поле `role` ожидаемого XML: [имя, значение] с вложенными полями записи PassageRole в порядке WSDL (undefined — поле пропущено). */
-const roleField = ({ ID, NAME, DESCRIPTION }) => ['role', [['ID', ID], ['NAME', NAME], ['DESCRIPTION', DESCRIPTION]]];
+const roleField = ({ ID, NAME, DESCRIPTION }: RoleFields): FieldEntry => ['role', [['ID', ID], ['NAME', NAME], ['DESCRIPTION', DESCRIPTION]]];
 
 /** Пять операций: типовые аргументы, ожидаемые поля запроса (после sessionID), риск, исход по умолчанию. */
-const OPS = [
+const OPS: readonly Op[] = [
   { name: 'CreatePassageRole', args: { role: { ID: ROLE_ID, NAME: 'Охрана', DESCRIPTION: 'Группа' } }, fields: [roleField({ ID: ROLE_ID, NAME: 'Охрана', DESCRIPTION: 'Группа' })], risk: 'write', guid: true },
   { name: 'SavePassageRole', args: { role: { ID: ROLE_ID, NAME: 'Охрана', DESCRIPTION: 'Группа' } }, fields: [roleField({ ID: ROLE_ID, NAME: 'Охрана', DESCRIPTION: 'Группа' })], risk: 'write' },
   { name: 'DeletePassageRole', args: { roleID: ROLE_ID }, fields: [['roleID', ROLE_ID]], risk: 'destructive' },
   { name: 'CreateAdvancedQRGroup', args: { groupID: 7, groupName: 'Группа QR', territories: [G(1), G(2)] }, fields: [['groupID', '7'], ['groupName', 'Группа QR'], ['territories', [['guid', G(1)], ['guid', G(2)]]]], risk: 'write' },
   { name: 'DeleteAdvancedQRGroup', args: { groupID: 7 }, fields: [['groupID', '7']], risk: 'destructive' },
 ];
-const ok = (op, extra = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
+const ok = (op: Op, extra = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
 
 // ───────────── точные POST, все поля ответа ─────────────
 
@@ -45,7 +57,7 @@ test('пять операций: точный POST внутреннего цик
 });
 
 test('CreatePassageRole: GuidResult.Value — как пришёл (регистр шестнадцатеричных цифр сохраняется, нулевой GUID — обычное значение); Value обязателен по WSDL', async () => {
-  const op = OPS[0];
+  const op = OPS[0]!;   // `!`: индексы OPS — в пределах таблицы из пяти операций
   for (const value of ['0A0B0C0D-0E0F-4A0B-8C0D-0E0F0A0B0C0D', '0a0b0c0d-0e0f-4a0b-8c0d-0e0f0a0b0c0d', ZERO]) {
     const { frame } = await callOnce({ name: op.name, args: op.args, contents: receipt(op.name, { result: 0, value }) });
     assert.deepEqual([frame.isError, data(frame)], [undefined, { Result: 0, Value: value }]);
@@ -54,7 +66,7 @@ test('CreatePassageRole: GuidResult.Value — как пришёл (регист�
 
 // ───────────── вход: PassageRole, short, массив, пропуск ≠ "" ─────────────
 
-const ROLE_CASES = [
+const ROLE_CASES: readonly (readonly [label: string, role: RoleFields])[] = [
   ['нулевой ID, NAME и DESCRIPTION пропущены', { ID: ZERO }],
   ['заданный ID, NAME и DESCRIPTION — пустые строки (≠ пропуск)', { ID: ROLE_ID, NAME: '', DESCRIPTION: '' }],
   ['NAME задан, DESCRIPTION пропущен', { ID: ROLE_ID, NAME: 'Только имя' }],
@@ -64,7 +76,7 @@ const ROLE_CASES = [
 
 test('CreatePassageRole и SavePassageRole: role — пропуск / "" / юникод различаются на проводе (ID, NAME?, DESCRIPTION? в порядке WSDL), нулевой ID допустим, регистр GUID сохраняется; обе версии SOAP', async () => {
   for (const name of ['CreatePassageRole', 'SavePassageRole']) {
-    const op = OPS.find((item) => item.name === name);
+    const op = OPS.find((item) => item.name === name)!;   // `!`: имя взято из таблицы OPS
     for (const [label, role] of ROLE_CASES) for (const version of VERSIONS) {
       const { run, frame } = await callOnce({ name, args: { role }, version, contents: ok(op) });
       assert.equal(frame.isError, undefined, `${name}: ${label}`);
@@ -75,7 +87,7 @@ test('CreatePassageRole и SavePassageRole: role — пропуск / "" / юн�
 
 test('CreatePassageRole и SavePassageRole: role пропущен целиком (minOccurs=0) — запрос без элемента role; поведение службы MCP не предсказывает', async () => {
   for (const name of ['CreatePassageRole', 'SavePassageRole']) {
-    const { run, frame } = await callOnce({ name, args: {}, contents: ok(OPS.find((item) => item.name === name)) });
+    const { run, frame } = await callOnce({ name, args: {}, contents: ok(OPS.find((item) => item.name === name)!) });
     assert.equal(frame.isError, undefined, name);
     assert.deepEqual(bodiesOf(run), s1Posts('1.1', name, []), `${name}: без элемента role`);
   }
@@ -83,22 +95,22 @@ test('CreatePassageRole и SavePassageRole: role пропущен целиком
 
 test('DeletePassageRole: нулевой и ненулевой GUID, регистр сохраняется, ровно один POST метода; обе версии SOAP', async () => {
   for (const roleID of [ZERO, ROLE_ID, 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D']) for (const version of VERSIONS) {
-    const { run } = await callOnce({ name: 'DeletePassageRole', args: { roleID }, version, contents: ok(OPS[2]) });
+    const { run } = await callOnce({ name: 'DeletePassageRole', args: { roleID }, version, contents: ok(OPS[2]!) });
     assert.deepEqual(bodiesOf(run), s1Posts(version, 'DeletePassageRole', [['roleID', roleID]]), `SOAP ${version}`);
   }
 });
 
 test('CreateAdvancedQRGroup: groupID −32768, 0, 32767 (границы xs:short); groupName пропущен / "" / юникод; territories пропущен / [] / много GUID (порядок и повторы сохраняются) — разные точные XML обеих версий', async () => {
   const many = Array.from({ length: 40 }, (_, i) => G(i % 5));
-  const cases = [
+  const cases: readonly (readonly [args: unknown, fields: readonly FieldEntry[]])[] = [
     [{ groupID: -32768 }, [['groupID', '-32768']]],
     [{ groupID: 0, groupName: '' }, [['groupID', '0'], ['groupName', '']]],
     [{ groupID: 32767, groupName: 'Гараж &<>', territories: [] }, [['groupID', '32767'], ['groupName', 'Гараж &<>'], ['territories', []]]],
-    [{ groupID: 1, territories: many }, [['groupID', '1'], ['territories', many.map((guid) => ['guid', guid])]]],
+    [{ groupID: 1, territories: many }, [['groupID', '1'], ['territories', many.map((guid): FieldEntry => ['guid', guid])]]],
     [{ groupID: -1, groupName: 'Я'.repeat(500), territories: [G(9), G(3), G(9)] }, [['groupID', '-1'], ['groupName', 'Я'.repeat(500)], ['territories', [['guid', G(9)], ['guid', G(3)], ['guid', G(9)]]]]],
   ];
   for (const [args, fields] of cases) for (const version of VERSIONS) {
-    const { run, frame } = await callOnce({ name: 'CreateAdvancedQRGroup', args, version, contents: ok(OPS[3]) });
+    const { run, frame } = await callOnce({ name: 'CreateAdvancedQRGroup', args, version, contents: ok(OPS[3]!) });
     assert.equal(frame.isError, undefined, JSON.stringify(args).slice(0, 60));
     assert.deepEqual(bodiesOf(run), s1Posts(version, 'CreateAdvancedQRGroup', fields), `SOAP ${version}: ${JSON.stringify(args).slice(0, 60)}`);
   }
@@ -106,7 +118,7 @@ test('CreateAdvancedQRGroup: groupID −32768, 0, 32767 (границы xs:short
 
 test('DeleteAdvancedQRGroup: границы xs:short (−32768, 0, 32767) — точные XML обеих версий, ровно один POST метода', async () => {
   for (const groupID of [-32768, 0, 32767]) for (const version of VERSIONS) {
-    const { run } = await callOnce({ name: 'DeleteAdvancedQRGroup', args: { groupID }, version, contents: ok(OPS[4]) });
+    const { run } = await callOnce({ name: 'DeleteAdvancedQRGroup', args: { groupID }, version, contents: ok(OPS[4]!) });
     assert.deepEqual(bodiesOf(run), s1Posts(version, 'DeleteAdvancedQRGroup', [['groupID', String(groupID)]]), `SOAP ${version}`);
   }
 });
@@ -140,7 +152,7 @@ test('ответ метода без элемента …Result — исход �
   for (const op of OPS) {
     const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: '' });
     assert.deepEqual([frame.isError, mcp(frame).outcome, mcp(frame).dataState, 'data' in frame.structuredContent], [true, 'unknown', 'absent', false], op.name);
-    assert.deepEqual(mcp(frame).warnings.map((warning) => warning.code), ['receipt_absent'], op.name);
+    assert.deepEqual(mcp(frame).warnings!.map((warning) => warning.code), ['receipt_absent'], op.name);   // `!`: у ответа без квитанции предупреждения есть
     assert.equal(run.posts.length, 3, `${op.name}: метод отправлен один раз`);
   }
 });
@@ -156,12 +168,12 @@ test('квитанция повреждена: xsi:nil результата, н�
 });
 
 test('Result=0 без обязательного GuidResult.Value — ответ невалиден по WSDL (xml_invalid), но служба подтвердила запись: исход executed_unreadable, а не rejected и не unknown; data нет', async () => {
-  const { frame } = await callOnce({ name: 'CreatePassageRole', args: OPS[0].args, contents: receipt('CreatePassageRole', { result: 0 }) });
+  const { frame } = await callOnce({ name: 'CreatePassageRole', args: OPS[0]!.args, contents: receipt('CreatePassageRole', { result: 0 }) });
   assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, 'data' in frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false]);
 });
 
 test('CreatePassageRole: Value не GUID по шаблону XSD — ответ невалиден (xml_invalid, без data); у подтверждённой записи исход executed_unreadable', async () => {
-  const { frame } = await callOnce({ name: 'CreatePassageRole', args: OPS[0].args, contents: receipt('CreatePassageRole', { result: 0, value: 'не-guid' }) });
+  const { frame } = await callOnce({ name: 'CreatePassageRole', args: OPS[0]!.args, contents: receipt('CreatePassageRole', { result: 0, value: 'не-guid' }) });
   assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, 'data' in frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false]);
 });
 
@@ -172,7 +184,7 @@ test('ответ с неизвестным полем результата пр�
     assert.deepEqual([confirmed.frame.isError, errorOf(confirmed.frame).code, errorOf(confirmed.frame).outcome, 'data' in confirmed.frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], `${op.name}: лишнее поле при Result=0`);
     assert.equal(confirmed.run.posts.length, 3, `${op.name}: повторов нет`);
     const refused = await callOnce({ name: op.name, args: op.args, contents: wrap(`${op.name}Result`, `${tag('Result', -1)}${guid}${tag('EXTRA', '1')}`) });
-    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
+    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp!.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
   }
 });
 
@@ -186,7 +198,7 @@ test('неизвестный xsi:type результата (квитанция �
 
 // ───────────── неверные аргументы — ноль сети ─────────────
 
-const BAD = [
+const BAD: readonly NameArgs[] = [
   ['CreatePassageRole', { role: { ID: 'не-guid' } }], ['CreatePassageRole', { role: {} }], ['CreatePassageRole', { role: { ID: ROLE_ID, NAME: null } }], ['CreatePassageRole', { role: null }],
   ['CreatePassageRole', { role: { ID: ROLE_ID, ЛИШНЕЕ: 1 } }], ['CreatePassageRole', { role: { ID: ROLE_ID, NAME: 5 } }], ['CreatePassageRole', { role: { ID: '00000000-0000-4000-8000-00000000000' } }],
   ['CreatePassageRole', { role: { ID: ROLE_ID, $type: 'СтранныйТип' } }], ['CreatePassageRole', { role: 'строка' }], ['CreatePassageRole', { лишний: 1 }], ['CreatePassageRole', { sessionRef: 'чужая', role: { ID: ROLE_ID } }],
@@ -211,7 +223,7 @@ test('неверные аргументы всех пяти операций (GU
 });
 
 test('null у необязательного не-nillable поля (NAME, DESCRIPTION, groupName, territories) — invalid_arguments с подсказкой «опустите поле» (reason omit_field); значение не отражается', async () => {
-  for (const [name, args] of [['CreatePassageRole', { role: { ID: ROLE_ID, NAME: null } }], ['SavePassageRole', { role: { ID: ROLE_ID, DESCRIPTION: null } }], ['CreateAdvancedQRGroup', { groupID: 1, groupName: null }], ['CreateAdvancedQRGroup', { groupID: 1, territories: null }], ['CreatePassageRole', { role: null }]]) {
+  for (const [name, args] of [['CreatePassageRole', { role: { ID: ROLE_ID, NAME: null } }], ['SavePassageRole', { role: { ID: ROLE_ID, DESCRIPTION: null } }], ['CreateAdvancedQRGroup', { groupID: 1, groupName: null }], ['CreateAdvancedQRGroup', { groupID: 1, territories: null }], ['CreatePassageRole', { role: null }]] as const) {
     const { frame } = await callOnce({ name, args, replies: [] });
     assert.deepEqual([errorOf(frame).code, errorOf(frame).reason], ['invalid_arguments', 'omit_field'], name);
   }
@@ -220,7 +232,7 @@ test('null у необязательного не-nillable поля (NAME, DESCR
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, исход not_sent, ноль POST); по умолчанию внутренний сеанс запрещён', async () => {
   for (const op of OPS) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${op.name}`], messages: [toolCall(2, op.name, op.args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
+    const frame = resultOf(run) as CycleFrame;   // `as`: result ответа tools/call имеет форму кадра результата
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'internal_session_denied', 'not_sent'], op.name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], op.name);
   }
@@ -230,7 +242,7 @@ test('без --internal-session=allow и без sessionRef: вызов отве�
 
 test('записи объявлены честно: write → destructiveHint=false, destructive → destructiveHint=true, readOnlyHint=false и idempotentHint=false у всех пяти; описание ≤400 символов и называет изменение данных службы; MCP не обещает откат', () => {
   for (const op of OPS) {
-    const entry = REGISTRY.find((item) => item.name === op.name).operation;
+    const entry = REGISTRY.find((item) => item.name === op.name)!.operation!;   // `!`: имя взято из реестра, у всех записей есть operation
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass], [op.risk, op.risk, true, 'S1'], op.name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [false, false, op.risk === 'destructive', true], op.name);
     assert.ok([...entry.description].length <= 400, `${op.name}: ${[...entry.description].length}`);

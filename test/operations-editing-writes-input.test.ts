@@ -8,19 +8,25 @@
 // Ожидаемые тела строятся независимо (expected-xml.ts, Buffer для base64). Исходы и lifecycle — operations-editing-writes-outcome.test.ts; утечки — …-leak.test.ts. Службы нет: двойник.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, Json, JsonObject, RefKind } from '../contracts/kernel.d.mts';
 import { el } from './helpers/expected-xml.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 import { validateJson } from '../src/kernel/schema.ts';
 import { EDIT_KEYS, G, MINIMAL, NIL_GUID, NS, XS, XSI, EDIT_WRITES, EDIT_WRITE_NAMES, b64, consumerReply, errorOf, expectedBody, nil, prepare, raw, rec, tx } from './helpers/editing-writes-kit.ts';
+import type { BodyNode } from './helpers/editing-writes-kit.ts';
 import { SKEYS } from './helpers/editing-sessions-kit.ts';
 
-const VERSIONS = ['1.1', '1.2'];
+const VERSIONS = ['1.1', '1.2'] as const;
 const BUDGET = { maxIssues: 20, maxDepth: 64, maxSteps: 100_000 };
 const MARKER = 'SYNTH-ATTACKER-VALUE';
+/** Имя операции записи (ключ EDIT_WRITES). `for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[])` в файле — `as`: список имён — ключи EDIT_WRITES (Object.keys даёт `string[]`). */
+type EditWriteName = keyof typeof EDIT_WRITES;
+// `!`: во всех `errorOf(...)!` сценарий ожидает отказ (ветвь Failure); без него было бы то же TypeError, как и раньше.
 
 // ───────────── метаданные и схема входа ─────────────
 
-const META = Object.freeze({
+type Meta = { readonly domain: string; readonly data: readonly string[]; readonly consume: boolean; readonly required: readonly string[]; readonly props: readonly string[]; readonly kind: RefKind; readonly wire: string; readonly arg: string };
+const META: Readonly<Record<EditWriteName, Meta>> = Object.freeze({
   SavePerson: { domain: 'person', data: ['personal'], consume: true, required: ['personEditRef'], props: ['person', 'personEditRef'], kind: 'personEdit', wire: 'personEditSessionID', arg: 'personEditRef' },
   SetPersonPhoto: { domain: 'person', data: ['photo'], consume: true, required: ['personEditRef'], props: ['personEditRef', 'photoByteArray'], kind: 'personEdit', wire: 'personEditSessionID', arg: 'personEditRef' },
   SetPersonOrgUnit: { domain: 'person', data: ['personal'], consume: true, required: ['orgUnitID', 'personEditRef'], props: ['orgUnitID', 'personEditRef'], kind: 'personEdit', wire: 'personEditSessionID', arg: 'personEditRef' },
@@ -32,29 +38,30 @@ const META = Object.freeze({
 
 test('метаданные семи операций: S3, risk write, effect write, changesData true, BaseResult, paging none, ссылка редактирования ВМЕСТО ключа, нет sessionRef и sessionID, internalDeps пуст; метки = строка редакции; consume ТОЛЬКО у четырёх (у трёх остальных PDF автозакрытия не обещает)', () => {
   assert.deepEqual(EDIT_WRITE_NAMES.length, 7);
-  for (const name of EDIT_WRITE_NAMES) {
+  for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
     const { op } = EDIT_WRITES[name], meta = META[name];
     assert.deepEqual([op.sessionClass, op.risk, op.effect, op.changesData, op.resultPolicy, op.paging, [...op.internalDeps], op.domain, [...op.data]], ['S3', 'write', 'write', true, 'baseResult', 'none', [], meta.domain, meta.data], name);
     assert.deepEqual(op.refs, [{ arg: meta.arg, wire: meta.wire, kind: meta.kind }], `${name}: ссылка редактирования вместо ключа`);
     assert.deepEqual(op.lifecycle, meta.consume ? { action: 'consume', kind: meta.kind, arg: meta.arg, when: 'Result=0' } : undefined, `${name}: lifecycle (consume — только по PDF)`);
-    assert.deepEqual([...op.inputSchema.required].sort(), meta.required, `${name}: обязательные аргументы`);
-    assert.deepEqual(Object.keys(op.inputSchema.properties).sort(), meta.props, `${name}: публичные аргументы`);
+    // `as`: у схемы входа есть `required` (список имён) и `properties` (запись).
+    assert.deepEqual([...(op.inputSchema.required as readonly string[])].sort(), meta.required, `${name}: обязательные аргументы`);
+    assert.deepEqual(Object.keys(op.inputSchema.properties as JsonObject).sort(), meta.props, `${name}: публичные аргументы`);
     assert.equal(op.inputSchema.additionalProperties, false, name);
     assert.ok(!op.request.fields.some((field) => field.name.local === 'sessionID'), `${name}: sessionID в запросе нет`);
-    assert.equal(op.request.fields[0].name.local, meta.wire, `${name}: ключ редактирования — первое поле запроса`);
+    assert.equal(op.request.fields[0]!.name.local, meta.wire, `${name}: ключ редактирования — первое поле запроса`);   // `!`: у S3-записи первое поле — ключ редактирования
     assert.deepEqual(op.annotations, { title: op.title, readOnlyHint: false, idempotentHint: false, destructiveHint: false, openWorldHint: true }, name);
-    const row = REVISION.rowFor(name);
+    const row = REVISION.rowFor(name)!;   // `!`: имя взято из реестра операций — строка редакции есть
     assert.deepEqual([op.domain, op.risk, [...op.data]], [row.domain, row.risk, [...row.data]], `${name}: метки равны строке редакции`);
     assert.ok([...op.description].length <= 400 && op.description.includes(meta.arg), `${name}: описание ≤400 и называет ссылку`);
     assert.ok(!/можно откатить|откат возможен|восстанавлива|вернёт назад/i.test(op.description), `${name}: откат не обещается`);
   }
   assert.match(EDIT_WRITES.SetPersonPhoto.op.description, /особо чувствительн/, 'фото — чувствительные данные');
-  for (const name of ['SetPersonWorktimeSchedule', 'SetPersonExtraFieldValue', 'SetPersonExtraFieldValues']) assert.match(EDIT_WRITES[name].op.description, /Автозакрытие[^.]*не обещает/, `${name}: описание говорит, что автозакрытие не обещано`);
+  for (const name of ['SetPersonWorktimeSchedule', 'SetPersonExtraFieldValue', 'SetPersonExtraFieldValues'] as const) assert.match(EDIT_WRITES[name].op.description, /Автозакрытие[^.]*не обещает/, `${name}: описание говорит, что автозакрытие не обещано`);
 });
 
 // ───────────── точное тело и заголовки ─────────────
 
-for (const name of EDIT_WRITE_NAMES) for (const version of VERSIONS) {
+for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) for (const version of VERSIONS) {
   test(`${name}, SOAP ${version}: точное тело — ключ редактирования ПЕРВЫМ полем (подставлен ядром), sessionID и ключ сеанса в теле нет; SOAPAction и Content-Type; ровно один POST; результат {operation,data:{Result:0},mcp:{}} валиден по схеме выхода`, async () => {
     const p = await prepare(name, { version, replies: [consumerReply(name, { version })] });
     const frame = await p.call(MINIMAL[name].args);
@@ -77,9 +84,11 @@ for (const name of EDIT_WRITE_NAMES) for (const version of VERSIONS) {
 // ───────────── формы входа ─────────────
 
 const PERSON = G(0x11), ORG = G(0x12);
-const NAMES5 = [['FIRST_NAME', 'Имя'], ['LAST_NAME', 'Фамилия'], ['MIDDLE_NAME', 'Отчество'], ['TAB_NUM', 'TAB001']];
-const personNodes = (fields, type) => rec('person', fields.map(([k, v]) => tx(k, v)), type);
-const PHOTO_FORMS = [
+const NAMES5 = [['FIRST_NAME', 'Имя'], ['LAST_NAME', 'Фамилия'], ['MIDDLE_NAME', 'Отчество'], ['TAB_NUM', 'TAB001']] as const;
+const personNodes = (fields: readonly (readonly [string, string])[], type?: string) => rec('person', fields.map(([k, v]) => tx(k, v)), type);
+/** Форма фото: подпись, вход (`undefined` — пропуск), текст на проводе. */
+type PhotoForm = readonly [label: string, input: string | undefined, wire: string | undefined];
+const PHOTO_FORMS: readonly PhotoForm[] = [
   ['пропуск PHOTO', undefined, undefined], ['пустая строка (≠ пропуск)', '', ''],
   ['1 байт, паддинг ==', b64([0x41]), 'QQ=='], ['2 байта, паддинг =', b64([0x41, 0x42]), 'QUI='], ['3 байта, без паддинга', b64([0x41, 0x42, 0x43]), 'QUJD'],
   ['QUJDRA== (4 байта)', 'QUJDRA==', 'QUJDRA=='], ['QUJD  RA== (те же 4 байта, пробелы XSD) — на проводе каноническая форма', 'QUJD  RA==', 'QUJDRA=='],
@@ -88,8 +97,10 @@ const PHOTO_FORMS = [
   ['100 КиБ', Buffer.alloc(100 * 1024, 0xab).toString('base64'), Buffer.alloc(100 * 1024, 0xab).toString('base64')],
   ['700 000 байт (≈ 933 тыс. символов base64, близко к входному бюджету 1 МиБ)', Buffer.alloc(700_000, 0xcd).toString('base64'), Buffer.alloc(700_000, 0xcd).toString('base64')],
 ];
-const ANY = (attrs, text) => raw(`<value${attrs}>${text}</value>`);
-const FORMS = {
+const ANY = (attrs: string, text: string) => raw(`<value${attrs}>${text}</value>`);
+/** Форма входа: подпись, аргументы, ожидаемые узлы тела и необязательное поле, на проводе равное Guid.Empty. */
+type Form = readonly [label: string, args: JsonObject, nodes: readonly (BodyNode | null)[], nilField?: string];
+const FORMS: Readonly<Record<EditWriteName, readonly Form[]>> = {
   SavePerson: [
     ['person пропущен (minOccurs=0) — запрос без элемента', {}, []],
     ['BasePerson: только ID — без xsi:type', { person: { ID: PERSON } }, [rec('person', [tx('ID', PERSON)])]],
@@ -100,7 +111,7 @@ const FORMS = {
     ['Person: SUBJECT_TYPE 0 (≠ пропуск), 2, граничные −2147483648 и 2147483647 передаются как заданы', { person: { $type: 'Person', ID: PERSON, ORG_ID: ORG, SUBJECT_TYPE: 0 } }, [rec('person', [tx('ID', PERSON), tx('ORG_ID', ORG), tx('SUBJECT_TYPE', '0')], 'Person')]],
     ['Person: SUBJECT_TYPE = −2147483648', { person: { $type: 'Person', ID: PERSON, ORG_ID: ORG, SUBJECT_TYPE: -2147483648 } }, [rec('person', [tx('ID', PERSON), tx('ORG_ID', ORG), tx('SUBJECT_TYPE', '-2147483648')], 'Person')]],
     ['Person: SUBJECT_TYPE = 2147483647 и все поля цепочки в порядке WSDL', { person: { $type: 'Person', SUBJECT_TYPE: 2147483647, ORG_ID: ORG, TAB_NUM: 'T', MIDDLE_NAME: 'O', LAST_NAME: 'F', FIRST_NAME: 'I', ID: PERSON } }, [rec('person', [tx('ID', PERSON), tx('FIRST_NAME', 'I'), tx('LAST_NAME', 'F'), tx('MIDDLE_NAME', 'O'), tx('TAB_NUM', 'T'), tx('ORG_ID', ORG), tx('SUBJECT_TYPE', '2147483647')], 'Person')]],
-    ...PHOTO_FORMS.map(([label, input, wire]) => [`PersonWithPhoto: PHOTO — ${label}`, { person: { $type: 'PersonWithPhoto', ID: PERSON, ORG_ID: ORG, ...(input === undefined ? {} : { PHOTO: input }) } }, [rec('person', [tx('ID', PERSON), tx('ORG_ID', ORG), tx('PHOTO', wire)], 'PersonWithPhoto')]]),
+    ...PHOTO_FORMS.map(([label, input, wire]): Form => [`PersonWithPhoto: PHOTO — ${label}`, { person: { $type: 'PersonWithPhoto', ID: PERSON, ORG_ID: ORG, ...(input === undefined ? {} : { PHOTO: input }) } }, [rec('person', [tx('ID', PERSON), tx('ORG_ID', ORG), tx('PHOTO', wire)], 'PersonWithPhoto')]]),
     ['PersonWithPhoto: все поля цепочки (ID, имена, ORG_ID, SUBJECT_TYPE, PHOTO) в порядке WSDL', { person: { $type: 'PersonWithPhoto', PHOTO: 'AQID', SUBJECT_TYPE: 1, ORG_ID: ORG, TAB_NUM: 'T', MIDDLE_NAME: 'O', LAST_NAME: 'F', FIRST_NAME: 'I', ID: PERSON } }, [rec('person', [tx('ID', PERSON), tx('FIRST_NAME', 'I'), tx('LAST_NAME', 'F'), tx('MIDDLE_NAME', 'O'), tx('TAB_NUM', 'T'), tx('ORG_ID', ORG), tx('SUBJECT_TYPE', '1'), tx('PHOTO', 'AQID')], 'PersonWithPhoto')]],
   ],
   SetPersonPhoto: PHOTO_FORMS.map(([label, input, wire]) => [`photoByteArray — ${label}`, input === undefined ? {} : { photoByteArray: input }, [tx('photoByteArray', wire)]]),
@@ -148,12 +159,12 @@ const FORMS = {
   ],
 };
 
-for (const name of EDIT_WRITE_NAMES) for (const version of VERSIONS) {
+for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) for (const version of VERSIONS) {
   test(`${name}, SOAP ${version}: формы входа (пропуск / "" / значение, $type, граничные значения, base64, anyType) — точные тела POST; запись выполнена, один POST на вызов`, async () => {
     for (const [label, args, nodes, nilField] of FORMS[name]) {
       const p = await prepare(name, { version, replies: [consumerReply(name, { version })] });
       const frame = await p.call(args);
-      assert.equal(frame.isError, undefined, `${label}: ${JSON.stringify(frame.structuredContent?.error ?? '').slice(0, 200)}`);
+      assert.equal(frame.isError, undefined, `${label}: ${JSON.stringify((frame.structuredContent as Partial<Failure>)?.error ?? '').slice(0, 200)}`);
       assert.equal(p.sent(), 1, label);
       assert.equal(p.body(), expectedBody(version, name, nodes), `${label}: точное тело`);
       if (nilField !== undefined) assert.ok(p.body().includes(`<${nilField}>00000000-0000-0000-0000-000000000000</${nilField}>`), `${label}: на проводе именно Guid.Empty`);
@@ -162,8 +173,8 @@ for (const name of EDIT_WRITE_NAMES) for (const version of VERSIONS) {
 }
 
 test('SetPersonPhoto и SavePerson/PHOTO: XSD-пробелы допустимы на входе, а на проводе одна каноническая форма — QUJDRA== и QUJD  RA== дают ОДНО И ТО ЖЕ тело; пустое фото ≠ пропуск ≠ значение (три разных тела)', async () => {
-  const bodies = new Map();
-  for (const [label, input] of [['каноническая', 'QUJDRA=='], ['с пробелами', 'QUJD  RA=='], ['пустая', ''], ['пропуск', undefined], ['1 байт', 'QQ==']]) {
+  const bodies = new Map<string, string>();
+  for (const [label, input] of [['каноническая', 'QUJDRA=='], ['с пробелами', 'QUJD  RA=='], ['пустая', ''], ['пропуск', undefined], ['1 байт', 'QQ==']] as const) {
     const p = await prepare('SetPersonPhoto', { replies: [consumerReply('SetPersonPhoto')] });
     assert.equal((await p.call(input === undefined ? {} : { photoByteArray: input })).isError, undefined, label);
     bodies.set(label, p.body());
@@ -174,10 +185,12 @@ test('SetPersonPhoto и SavePerson/PHOTO: XSD-пробелы допустимы 
 
 // ───────────── недопустимый вход ─────────────
 
-const SP = (extra) => ({ person: { ID: PERSON, ...extra } });
-const WP = (extra) => ({ person: { $type: 'PersonWithPhoto', ID: PERSON, ORG_ID: ORG, ...extra } });
+const SP = (extra: JsonObject) => ({ person: { ID: PERSON, ...extra } });
+const WP = (extra: JsonObject) => ({ person: { $type: 'PersonWithPhoto', ID: PERSON, ORG_ID: ORG, ...extra } });
 const PHOTO_BAD = Buffer.from('SYNTH-PHOTO-MARKER-0001').toString('base64');
-const BAD = {
+/** Недопустимый вход: подпись и подмена аргументов (`undefined` — аргумент удаляется). */
+type Bad = readonly [label: string, patch: Readonly<Record<string, Json | undefined>>];
+const BAD: Readonly<Record<EditWriteName, readonly Bad[]>> = {
   SavePerson: [
     ['person: null (элемент не nillable)', { person: null }], ['person: пустая запись (нет обязательного ID)', { person: {} }], ['person: строка', { person: MARKER }], ['person: массив', { person: [] }],
     ['ID не GUID', SP({ ID: MARKER })], ['ID: null', SP({ ID: null })], ['ID: число', SP({ ID: 7 })], ['FIRST_NAME: null (не nillable)', SP({ FIRST_NAME: null })], ['LAST_NAME: число', SP({ LAST_NAME: 5 })],
@@ -225,15 +238,15 @@ const BAD = {
   ],
 };
 
-for (const name of EDIT_WRITE_NAMES) {
+for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
   test(`${name}: недопустимый вход (${BAD[name].length} случаев) даёт invalid_arguments с исходом not_sent, ноль POST, ссылка редактирования жива (отказ настроек её не расходует); значения аргументов (в том числе недекодируемое фото) не отражаются`, async () => {
     for (const [label, patch] of BAD[name]) {
       const p = await prepare(name, { replies: [consumerReply(name)] });
-      const args = { ...MINIMAL[name].args, ...patch };
+      const args: { [key: string]: Json | undefined } = { ...MINIMAL[name].args, ...patch };
       for (const key of Object.keys(args)) if (args[key] === undefined) delete args[key];
-      const frame = await p.call(args);
+      const frame = await p.call(args as JsonObject);   // `as`: ключи со значением `undefined` удалены строкой выше
       assert.equal(frame.isError, true, label);
-      assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome], ['invalid_arguments', 'not_sent'], `${label}: ${errorOf(frame).code}`);
+      assert.deepEqual([errorOf(frame)!.code, errorOf(frame)!.outcome], ['invalid_arguments', 'not_sent'], `${label}: ${errorOf(frame)!.code}`);
       assert.equal(p.sent(), 0, `${label}: ни одного POST`);
       assert.ok(p.alive(), `${label}: ссылка не расходуется отказом настроек`);
       const text = JSON.stringify(frame);
@@ -244,24 +257,24 @@ for (const name of EDIT_WRITE_NAMES) {
 
 test('null у необязательного не-nillable поля: person, orgUnit, photoByteArray и values дают omit_field; anyType value отвергается без подсказки; ни одного POST', async () => {
   for (const [name, args, reason] of [['SavePerson', { person: null }, 'omit_field'], ['SaveOrgUnit', { orgUnit: null }, 'omit_field'], ['SetPersonPhoto', { photoByteArray: null }, 'omit_field'],
-    ['SetPersonExtraFieldValue', { templateID: G(1), value: null }, undefined], ['SetPersonExtraFieldValues', { values: null }, 'omit_field']]) {
+    ['SetPersonExtraFieldValue', { templateID: G(1), value: null }, undefined], ['SetPersonExtraFieldValues', { values: null }, 'omit_field']] as const) {
     const p = await prepare(name);
     const frame = await p.call(args);
-    assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome, errorOf(frame).reason], ['invalid_arguments', 'not_sent', reason], name);
+    assert.deepEqual([errorOf(frame)!.code, errorOf(frame)!.outcome, errorOf(frame)!.reason], ['invalid_arguments', 'not_sent', reason], name);
     assert.equal(p.sent(), 0, name);
   }
 });
 
 test('вход без ссылки редактирования, со ссылкой неверного типа, с sessionRef/sessionID/ключом службы — invalid_arguments до сети (not_sent, ноль POST) даже при --internal-session=allow; внутренний сеанс не открывается; ссылка жива', async () => {
-  for (const name of EDIT_WRITE_NAMES) {
+  for (const name of EDIT_WRITE_NAMES as readonly EditWriteName[]) {
     const { def } = EDIT_WRITES[name];
     const p = await prepare(name, { internalSession: 'allow', replies: [consumerReply(name)] });
     const base = MINIMAL[name].args;
-    const cases = [{}, { [def.refArg]: null }, { [def.refArg]: 7 }, { [def.refArg]: '' }, { [def.refArg]: [p.ref] }, { sessionRef: p.w.sessionRef }, { sessionID: SKEYS.session }, { [def.wireKey]: EDIT_KEYS.first },
+    const cases: readonly JsonObject[] = [{}, { [def.refArg]: null }, { [def.refArg]: 7 }, { [def.refArg]: '' }, { [def.refArg]: [p.ref] }, { sessionRef: p.w.sessionRef }, { sessionID: SKEYS.session }, { [def.wireKey]: EDIT_KEYS.first },
       { [def.refArg]: p.ref, sessionRef: p.w.sessionRef }, { [def.refArg]: p.ref, sessionID: SKEYS.session }, { [def.refArg]: p.ref, [def.wireKey]: 'SYNTH-ATTACKER-KEY' }];
     for (const extra of cases) {
       const frame = await p.w.kit.run(p.op, { ...base, ...extra });
-      assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'invalid_arguments', 'not_sent'], `${name}: ${JSON.stringify(extra).replace(p.ref, 'REF')}`);
+      assert.deepEqual([frame.isError, errorOf(frame)!.code, errorOf(frame)!.outcome], [true, 'invalid_arguments', 'not_sent'], `${name}: ${JSON.stringify(extra).replace(p.ref, 'REF')}`);
       assert.ok(!JSON.stringify(frame).includes('SYNTH-ATTACKER'), 'значение не отражается');
     }
     assert.equal(p.sent(), 0, `${name}: ни одного POST — ни метода, ни внутреннего входа`);

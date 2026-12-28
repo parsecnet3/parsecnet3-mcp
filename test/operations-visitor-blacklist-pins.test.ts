@@ -6,6 +6,7 @@
 // Исторические проверки предыдущих составов — operations-pins.test.ts и соседние *-pins.test.ts; не меняются.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry, Revision, Risk } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
@@ -34,7 +35,7 @@ const PINS = Object.freeze({
   'domain:visitor;risk:write;data:visitor-request': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['cbc624fb571ff04d69cefba1b91310c21867ded38583ae7f022ac962d0a9d924', 1] },
   'domain:visitor;risk:security;data:visitor-request': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['a08e33a691653f0b5ae0e05862c255e1da2221fbb896dc842ccb127161b2814c', 3] },
   'domain:blacklist;risk:security;data:personal': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['bac13313741aff634a4c354b2e5c9a27cf7e754b778df3ec82fc1c45897682f6', 2] },
-});
+} as const);
 /** Правила, которых шесть операций посетителей не касаются: destructive (разрушающих среди них нет), чтения, hardware. Выбор и хеш на составе до и после совпадают. */
 const UNCHANGED = Object.freeze({
   'risk:destructive': ['dd1c64484f1347e5062e8a4ba3682a499b258e242ffcb7685634cc68e15009dd', 7],
@@ -43,26 +44,30 @@ const UNCHANGED = Object.freeze({
   'risk:read;data:personal': ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0],
   'risk:read;data:visitor-request': ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0],
   'risk:hardware': ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0],
-});
+} as const);
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BEFORE_SET = strip(REGISTRY, [...IDENTIFIER_READS, ...PASSAGE_QR_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS]);
 const AFTER_SET = strip(REGISTRY, [...IDENTIFIER_READS, ...PASSAGE_QR_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS, ...VISITOR_OPS]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
 const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+// `!`: предпросмотр с верными флагами даёт конфигурацию; иначе compilePolicy упал бы с TypeError, как и раньше.
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
 
+// `!`: строка редакции и замороженная строка есть у каждого имени операций; иначе TypeError, как и раньше.
+// Предпросмотр читается по форме строк: `Preview`.
+type Preview = { rows: { name: string; state: string }[]; selected: string[] };
 test('метки шести операций посетителей и хеш редакции: у AddToBlackList, RemoveFromBlackList (security) и SaveVisitorRequest (write) строка = базовая строка без дельты; у ActivateVisitorRequest, CloseVisitorRequest, CloseAllActiveVisitorRequests дельта security (§13.9) уже в редакции — добавление операций правки revision.ts и новых пересчётов хеша редакции не требует', () => {
   const expected = [['ActivateVisitorRequest', 'visitor', 'security', 'visitor-request'], ['AddToBlackList', 'blacklist', 'security', 'personal'], ['CloseAllActiveVisitorRequests', 'visitor', 'security', 'visitor-request'],
     ['CloseVisitorRequest', 'visitor', 'security', 'visitor-request'], ['RemoveFromBlackList', 'blacklist', 'security', 'personal'], ['SaveVisitorRequest', 'visitor', 'write', 'visitor-request']];
-  assert.deepEqual(VISITOR_OPS.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), expected.map(([name, domain, risk, data]) => [name, domain, risk, [data]]));
+  assert.deepEqual(VISITOR_OPS.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), expected.map(([name, domain, risk, data]) => [name, domain, risk, [data]]));
   assert.deepEqual(VISITOR_OPS.filter((name) => RISK_DELTAS[name] !== undefined), ['ActivateVisitorRequest', 'CloseAllActiveVisitorRequests', 'CloseVisitorRequest'], 'дельты редакции — только три операции заявок');
   for (const name of ['AddToBlackList', 'RemoveFromBlackList', 'SaveVisitorRequest']) assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет`);
   assert.deepEqual(SDK_OPERATIONS.filter((row) => ['AddToBlackList', 'RemoveFromBlackList'].includes(row.name)).map((row) => row.risk), ['security', 'security'], 'базовая таблица уже называет чёрный список security — дельта не нужна');
-  for (const name of VISITOR_OPS) assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+  for (const name of VISITOR_OPS) assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);
 });
 
 test('переходы пина на ФИКСИРОВАННОМ составе (BEFORE_SET → AFTER_SET, замороженная редакция): all 27→33, остальные правила — по таблице PINS; значения закреплены; старые пины не совпадают с новыми', async () => {
@@ -76,13 +81,13 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора на фиксированной базе: risk:write добавляет ровно SaveVisitorRequest, risk:security — пять операций (AddToBlackList, RemoveFromBlackList, ActivateVisitorRequest, CloseVisitorRequest, CloseAllActiveVisitorRequests); контракт, ничего не убрано; множества выведены из таблицы меток, а не из кода операций', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, BEFORE_SET)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, AFTER_SET, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);
+    return now.delta!.added.slice().sort();
   };
-  const named = (risk) => SDK_OPERATIONS.filter((row) => VISITOR_OPS.includes(row.name) && FROZEN_ROWS.get(row.name).risk === risk).map((row) => row.name).sort();
+  const named = (risk: string) => SDK_OPERATIONS.filter((row) => VISITOR_OPS.includes(row.name) && FROZEN_ROWS.get(row.name)!.risk === risk).map((row) => row.name).sort();
   assert.deepEqual(await added('risk:write'), ['SaveVisitorRequest']);
   assert.deepEqual(named('write'), ['SaveVisitorRequest']);
   assert.deepEqual(await added('risk:security'), VISITOR_SECURITY);
@@ -98,8 +103,8 @@ test('состав выбора на фиксированной базе: risk:w
 });
 
 test('тест эффективного выбора (preview) на ШТАТНОМ реестре, раздельно: risk:write выбирает среди шести операций посетителей ровно SaveVisitorRequest, risk:security — пять операций (AddToBlackList, RemoveFromBlackList, ActivateVisitorRequest, CloseVisitorRequest, CloseAllActiveVisitorRequests); выбранные имена исполнимы, остальные в предпросмотр правила не попадают', async () => {
-  const selectedVisitor = async (rule) => {
-    const line = JSON.parse((await runKernel({ argv: [CATALOG_FLAG, '--preview', `--allow-rule=${rule}`] })).stdout);
+  const selectedVisitor = async (rule: string) => {
+    const line: Preview = JSON.parse((await runKernel({ argv: [CATALOG_FLAG, '--preview', `--allow-rule=${rule}`] })).stdout);
     const rows = line.rows.filter((row) => VISITOR_OPS.includes(row.name));
     for (const row of rows) assert.equal(row.state, 'ready', `${rule} ${row.name}: имя операции посетителей в предпросмотре исполнимо, а не missing/blocked`);
     assert.deepEqual(line.selected.filter((name) => VISITOR_OPS.includes(name)).slice().sort(), rows.map((row) => row.name).sort(), `${rule}: список selected = строки`);
@@ -121,7 +126,7 @@ test('правила, которых операции посетителей н�
   }
 });
 
-for (const rule of ['risk:write', 'risk:security']) {
+for (const rule of ['risk:write', 'risk:security'] as const) {
   test(`запуск ${rule} (состав AFTER_SET): пин, действовавший до добавления операций посетителей, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
     const [oldPin] = PINS[rule].before;
     const refused = await serve(rule, oldPin, AFTER_SET);

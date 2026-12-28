@@ -1,6 +1,7 @@
 // Исторический переход при добавлении пяти чтений (лицензия, имя объекта, значение дополнительного поля): фиксированный состав деклараций и редакция меток до добавления операций подписок.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { CATALOG_FLAG, S1_ARGV, runKernel } from './helpers/op-kit.ts';
@@ -26,10 +27,12 @@ const PRIOR = [
   'SetIdentifierExtraData', 'SetIdentifierPrivileges', 'SetInheritedAccessGroups', 'SetPersonExtraFieldValue',
   'SetPersonExtraFieldValues', 'SetPersonOrgUnit', 'SetPersonPhoto', 'SetPersonWorktimeSchedule', 'SetScheduleDays', 'SetScheduleFix', 'UnblockPerson',
 ];
-const snapshot = (keep) => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) ? { ...entry, operation } : entry);
+// `as`: у записей реестра `operation` есть (у всех записей); выведенный тип допускает явный undefined, а у Registry поле только необязательное.
+const snapshot = (keep: readonly string[]) => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) ? { ...entry, operation } : entry) as Registry;
 const BEFORE = snapshot(PRIOR);
 const AFTER = snapshot([...PRIOR, ...ADDED]);
-const PINS = [
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 89, ADDED, '49780913c2b34149baa8d05f8ee6f2514502f44e21558c78325e3c612a3724d1', '915d3af71aec76bae1606e1226510c56fada21f100673012d316245fb84c9cd8'],
   ['risk:read', 27, ADDED, 'cdf416c50dbb142eebf188df12d1504e7302f06a56a668c5be2e30a92790abea', '9f7fdd76cb1e2337d001b28292bfd1313f3bf5b929102421ea8c4bff3144142c'],
   ['domain:license', 3, LICENSE, '80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 'e2f150754387b3a9d30c33af9004f387ae5238c25348fa47301592781619b491'],
@@ -46,9 +49,9 @@ test('на историческом составе и редакции мето�
   assert.deepEqual([BEFORE.filter((entry) => entry.operation).length, AFTER.filter((entry) => entry.operation).length], [84, 89]);
   for (const [rule, count, changed, oldPin, newPin] of PINS) {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compileBeforeSubscriptions(config, BEFORE);
+    const old = compileBeforeSubscriptions(config!, BEFORE);   // `!`: набор флагов заведомо корректен — parseWithFlags отдаёт настройки
     const previous = old.selected;
-    const now = compileBeforeSubscriptions({ ...config, 'previous-selection': previous }, AFTER);
+    const now = compileBeforeSubscriptions({ ...config!, 'previous-selection': previous }, AFTER);
     assert.deepEqual([old.selected.length, now.selected.length, old.hash, now.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(now.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(now.requiresPin, true, rule);
@@ -56,8 +59,8 @@ test('на историческом составе и редакции мето�
 });
 
 test('исторический запуск отвергает старый пин и принимает новый, без TCP/POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const launch = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: таблица PINS не пуста
+  const launch = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
     registry: AFTER, revision: REVISION_BEFORE_SUBSCRIPTIONS, fixture: { replies: [] } });
   const refused = await launch(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);

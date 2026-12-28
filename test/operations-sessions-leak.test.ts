@@ -4,27 +4,41 @@
 // (граница защиты: текст службы в `data` выдаётся по настройкам --credential-reflection и --service-messages). Службы нет: макет на loopback/двойник, значения синтетические.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, JsonObject, SoapVersion, ToolResult, Warning } from '../contracts/kernel.d.mts';
 import { fault } from './helpers/expected-xml.ts';
 import { CREDENTIALS, xmlReply } from './helpers/integ-samples.ts';
 import { CATALOG_FLAG, resultOf, runKernel, toolCall, withServer } from './helpers/op-kit.ts';
 import { withSoapFixture } from './helpers/soap-fixture.ts';
 import { SKEYS, closeReply, continueReply, openReply, opOf, sessionRig } from './helpers/session-kit.ts';
+import type { RigOptions } from './helpers/session-kit.ts';
 import { assertDiagnosticsAbsent, assertKeyAbsent, assertKeyDiagnosticsAbsent, assertValueAbsent, inProcess, keyForms, valueNeedles, wholeText } from './helpers/leak-detect.ts';
+import type { DiagnosticSource, ToolFrame } from './helpers/leak-detect.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { FixtureRun, KernelRun } from './helpers/integ-run.ts';
+import type { FixturePost, FixtureReply } from './helpers/soap-fixture.ts';
 
 const FAULT_TEXT = 'SYNTH-FAULT-TEXT';
 const CRED = [`--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`];
-const errorOf = (frame) => frame.structuredContent.error;
-const mcpOf = (frame) => frame.structuredContent.mcp;
-const typeOf = (version) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
+type Mcp = { readonly outcome?: string; readonly warnings?: readonly Warning[] };
+/** Данные ответа открытия сеанса/отказа службы (форма StringResult/сеанса); поля, которых может не быть, необязательны. */
+type Data = { readonly Result?: number; readonly ErrorMessage?: string; readonly Value?: { readonly sessionRef: string } };
+type WithData = { readonly data: Data };
+type Eight = [CycleFrame, CycleFrame, CycleFrame, CycleFrame, CycleFrame, CycleFrame, CycleFrame, CycleFrame];
+/** Подставная диагностика контроля: кадры JSON-RPC несут `id`, которого нет в типе DiagnosticSource. */
+type Fake = { run: { stderr: string; frames: readonly { id?: number; error?: unknown }[] }; frame: ToolFrame | undefined };
+// `as`: у отказа в `structuredContent` есть `error` (ветвь Failure), у выдачи — `mcp` и `data`; проверки читают только поля своей ветви (иначе TypeError, как и раньше).
+const errorOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as Failure).error;
+const mcpOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as { readonly mcp: Mcp }).mcp;
+const typeOf = (version: SoapVersion) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
 // Текст Fault попадает и в `faultstring`, и в `detail` макета (иначе проверка отсутствия FAULT_TEXT была бы пустой).
-const faultReply = (text) => ({ status: 500, body: fault({ text, detail: text }), contentType: typeOf('1.1') });
+const faultReply = (text: string) => ({ status: 500, body: fault({ text, detail: text }), contentType: typeOf('1.1') });
 /**
  * Ответы-Fault, ПОСТАВЛЕННЫЕ в очередь сценария (читаются из очереди макета, а не из отдельного примера): FAULT_TEXT лежит и в `faultstring`, и в `detail` каждого, и каждый отправлен макетом
  * (его индекс меньше числа принятых POST). Возвращает число Fault в очереди.
  */
-function assertFaultServed(label, posts) {
+function assertFaultServed(label: string, posts: readonly FixturePost[]) {
   // Читаются байты, которые макет РЕАЛЬНО записал в ответ каждого POST (и reply.body, и reply.chunks), а не поставленная в очередь заготовка.
-  const written = (post) => Buffer.concat(post.written ?? []).toString('utf8');
+  const written = (post: FixturePost) => Buffer.concat(post.written ?? []).toString('utf8');
   const faults = posts.filter((post) => /:Fault>/.test(written(post)));
   for (const post of faults) {
     assert.ok((/<faultstring>([^<]*)<\/faultstring>/.exec(written(post))?.[1] ?? '').includes(FAULT_TEXT), `${label}: FAULT_TEXT в faultstring записанного ответа POST №${post.index + 1}`);
@@ -33,8 +47,8 @@ function assertFaultServed(label, posts) {
   return faults.length;
 }
 /** Текст Fault не выдаётся: ни в кадре (structuredContent и content), ни в stderr. */
-const assertFaultTextAbsent = (label, frame, stderr) => assert.ok(!JSON.stringify(frame ?? null).includes(FAULT_TEXT) && !stderr.includes(FAULT_TEXT), `${label}: текст Fault не выдаётся`);
-const frameOf = (structured) => ({ isError: true, structuredContent: structured, content: [{ type: 'text', text: JSON.stringify(structured) }] });
+const assertFaultTextAbsent = (label: string, frame: unknown, stderr: string) => assert.ok(!JSON.stringify(frame ?? null).includes(FAULT_TEXT) && !stderr.includes(FAULT_TEXT), `${label}: текст Fault не выдаётся`);
+const frameOf = (structured: Record<string, unknown>) => ({ isError: true, structuredContent: structured, content: [{ type: 'text', text: JSON.stringify(structured) }] });
 
 // ───────────── самопроверка и контроль подстановки ─────────────
 
@@ -54,9 +68,9 @@ test('детектор: значение короче 12 байт — явная
 
 test('КОНТРОЛЬ подстановки диагностики: ключ и пароль в message ошибки, массиве, блоке mcp, тексте content, ошибке JSON-RPC, stderr (как есть и как JSON-текст) ПРОВАЛИВАЮТ assertKeyDiagnosticsAbsent/assertDiagnosticsAbsent; то же значение только в data ответа без ошибки, чужое значение и чистая диагностика проходят; у ошибки инструмента data входит в поиск', () => {
   const clean = { run: { stderr: '', frames: [] }, frame: frameOf({ operation: 'X', error: { code: 'soap_fault', phase: 'method', outcome: 'unknown', message: 'Служба отказала.' } }) };
-  for (const [secret, check] of [[SKEYS.session, assertKeyDiagnosticsAbsent], [CREDENTIALS.password, assertDiagnosticsAbsent]]) {
-    const withError = (error) => ({ run: { stderr: '', frames: [] }, frame: frameOf({ operation: 'X', error: { code: 'soap_fault', phase: 'method', outcome: 'unknown', ...error } }) });
-    const forms = [
+  for (const [secret, check] of [[SKEYS.session, assertKeyDiagnosticsAbsent], [CREDENTIALS.password, assertDiagnosticsAbsent]] as const) {
+    const withError = (error: Record<string, unknown>) => ({ run: { stderr: '', frames: [] }, frame: frameOf({ operation: 'X', error: { code: 'soap_fault', phase: 'method', outcome: 'unknown', ...error } }) });
+    const forms: readonly (readonly [string, Fake])[] = [
       ['message ошибки', withError({ message: `сбой ${secret} конец` })], ['вложенный массив', withError({ details: [{ items: [`x ${secret}`] }] })],
       ['блок mcp', { run: { stderr: '', frames: [] }, frame: frameOf({ operation: 'X', mcp: { warnings: [{ code: 'w', message: `предупреждение ${secret}` }] } }) }],
       ['только текст content', { run: { stderr: '', frames: [] }, frame: { isError: true, structuredContent: { operation: 'X' }, content: [{ type: 'text', text: `сбой ${secret}` }] } }],
@@ -86,11 +100,11 @@ test('КОНТРОЛЬ текста Fault: макет Fault несёт FAULT_TEX
 test('КОНТРОЛЬ записанных байт Fault: written сравнивается с байтами, ПОЛУЧЕННЫМИ клиентом, а маркер проверяется в полученном теле; ответ с reply.body, несущим маркер, но реально отправленный через reply.chunks БЕЗ маркера, ПРОВАЛИВАЕТ проверку; маркер в body и в chunks — проходит; ответ без Fault — 0 Fault', async () => {
   const withMarker = faultReply(`${FAULT_TEXT} хвост`).body;
   const without = faultReply('чистый текст без метки').body;
-  const sent = async (reply) => {
-    let received;
+  const sent = async (reply: FixtureReply) => {
+    let received!: Buffer;   // `!`: присваивается в колбэке withSoapFixture, который завершается до чтения
     const { posts } = await withSoapFixture({ protocol: 'http', replies: [reply] }, async (fx) => { received = Buffer.from(await (await fetch(fx.endpoint, { method: 'POST', body: '<x/>' })).arrayBuffer()); });
     // Записанное макетом ОБЯЗАНО совпадать побайтно с тем, что получил клиент: иначе written не доказывает отправку.
-    assert.deepEqual(Buffer.concat(posts[0].written), received, 'written совпадает с полученным клиентом телом');
+    assert.deepEqual(Buffer.concat(posts[0]!.written), received, 'written совпадает с полученным клиентом телом');
     return { posts, received };
   };
   const viaBody = await sent({ body: withMarker });
@@ -107,18 +121,19 @@ test('КОНТРОЛЬ записанных байт Fault: written сравни
 
 // ───────────── OpenSession по настоящему stdio-кадру (stderr доступен) ─────────────
 
-const argvOpen = (name, extra = []) => [CATALOG_FLAG, '--allow-insecure-http', ...CRED, `--allow-rule=name:${name}`, ...extra];
-const rpcTooLarge = (run) => run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large');
+const argvOpen = (name: string, extra: readonly string[] = []) => [CATALOG_FLAG, '--allow-insecure-http', ...CRED, `--allow-rule=name:${name}`, ...extra];
+const rpcTooLarge = (run: KernelRun) => run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large');
 /** Точный исход ПЕРЕД поиском игл: ok | service (rejected/unknown) | код+фаза+исход | rpc; число POST. */
-function assertExact(label, { run, frame }, expect) {
+type Expect = { rpc?: true; service?: string; ok?: true; code?: string; phase?: string; outcome?: string; posts: number };
+function assertExact(label: string, { run, frame }: { run: FixtureRun; frame: CycleFrame | undefined }, expect: Expect) {   // `!` ниже: вне сценария rpc кадр инструмента есть (иначе TypeError, как и раньше)
   if (expect.rpc) { assert.equal(rpcTooLarge(run), true, `${label}: JSON-RPC -32600`); assert.equal(frame, undefined, `${label}: исхода инструмента нет`); }
-  else if (expect.service) assert.deepEqual([frame.isError, mcpOf(frame).outcome], [true, expect.service], `${label}: исход службы`);
-  else if (expect.ok) assert.equal(frame.isError, undefined, `${label}: успех`);
-  else { const error = errorOf(frame); assert.deepEqual([frame.isError, error.code, error.phase, error.outcome], [true, expect.code, expect.phase, expect.outcome], `${label}: код, фаза, исход`); }
+  else if (expect.service) assert.deepEqual([frame!.isError, mcpOf(frame!).outcome], [true, expect.service], `${label}: исход службы`);
+  else if (expect.ok) assert.equal(frame!.isError, undefined, `${label}: успех`);
+  else { const error = errorOf(frame!); assert.deepEqual([frame!.isError, error.code, error.phase, error.outcome], [true, expect.code, expect.phase, expect.outcome], `${label}: код, фаза, исход`); }
   assert.deepEqual([run.posts.length, run.counters.tcp > 0], [expect.posts, expect.posts > 0], `${label}: число POST`);
 }
 /** Ключ — нигде во всей выдаче и stderr; пароль и имя — в диагностике (stderr, ошибки, mcp, content без data); при отсутствии эха службы — и во всём кадре. */
-function assertNoSecrets(label, result, { echoes = false, keys = [SKEYS.session, SKEYS.second] } = {}) {
+function assertNoSecrets(label: string, result: DiagnosticSource, { echoes = false, keys = [SKEYS.session, SKEYS.second] }: { echoes?: boolean; keys?: readonly string[] } = {}) {
   for (const key of keys) { assertKeyAbsent(JSON.stringify(result.frame ?? null), `${label}: кадр`, key); assertKeyDiagnosticsAbsent(result, `${label}: диагностика`, key); }
   for (const secret of [CREDENTIALS.password, CREDENTIALS.username]) {
     assertDiagnosticsAbsent(result, `${label}: диагностика`, secret);
@@ -129,9 +144,10 @@ const bigDomain = 'Д'.repeat(1500);
 
 test('OpenSession по stdio: у каждого из 15 сценариев сначала точные код, фаза, исход и число POST, затем ключа сеанса нет НИГДЕ (кадр целиком, stderr, ошибки JSON-RPC), пароля и имени оператора нет в диагностике MCP; успех — ссылка есть, ключа нет', async () => {
   const roots = `<RootOrgUnitID>${SKEYS.root}</RootOrgUnitID><RootTerritoryID>${SKEYS.territory}</RootTerritoryID>`;
-  const sessionOf = (inner) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
+  const sessionOf = (inner: string) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
   const echoText = `сбой ${SKEYS.session} и ${SKEYS.session.toUpperCase()} ${CREDENTIALS.password}`;
-  const scenarios = [
+  type Scenario = readonly [label: string, extra: { replies: readonly FixtureReply[]; argv?: readonly string[]; args?: JsonObject; responseBudgetTest?: boolean }, expect: Expect, flags?: { echoes?: boolean }];
+  const scenarios: readonly Scenario[] = [
     ['успех', { replies: [openReply()] }, { ok: true, posts: 1 }],
     ['отказ службы (неверный пароль)', { replies: [openReply({ result: -1, message: 'неверный пароль', value: null })] }, { service: 'rejected', posts: 1 }],
     ['отказ с Value, несущим ключ', { replies: [openReply({ result: -1, message: 'отказ' })] }, { service: 'rejected', posts: 1 }],
@@ -151,12 +167,12 @@ test('OpenSession по stdio: у каждого из 15 сценариев сн�
   for (const [label, extra, expect, flags = {}] of scenarios) {
     const { replies, argv = [], args = {}, responseBudgetTest } = extra;
     const run = await runKernel({ argv: argvOpen('OpenSession', argv), messages: [toolCall(2, 'OpenSession', args)], fixture: { replies }, responseBudgetTest });
-    const result = { run, frame: resultOf(run) };
+    const result = { run, frame: resultOf(run) as CycleFrame | undefined };   // `as`: форма `result` ответа `tools/call` — CycleFrame; кадра нет у сценария rpc
     assertExact(`OpenSession ${label}`, result, expect);
     assertNoSecrets(`OpenSession ${label}`, result, { echoes: flags.echoes === true });
     assert.equal(assertFaultServed(`OpenSession ${label}`, run.posts), label.startsWith('Fault') ? 1 : 0, `${label}: число Fault в очереди сценария`);
     assertFaultTextAbsent(`OpenSession ${label}`, result.frame, run.stderr);
-    if (expect.ok) assert.match(result.frame.structuredContent.data.Value.sessionRef, /^ses_/);
+    if (expect.ok) assert.match((result.frame!.structuredContent.data as Data).Value!.sessionRef, /^ses_/);   // `as`: data ответа открытия — форма Data; `!`: у успеха кадр и Value есть
   }
 });
 
@@ -175,18 +191,19 @@ test('ContinueSession и CloseSession по ссылке (интерактивн�
   const replies = [openReply(), faultReply(`${FAULT_TEXT} ${echo}`), continueReply(undefined, '1.1', '<ContinueSessionResult>abc</ContinueSessionResult>'), continueReply(0), { status: 503, body: echo, contentType: 'text/plain' }, closeReply('1.1', `<Лишнее>${SKEYS.session}</Лишнее>`), closeReply()];
   const out = await withServer({ argv: [CATALOG_FLAG, '--allow-insecure-http', ...CRED, '--allow-rule=name:OpenSession,ContinueSession,CloseSession'], replies }, async ({ call }) => {
     const opened = await call('OpenSession', {});
-    const ref = opened.result.structuredContent.data.Value.sessionRef;
-    const frames = [opened.result];
-    for (const name of ['ContinueSession', 'ContinueSession', 'ContinueSession', 'CloseSession', 'CloseSession', 'CloseSession', 'CloseSession']) frames.push((await call(name, { sessionRef: ref })).result);
+    // `as`: `result` — результат `tools/call` (форма CycleFrame); data ответа открытия — форма Data; `!`: у успеха Value есть.
+    const ref = ((opened.result as CycleFrame).structuredContent.data as Data).Value!.sessionRef;
+    const frames = [opened.result as CycleFrame];
+    for (const name of ['ContinueSession', 'ContinueSession', 'ContinueSession', 'CloseSession', 'CloseSession', 'CloseSession', 'CloseSession']) frames.push((await call(name, { sessionRef: ref })).result as CycleFrame);
     return frames;
   });
   assert.equal(out.code, 0);
-  const [opened, fault1, bad, ok, status, nonEmpty, closed, stale] = out.value;
-  const tag = (frame) => `${errorOf(frame).code}/${errorOf(frame).outcome}`;
+  const [opened, fault1, bad, ok, status, nonEmpty, closed, stale] = out.value as Eight;   // `as`: сценарий возвращает ровно восемь кадров
+  const tag = (frame: CycleFrame) => `${errorOf(frame).code}/${errorOf(frame).outcome}`;
   assert.deepEqual([opened.isError, tag(fault1), tag(bad), ok.isError, tag(status), tag(nonEmpty), closed.isError, tag(stale)], [undefined, 'soap_fault/unknown', 'bad_receipt/unknown', undefined, 'http_status/unknown', 'bad_receipt/unknown', undefined, 'ref_invalid/not_sent']);
   assert.equal(assertFaultServed('Continue/Close', out.posts), 1, 'в очереди сценария ровно один Fault, и он отправлен');
   assert.equal(out.posts.length, 7, 'ровно 7 POST (открытие, три продления, три закрытия); повторов и чтений нет, закрытая ссылка до сети не дошла');
-  assert.ok(out.posts[1].text.includes(SKEYS.session), 'тело метода несёт ключ сеанса (подставил MCP)');
+  assert.ok(out.posts[1]!.text.includes(SKEYS.session), 'тело метода несёт ключ сеанса (подставил MCP)');
   for (const [index, frame] of out.value.entries()) { assertNoSecrets(`кадр ${index}`, { run: { stderr: out.stderr, frames: [] }, frame }, { echoes: false }); assertFaultTextAbsent(`кадр ${index}`, frame, out.stderr); }
   assert.equal(out.stderr.trim(), 'HTTP не шифрует запросы и не проверяет подлинность службы.', 'stderr — только предупреждение о loopback-HTTP, без значений');
 });
@@ -196,24 +213,24 @@ test('ContinueSession и CloseSession по ссылке (интерактивн�
 test('режимы --credential-reflection (rig): ключ сеанса в тексте службы опускается в КАЖДОМ режиме, включая off; пароль/имя — exact: только целиком, substring: по вхождению, off: не проверяются; --service-messages=hide скрывает корневой ErrorMessage, но не Value', async () => {
   const open = opOf('OpenSession');
   // keyKnown: в ответе есть Value с ключом — иначе ключ MCP неизвестен (отказ без ключа) и текст с «чужим» GUID не является утечкой ключа сеанса
-  const run = async (message, options, keyKnown = false) => sessionRig({ replies: [openReply({ result: -1, message, ...(keyKnown ? {} : { value: null }) })], ...options }).run(open, {});
+  const run = async (message: string, options: Omit<RigOptions, 'replies'>, keyKnown = false) => sessionRig({ replies: [openReply({ result: -1, message, ...(keyKnown ? {} : { value: null }) })], ...options }).run(open, {});
   const withKey = `сбой ${SKEYS.session} внутри`;
-  for (const mode of ['exact', 'substring', 'off']) {
+  for (const mode of ['exact', 'substring', 'off'] as const) {
     const frame = await run(withKey, { credentialReflection: mode }, true);
-    assert.deepEqual([frame.isError, mcpOf(frame).outcome, 'ErrorMessage' in frame.structuredContent.data, mcpOf(frame).warnings.map((warning) => warning.code).sort()], [true, 'rejected', false, ['service_key_omitted', 'service_message_omitted']], `${mode}: ключ в тексте и в Value`);
+    assert.deepEqual([frame.isError, mcpOf(frame).outcome, 'ErrorMessage' in (frame.structuredContent as WithData).data, mcpOf(frame).warnings!.map((warning) => warning.code).sort()], [true, 'rejected', false, ['service_key_omitted', 'service_message_omitted']], `${mode}: ключ в тексте и в Value`);
     assertKeyAbsent(wholeText(frame), mode, SKEYS.session);
   }
   const phrase = `ошибка пароля ${CREDENTIALS.password} в тексте`;
-  const kept = (frame) => frame.structuredContent.data.ErrorMessage !== undefined;
+  const kept = (frame: ToolResult) => (frame.structuredContent as WithData).data.ErrorMessage !== undefined;
   // Открытие операторского сеанса: эхо имени и пароля оператора опускает ErrorMessage в ЛЮБОМ режиме (в том числе exact и off); режимы отражения для других операций не менялись.
-  for (const mode of ['exact', 'substring', 'off']) {
+  for (const mode of ['exact', 'substring', 'off'] as const) {
     for (const text of [CREDENTIALS.password, phrase, `имя ${CREDENTIALS.username}`]) assert.equal(kept(await run(text, { credentialReflection: mode })), false, `${mode}: эхо реквизитов оператора опускает ErrorMessage`);
     assert.equal(kept(await run('безобидный текст отказа', { credentialReflection: mode })), true, `${mode}: безобидный текст выдаётся`);
   }
   const hidden = await run('любой текст', { serviceMessages: 'hide' });
-  assert.deepEqual([hidden.isError, 'ErrorMessage' in hidden.structuredContent.data, hidden.structuredContent.data.Result], [true, false, -1], 'hide: код остаётся, текст скрыт');
+  assert.deepEqual([hidden.isError, 'ErrorMessage' in (hidden.structuredContent as WithData).data, (hidden.structuredContent as WithData).data.Result], [true, false, -1], 'hide: код остаётся, текст скрыт');
   const success = await sessionRig({ serviceMessages: 'hide', credentialReflection: 'off', replies: [openReply({ result: 0, message: 'ок' })] }).run(open, {});
-  assert.ok(typeof success.structuredContent.data.Value.sessionRef === 'string' && !('ErrorMessage' in success.structuredContent.data), 'hide: Value остаётся, ErrorMessage скрыт');
+  assert.ok(typeof (success.structuredContent as WithData).data.Value!.sessionRef === 'string' && !('ErrorMessage' in (success.structuredContent as WithData).data), 'hide: Value остаётся, ErrorMessage скрыт');
   assertKeyAbsent(wholeText(success), 'hide+off', SKEYS.session);
 });
 
@@ -223,11 +240,11 @@ test('ключ сеанса другого сеанса, известный хр
     xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value><SessionID>${SKEYS.second}</SessionID><RootOrgUnitID>${SKEYS.session}</RootOrgUnitID><RootTerritoryID>${SKEYS.territory}</RootTerritoryID></Value></OpenSessionResult>`)] });
   const first = await kit.run(open, {});
   const message = await kit.run(open, {});
-  assert.deepEqual([mcpOf(message).outcome, 'ErrorMessage' in message.structuredContent.data], ['rejected', false]);
+  assert.deepEqual([mcpOf(message).outcome, 'ErrorMessage' in (message.structuredContent as WithData).data], ['rejected', false]);
   const field = await kit.run(open, {});
   assert.deepEqual([errorOf(field).code, errorOf(field).outcome], ['unsafe_output', 'executed_unreadable']);
   for (const frame of [message, field]) assertKeyAbsent(wholeText(frame), 'чужой ключ', SKEYS.session);
   assertKeyAbsent(wholeText(field), 'ключ второго сеанса', SKEYS.second);
-  assert.doesNotThrow(() => kit.refs.resolve(first.structuredContent.data.Value.sessionRef, 'session'));
-  assert.deepEqual([kit.calls.length, inProcess(first).run.stderr], [3, '']);
+  assert.doesNotThrow(() => kit.refs.resolve((first.structuredContent as WithData).data.Value!.sessionRef, 'session'));
+  assert.deepEqual([kit.calls.length, inProcess(first as ToolFrame).run.stderr], [3, '']);   // `as`: выдача — ToolFrame (свободная форма кадра для поиска утечек)
 });

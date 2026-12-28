@@ -3,6 +3,15 @@ import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { el, envelope, fault, NS, request, serialize, XSI } from './helpers/expected-xml.ts';
 import { EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, nilElement, openReply, rig, s1Posts, s1Replies, stringResult, xmlReply } from './helpers/op-kit.ts';
+import type { Failure, Warning } from '../contracts/kernel.d.mts';
+import type { ExpectedNode, FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+
+/** Выдача вызова: ветви (успех, отказ, ошибка) читаются поимённо там, где тест их ожидает. */
+type Payload = {
+  readonly operation: string; readonly data: Readonly<Record<string, unknown>>; readonly error: Failure['error'];
+  readonly mcp: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[] };
+};
 
 const ZERO = '00000000-0000-0000-0000-000000000000';
 const ID = 'ABCDEF21-abcd-4123-8def-abcdef012345';
@@ -12,34 +21,34 @@ const CASES = [
   ['CreatePerson', 'person', 'ORG_ID'],
   ['CreateVehicle', 'person', 'ORG_ID'],
   ['CreateVisitor', 'person', 'ORG_ID'],
-];
-const bodies = (kit) => kit.calls.map(({ request: call }) => new TextDecoder().decode(call.body));
-const valueOf = (result) => {
+] as const;
+const bodies = (kit: Pick<ReturnType<typeof rig>, 'calls'>) => kit.calls.map(({ request: call }) => new TextDecoder().decode(call.body));
+const valueOf = (result: Pick<CycleFrame, 'content'> & { readonly structuredContent: object }) => {
   const { structuredContent, content } = result;
   assert.deepEqual(JSON.parse(content[0].text), structuredContent);
-  return structuredContent;
+  return structuredContent as Payload;   // `as`: ветви выдачи различаются полями; тест читает те, что ожидает
 };
 
 for (const [name, field, parent] of CASES) {
   const op = () => {
-    const operation = REGISTRY.find((entry) => entry.name === name).operation;
+    const operation = REGISTRY.find((entry) => entry.name === name)!.operation;   // `!`: имя взято из таблицы CASES — запись реестра есть
     assert.ok(operation, `${name}: нет декларации`);
     return operation;
   };
   const minimal = { ID, [parent]: ZERO };
   const args = { [field]: minimal };
-  const simpleFields = [[field, [['ID', ID], [parent, ZERO]]]];
+  const simpleFields: readonly FieldEntry[] = [[field, [['ID', ID], [parent, ZERO]]]];
   const receipt = (extra = {}) => stringResult(name, { result: 0, value: VALUE, ...extra });
 
   test(`${name}: точный S1-провод, пропуск записи и отличие пустых полей в SOAP 1.1/1.2`, async () => {
-    for (const version of ['1.1', '1.2']) {
+    for (const version of ['1.1', '1.2'] as const) {
       const card = field === 'orgUnit'
         ? { PARENT_ID: ID, DESC: '', ID: ZERO, NAME: ' макет&\t\r\n ' }
         : { ORG_ID: ID, TAB_NUM: '0001', ID: ZERO, MIDDLE_NAME: ' ', LAST_NAME: '', FIRST_NAME: ' макет&\t\r\n ' };
-      const fields = field === 'orgUnit'
+      const fields: readonly FieldEntry[] = field === 'orgUnit'
         ? [['ID', ZERO], ['NAME', ' макет&\t\r\n '], ['DESC', ''], ['PARENT_ID', ID]]
         : [['ID', ZERO], ['FIRST_NAME', ' макет&\t\r\n '], ['LAST_NAME', ''], ['MIDDLE_NAME', ' '], ['TAB_NUM', '0001'], ['ORG_ID', ID]];
-      for (const [input, wire] of [[{}, []], [{ [field]: card }, [[field, fields]]]]) {
+      for (const [input, wire] of [[{}, []], [{ [field]: card }, [[field, fields]]]] as const) {
         const kit = rig({ version, replies: s1Replies(version, name, receipt({ message: '' })) });
         const result = await kit.run(op(), input);
         assert.deepEqual([result.isError, valueOf(result)], [undefined,
@@ -51,9 +60,10 @@ for (const [name, field, parent] of CASES) {
 
   if (field === 'person') {
     test(`${name}: PersonWithPhoto сохраняет последовательность, точный int и различие пропущенного/пустого PHOTO`, async () => {
+      // `as`: кортежи образцов — число, фото (или его пропуск) и ожидаемые узлы PHOTO.
       for (const [subject, photo, expectedPhoto] of [
         [-2147483648, undefined, []], [0, '', [el('PHOTO')]], [2147483647, ' Q\tQ==\r\n', [el('PHOTO', {}, 'QQ==')]],
-      ]) {
+      ] as readonly (readonly [subject: number, photo: string | undefined, expectedPhoto: readonly ExpectedNode[]])[]) {
         const kit = rig({ internalSession: 'deny', replies: [xmlReply(name, receipt())] });
         const card = { $type: 'PersonWithPhoto', ...minimal, SUBJECT_TYPE: subject, ...(photo === undefined ? {} : { PHOTO: photo }) };
         const result = await kit.run(op(), { person: card, sessionRef: kit.openRef() });
@@ -81,7 +91,7 @@ for (const [name, field, parent] of CASES) {
     }
     const foreign = rig({ replies: [] }).openRef();
     for (const [input, code] of [[{ ...args, sessionID: EXPLICIT_SESSION }, 'invalid_arguments'],
-      [{ ...args, sessionRef: foreign }, 'ref_invalid'], [args, 'internal_session_denied']]) {
+      [{ ...args, sessionRef: foreign }, 'ref_invalid'], [args, 'internal_session_denied']] as const) {
       const result = await kit.run(op(), input);
       assert.deepEqual([result.isError, valueOf(result).error.code, valueOf(result).error.outcome, kit.calls.length],
         [true, code, 'not_sent', 0]);
@@ -103,7 +113,7 @@ for (const [name, field, parent] of CASES) {
       [receipt({ result: ' +007 ', message: 'синтетический отказ' }), true, { Result: 7, ErrorMessage: 'синтетический отказ', Value: VALUE }, 'rejected', []],
       [receipt({ result: -1, value: 'bad' }), true, { Result: -1 }, 'rejected', ['service_result_omitted']],
       [receipt({ result: -1, value: undefined }), true, { Result: -1 }, 'rejected', ['service_result_omitted']],
-    ]) {
+    ] as const) {
       const kit = rig({ replies: s1Replies('1.1', name, contents) });
       const result = await kit.run(op(), args);
       const value = valueOf(result);
@@ -128,7 +138,7 @@ for (const [name, field, parent] of CASES) {
       [xmlReply(name, receipt({ value: 'bad' })), 'xml_invalid', 'executed_unreadable'],
       [xmlReply(name, receipt({ value: KEYS.internal.toUpperCase() })), 'unsafe_output', 'executed_unreadable'],
       [{ status: 500, body: fault({ text: 'SYNTHETIC-PERSON-WRITE' }) }, 'soap_fault', 'unknown'],
-    ]) {
+    ] as const) {
       const kit = rig({ replies: [openReply('1.1', KEYS.internal), reply, closeReply('1.1')] });
       const result = await kit.run(op(), args);
       const value = valueOf(result);
@@ -149,7 +159,7 @@ for (const [name, field, parent] of CASES) {
       // Срок метода 1 с (не меньше: под нагрузкой запрос метода доходит до макета не мгновенно, а не дошедший запрос не учитывается), ответ запаздывает дольше срока.
       [{ ...xmlReply(name, receipt(), version), delayMs: 2500 }, 'transport_timeout', closeReply(version), 'closed',
         ['--timeout-ms=15000,1000,10000']],
-    ]) {
+    ] as const) {
       const { run, frame } = await callOnce({ name, args, version, argv,
         replies: [openReply(version, KEYS.internal), reply, close] });
       assert.equal(run.code, 0, code);
@@ -170,7 +180,7 @@ test('на байтовой границе кадра опускается то�
   assert.equal(valueOf(whole.frame).data.ErrorMessage, message);
   const size = frameBytesOf(whole.run);
   assert.ok(size > 4096);
-  for (const [limit, keepText] of [[size, true], [size - 1, false]]) {
+  for (const [limit, keepText] of [[size, true], [size - 1, false]] as const) {
     const { frame, run } = await callOnce({ name, contents, argv: [`--max-frame-bytes=${limit}`] });
     const { data, mcp } = valueOf(frame);
     assert.deepEqual([frame.isError, mcp.outcome, data, (mcp.warnings ?? []).map(({ code }) => code)],

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, Warning } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { FixtureReply } from './helpers/soap-fixture.ts';
 import { CREDENTIALS, S1_ARGV, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, stringResult, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request } from './helpers/expected-xml.ts';
 import { assertKeyAbsent, assertValueAbsent } from './helpers/leak-detect.ts';
@@ -9,33 +12,41 @@ const KEY = 'abcdef01-abcd-4abc-8def-abcdef012345';
 const ZERO = '00000000-0000-0000-0000-000000000000';
 const TEXT = '  Строка 😀\n<&>\t\u007f ';
 const DONGLE = 'GetLicenseDongleInfo';
-const CASES = {
+const CASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   GetLicenseDongleInfo: {},
   GetObjectName: { objectID: ZERO },
   GetPersonExtraFieldValueString: { personID: ZERO, templateID: '00000000-0000-0000-0000-0000000000AB' },
   LicenseGetComponent: { componentKey: ' Компонент <&>\t' },
   LicenseGetComponentInfo: { componentKey: ' Компонент <&>\t' },
 };
-const xmlOf = (name, text) => name === DONGLE ? wrap(`${name}Result`, escapeText(text)) : stringResult(name, { result: 0, message: '', value: escapeText(text) });
-const dataOf = (name, text) => name === DONGLE ? text : { Result: 0, ErrorMessage: '', Value: text };
-const opOf = (name) => {
-  const op = REGISTRY.find((entry) => entry.name === name).operation;
+/** Страница выдачи (`mcp.page`) в читаемых полях. */
+type PageInfo = { readonly mode: string; readonly total: number; readonly start: number; readonly end: number; readonly complete: boolean; readonly cursor?: string };
+/** Выдача вызова: ветви (успех, отказ, ошибка) читаются поимённо там, где тест их ожидает. */
+type Payload<D = unknown> = {
+  readonly operation: string; readonly data: D; readonly error: Failure['error'];
+  readonly mcp: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[]; readonly page: PageInfo };
+};
+type InvokeOptions = { args?: unknown; contents?: string; reply?: Exclude<FixtureReply, string>; flags?: readonly string[]; responseBudgetTest?: boolean };
+const xmlOf = (name: string, text: string) => name === DONGLE ? wrap(`${name}Result`, escapeText(text)) : stringResult(name, { result: 0, message: '', value: escapeText(text) });
+const dataOf = (name: string, text: string) => name === DONGLE ? text : { Result: 0, ErrorMessage: '', Value: text };
+const opOf = (name: string) => {
+  const op = REGISTRY.find((entry) => entry.name === name)!.operation;   // `!`: имя взято из реестра (и из ключей CASES)
   assert.ok(op, `${name}: декларация доступна`);
   return op;
 };
 
-function payload(frame) {
+function payload<D = unknown>(frame: Pick<CycleFrame, 'content'> & { readonly structuredContent: object }) {
   assert.deepEqual(frame.content.map(({ type }) => type), ['text']);
   assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
-  return frame.structuredContent;
+  return frame.structuredContent as Payload<D>;   // `as`: структурированный результат — запись выдачи; ветви различаются полями
 }
 
-function assertClean(text, name) {
+function assertClean(text: string, name: string) {
   assertKeyAbsent(text, name, KEY);
   for (const value of Object.values(CREDENTIALS)) assertValueAbsent(text, name, value);
 }
 
-async function invoke(name, { args = CASES[name], contents = xmlOf(name, TEXT), reply, flags = [], responseBudgetTest = false } = {}) {
+async function invoke(name: string, { args = CASES[name]!, contents = xmlOf(name, TEXT), reply, flags = [], responseBudgetTest = false }: InvokeOptions = {}) {   // `!`: имена CASES заданы таблицей
   const { run, frame } = await callOnce({ name, args, contents, key: KEY, argv: flags, responseBudgetTest, ...(reply && {
     replies: [openReply('1.1', KEY), reply, closeReply('1.1')],
   }) });
@@ -73,7 +84,7 @@ for (const [name, args] of Object.entries(CASES)) {
 
   test(`${name}: HTTP без SOAP Fault и дедлайн метода — разные ошибки, без повторного POST`, async () => {
     const body = `${KEY.toUpperCase()} ${CREDENTIALS.password}`;
-    const cases = [
+    const cases: readonly (readonly [code: string, reply: Exclude<FixtureReply, string>, flags: readonly string[]])[] = [
       ['http_status', { status: 500, contentType: 'text/plain', body }, []],
       ['transport_timeout', { ...xmlReply(name, xmlOf(name, TEXT)), delayMs: 2500 }, ['--timeout-ms=5000,1000,5000']],
     ];
@@ -209,7 +220,7 @@ for (const name of Object.keys(CASES).filter((method) => method !== DONGLE)) {
   test(`${name}: Value не помещается в кадр, подтверждённый отказ сохраняется`, async () => {
     const message = 'safe-message';
     const long = 'x'.repeat(17000);
-    const reply = (value) => xmlReply(name, stringResult(name, { result: -7, message, value }));
+    const reply = (value: string) => xmlReply(name, stringResult(name, { result: -7, message, value }));
     const kit = rig({ frameBytes: 4096, internalSession: 'deny', replies: [reply('короткое значение'), reply(long)] });
     const sessionRef = kit.openRef(KEY);
     const args = { ...CASES[name], sessionRef };
@@ -240,7 +251,7 @@ for (const name of Object.keys(CASES).filter((method) => method !== DONGLE)) {
       [true, 'unsafe_output', 'deliver', 'rejected', 'not_attempted', false]);
     assertClean(JSON.stringify(frame), name);
     assert.deepEqual(kit.calls.map(({ request: post }) => new TextDecoder().decode(post.body)), [
-      request({ method: name, fields: [['sessionID', KEY], ...Object.entries(CASES[name])] }),
+      request({ method: name, fields: [['sessionID', KEY], ...Object.entries(CASES[name]!)] }),
     ]);
     assert.doesNotThrow(() => kit.refs.resolve(sessionRef, 'session'));
   });
@@ -279,10 +290,10 @@ test('GetLicenseDongleInfo: несколько utf8-страниц, повтор
     let collected = '';
     let pages = 0;
     for (;;) {
-      assert.equal(response.result.isError, undefined);
+      assert.equal(response.result!.isError, undefined);   // `!`: на каждый вызов приходит ответ с result
       assert.ok(response.bytes <= maxBytes);
       assertClean(JSON.stringify(response.result), DONGLE);
-      const { data, mcp: { page } } = payload(response.result);
+      const { data, mcp: { page } } = payload<string>(response.result as CycleFrame);   // `as`: result ответа tools/call имеет форму кадра результата
       assert.deepEqual([page.mode, page.total, page.start], ['utf8', Buffer.byteLength(text), Buffer.byteLength(collected)]);
       collected += data;
       pages += 1;

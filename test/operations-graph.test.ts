@@ -12,13 +12,13 @@ import { type CodeRule, codeRuleHits, fileOf, loadSourceTree, loadsModule, opera
 
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
-const code = async (file) => {
+const code = async (file: string) => {
   const found = fileOf(tree, logicalName(file));
   if (found === undefined) throw new Error(`нет модуля ${file}`);
   return tree.code(found);
 };
 /** Весь текст модуля: правила о модулях читают его через синтаксическое дерево (test/helpers/module-syntax.ts), а не вырезают комментарии текстом. */
-const text = async (file) => {
+const text = async (file: string) => {
   const found = fileOf(tree, logicalName(file));
   if (found === undefined) throw new Error(`нет модуля ${file}`);
   return tree.text(found);

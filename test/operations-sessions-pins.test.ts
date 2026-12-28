@@ -6,6 +6,7 @@
 // identifier), хеша не меняют. Старый пин отвергается запуском (pin_mismatch, код 2), новый берётся из предпросмотра (в delta — added).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
@@ -19,7 +20,8 @@ const OTHER_OPERATIONS = Object.freeze(['ActivateVisitorRequest', 'AddBioIdentif
   'GetIdentifierExtraData', 'GetMultipleBioIdentifiers', 'GetPersonBioIdentifiers', 'GetPersonIdentifiers', 'GetSubAccessGroups', 'GetTerritoriesHierarhy', 'GetTerritorySubItems', 'GetUnique4bCardCode', 'RemoveFromBlackList', 'SaveBioIdentifier', 'SavePassageRole',
   'SaveSchedule', 'SaveVisitorRequest', 'SetHolidays', 'SetIdentifierExtraData', 'SetIdentifierPrivileges', 'SetInheritedAccessGroups', 'SetScheduleDays', 'SetScheduleFix']);
 /** Пины «до» (четырёх сеансов нет) и «после»; число — размер выбора. Значения взяты из предпросмотра на фиксированном составе. */
-const CHANGED = Object.freeze({
+type PinPair = readonly [hash: string, selected: number];
+const CHANGED: Readonly<Record<string, { before: PinPair; after: PinPair }>> = Object.freeze({
   all: { before: ['cf2277f9dc1a55bb6d2941f6f89f42d4906711748fddaca18d248205175661fa', 51], after: ['22a592d5dc5ba7fc4dd591429dc4384c46a93844c1e03eabf59dc4485fcd8b40', 55] },
   'risk:session': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['d2291bb6f072cde44e97c262d831ba2a4c2661b42288486b6d5e08b801a74d74', 4] },
   'domain:session': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['d2291bb6f072cde44e97c262d831ba2a4c2661b42288486b6d5e08b801a74d74', 4] },
@@ -30,30 +32,31 @@ const CHANGED = Object.freeze({
   'name:OpenSession': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['d88ab62b224b4f0b82ce031a92827a1788cb9a795f4cb9cf5b1d1218c55a70f1', 1] },
   'name:CloseSession,ContinueSession': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['07bfa20b920d6566c16d13778db46e1f166965b49e32834b43911e4fa8564c4f', 2] },
 });
-const UNCHANGED = Object.freeze({
+const UNCHANGED: Readonly<Record<string, PinPair>> = Object.freeze({
   'risk:read': ['b78aa28b7de734513b82f40952a340314f1c1fc58b905bb3e7d745921b0c5d46', 13], 'risk:write': ['97d692cd3e29aa89b5d2fadc85875e0eb14c037d72aa2adfa9e8bd75aa210e19', 11], 'risk:security': ['4fec6b267095d88a05065274348e8b85b863a93e64566ec2a4e9b3402a67b3ad', 16],
   'risk:destructive': ['1466e3eab9d3bff68af2e62149b9f223a708552d128d76aacb35cb1fcbb867dd', 11], 'domain:identifier': ['f6e37c35d4e91b393071c2fc5f5256e71a947c82cea6486dc47a1c92fc6eb9a4', 18],
 });
 const WIDE = ['all', 'risk:session', 'domain:session', 'data:credentials', 'data:session', 'domain:session;risk:session', 'domain:session;data:session'];
 
-const strip = (keep) => Object.freeze(REGISTRY.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (keep: readonly string[]): Registry => Object.freeze(REGISTRY.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BEFORE = strip(OTHER_OPERATIONS);
 const AFTER = strip([...OTHER_OPERATIONS, ...FOUR]);
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;   // `!`: в режиме предпросмотра конфигурация задана
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
 
 test('хеш редакции прежний (сеансы его не меняют): метки четырёх сеансов равны базовым строкам (область session; риск session; вид данных credentials у открытий и session у продления и закрытия); дельт риска у четырёх нет', () => {
-  assert.deepEqual(FOUR.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, REVISION.rowFor(name).data[0]]), [['CloseSession', 'session', 'session', 'session'], ['ContinueSession', 'session', 'session', 'session'], ['OpenSession', 'session', 'session', 'credentials'], ['OpenSessionWithInLocale', 'session', 'session', 'credentials']]);
+  // `!`: имена из фиксированных списков есть в текущей редакции и в реестре, у записей реестра есть операция.
+  assert.deepEqual(FOUR.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, REVISION.rowFor(name)!.data[0]]), [['CloseSession', 'session', 'session', 'session'], ['ContinueSession', 'session', 'session', 'session'], ['OpenSession', 'session', 'session', 'credentials'], ['OpenSessionWithInLocale', 'session', 'session', 'credentials']]);
   assert.deepEqual(FOUR.filter((name) => RISK_DELTAS[name] !== undefined), []);
   for (const name of FOUR) {
-    const op = REGISTRY.find((entry) => entry.name === name).operation;
-    assert.deepEqual([op.domain, op.risk, [...op.data]], [REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]], name);
+    const op = REGISTRY.find((entry) => entry.name === name)!.operation!;
+    assert.deepEqual([op.domain, op.risk, [...op.data]], [REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]], name);
   }
 });
 
 test('фиксированный состав: 51 операция других семейств + четыре сеанса; «до» — 51 исполнимая (сеансов нет), «после» — 55 (четыре сеанса)', () => {
   assert.equal(OTHER_OPERATIONS.length, 51);
-  assert.ok(OTHER_OPERATIONS.every((name) => REGISTRY.find((entry) => entry.name === name).operation !== undefined));
+  assert.ok(OTHER_OPERATIONS.every((name) => REGISTRY.find((entry) => entry.name === name)!.operation !== undefined));
   assert.deepEqual(BEFORE.filter((entry) => FOUR.includes(entry.name) && entry.operation).map((entry) => entry.name), []);
   assert.deepEqual(AFTER.filter((entry) => FOUR.includes(entry.name) && entry.operation).map((entry) => entry.name).sort(), [...FOUR]);
   assert.equal(BEFORE.filter((entry) => entry.operation).length, 51);
@@ -76,8 +79,8 @@ test('что именно изменилось: delta предпросмотра
   for (const [rule, names] of Object.entries(expected)) {
     const previous = compilePolicy(await configOf(rule), BEFORE).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': previous }, AFTER);
-    assert.deepEqual(now.delta.removed, [], `${rule}: убранных нет`);
-    assert.deepEqual(now.delta.added.slice(), [...names].sort(), `${rule}: добавлены`);
+    assert.deepEqual(now.delta!.removed, [], `${rule}: убранных нет`);   // `!`: `previous-selection` задан — расхождение выбора есть
+    assert.deepEqual(now.delta!.added.slice(), [...names].sort(), `${rule}: добавлены`);
   }
 });
 
@@ -92,13 +95,13 @@ test('правила, которых сеансы не касаются (чте�
 
 for (const rule of ['all', 'risk:session', 'data:credentials']) {
   test(`запуск ${rule} (после сеансов): пин, действовавший до сеансов, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
-    const [oldPin] = CHANGED[rule].before;
+    const [oldPin] = CHANGED[rule]!.before;   // `!`: правило взято из таблицы CHANGED
     const refused = await serve(rule, oldPin, AFTER);
     assert.equal(refused.code, 2);
     assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);
     assert.ok(!refused.stderr.includes(oldPin) && !refused.stderr.includes(CREDENTIALS.password), 'значения не отражаются');
     assert.deepEqual([refused.stdout, refused.counters.tcp, refused.counters.posts], ['', 0, 0]);
-    const accepted = await serve(rule, CHANGED[rule].after[0], AFTER);
+    const accepted = await serve(rule, CHANGED[rule]!.after[0], AFTER);
     assert.equal(accepted.code, 0, accepted.stderr);
   });
 }
@@ -109,6 +112,7 @@ test('явный выбор по имени пин не требует: кажд
     assert.deepEqual(policy.selected.slice(), [name]);
     assert.equal(policy.requiresPin, false, name);
     const before = compilePolicy(await configOf(`name:${name}`), BEFORE);
-    assert.deepEqual([before.selected, before.rows.find((row) => row.name === name).state], [[], 'missing'], `${name}: до сеансов варианта нет`);
+    // `!`: строка выбора есть у каждого явно названного имени
+    assert.deepEqual([before.selected, before.rows.find((row) => row.name === name)!.state], [[], 'missing'], `${name}: до сеансов варианта нет`);
   }
 });

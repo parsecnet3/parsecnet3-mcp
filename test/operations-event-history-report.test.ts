@@ -12,22 +12,41 @@ import { bodyOf, closeReply, continueReply, opOf, sessionRig } from './helpers/s
 import { frameBytesOf } from './helpers/contract-doubles.ts';
 import { G, NIL_GUID, REPORT_KEY, SKEYS, VERSIONS, anyNil, anyPlain, anyTyped, closeBody, closeReplyEmpty, countBody, countReply, eventObjectXml, resultBody, resultReply } from './helpers/event-history-kit.ts';
 import { BINARY_GUID, FOREIGN_BINARY_GUID, guidByteOrders, spaceEncodedKey } from './helpers/key-forms.ts';
+import type { Failure, JsonObject, LimitInfo, Operation, RefKind, Warning } from '../contracts/kernel.d.mts';
+import type { RigOptions, RigReply } from './helpers/session-kit.ts';
+
+/** Кадр результата так, как его читает тест: `mcp`, `error` (и `error.limit`) в типе обязательны — тест читает их без проверки ветви выдачи, при отсутствии — TypeError, как и раньше; `data` — по форме, заданной аргументом-типом вызова. */
+type Frame<D = unknown> = {
+  readonly isError?: boolean | undefined;
+  readonly content: readonly [{ readonly type: string; readonly text: string }];
+  readonly structuredContent: {
+    readonly data: D;
+    readonly mcp: { readonly outcome?: string; readonly dataState?: string; readonly page?: unknown; readonly warnings: readonly Warning[] };
+    readonly error: Failure['error'] & { readonly limit: LimitInfo };
+  };
+};
+/** Значение anyType и событие архива в выдаче GetEventHistoryResult; список событий и Values непусты по замыслу тестов (читаются [0]). */
+type Value = { readonly type?: string; readonly lexical: string; readonly children: readonly { readonly text: string }[] };
+type EventRow = { readonly Values: readonly [Value, ...Value[]] };
+type Events = readonly [EventRow, ...EventRow[]];
+type Kit = Omit<ReturnType<typeof sessionRig>, 'run'> & { readonly run: <D = unknown>(op: Operation, args: Readonly<JsonObject>) => Promise<Frame<D>> };
 
 const COUNT = opOf('GetEventHistoryResultCount');
 const RESULT = opOf('GetEventHistoryResult');
 const CLOSE = opOf('CloseEventHistorySession');
 const CLOSE_SESSION = opOf('CloseSession');
 const CONTINUE_SESSION = opOf('ContinueSession');
-const errorOf = (frame) => frame.structuredContent.error;
+const errorOf = (frame: Frame) => frame.structuredContent.error;
 const faultReply = { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' };
-const usable = (kit, ref, kind = 'report') => { try { kit.refs.resolve(ref, kind); return true; } catch { return false; } };
+const usable = (kit: Kit, ref: string, kind: RefKind = 'report') => { try { kit.refs.resolve(ref, kind); return true; } catch { return false; } };
 /** Исполнитель с опубликованным сеансом и отчётом (дочерней ссылкой); возвращает { kit, session, report }. */
-function rigWith(options, reportKey = SKEYS.report) {
-  const kit = sessionRig(options);
+function rigWith(options: RigOptions, reportKey: string = SKEYS.report) {
+  // `as`: исполнитель возвращает ToolResult; тест читает кадр по форме Frame.
+  const kit = sessionRig(options) as Kit;
   const session = kit.openRef();
   return { kit, session, report: kit.reportRef(session, reportKey) };
 }
-const args = ({ session, report }, extra = {}) => ({ sessionRef: session, reportRef: report, ...extra });
+const args = ({ session, report }: { session: string; report: string }, extra: JsonObject = {}) => ({ sessionRef: session, reportRef: report, ...extra });
 
 // ───────────── GetEventHistoryResultCount ─────────────
 
@@ -42,7 +61,7 @@ test('Count: точное тело POST обеих версий SOAP (sessionID,
 });
 
 test('Count: значения xs:int на границах и в допустимой лексике (ведущие нули, плюс, пробелы XSD) выдаются числом; вне диапазона, нечисловое, пустое, дробное — xml_invalid без data (исход null)', async () => {
-  const good = [['0', 0], ['1', 1], ['2147483647', 2147483647], ['-1', -1], ['-2147483648', -2147483648], ['007', 7], ['+4', 4], [' 3\n', 3]];
+  const good: [text: string, value: number][] = [['0', 0], ['1', 1], ['2147483647', 2147483647], ['-1', -1], ['-2147483648', -2147483648], ['007', 7], ['+4', 4], [' 3\n', 3]];
   for (const [text, value] of good) {
     const rig = rigWith({ replies: [countReply(text)] });
     const frame = await rig.kit.run(COUNT, args(rig));
@@ -59,7 +78,7 @@ test('Count: значения xs:int на границах и в допусти�
 test('Count: результат обязателен — пропуск элемента даёт xml_invalid (не Absent, не 0), xsi:nil — bad_receipt, повтор элемента — ошибка; SOAP Fault и HTTP 500/503 и обрыв — свои исходы без data; текст Fault не выдаётся; повторов нет', async () => {
   const nil = xmlReply('GetEventHistoryResultCount', '<GetEventHistoryResultCountResult xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>');
   const twice = xmlReply('GetEventHistoryResultCount', '<GetEventHistoryResultCountResult>1</GetEventHistoryResultCountResult><GetEventHistoryResultCountResult>1</GetEventHistoryResultCountResult>');
-  const cases = [['пропуск', countReply(undefined), 'xml_invalid'], ['xsi:nil', nil, 'bad_receipt'], ['два результата', twice, null], ['Fault', faultReply, 'soap_fault'], ['HTTP 503', { status: 503, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']];
+  const cases: [label: string, reply: RigReply | undefined, code: string | null][] = [['пропуск', countReply(undefined), 'xml_invalid'], ['xsi:nil', nil, 'bad_receipt'], ['два результата', twice, null], ['Fault', faultReply, 'soap_fault'], ['HTTP 503', { status: 503, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']];
   for (const [label, reply, code] of cases) {
     const rig = rigWith({ replies: reply === undefined ? [] : [reply] });
     const frame = await rig.kit.run(COUNT, args(rig));
@@ -75,7 +94,7 @@ test('Count: нет sessionRef или reportRef — invalid_arguments; reportRef
   const rig = rigWith({ replies: [countReply('1')], budgets: { 'ref-ttl': 100 } });
   const otherSession = rig.kit.openRef(SKEYS.second);
   const otherReport = rig.kit.reportRef(otherSession, '94949494-9494-4494-8494-949494949494');
-  const cases = [['без reportRef', { sessionRef: rig.session }, 'invalid_arguments'], ['без sessionRef', { reportRef: rig.report }, 'invalid_arguments'], ['reportRef — ссылка сеанса', { sessionRef: rig.session, reportRef: rig.session }, 'ref_invalid'],
+  const cases: [label: string, input: JsonObject, code: string][] = [['без reportRef', { sessionRef: rig.session }, 'invalid_arguments'], ['без sessionRef', { reportRef: rig.report }, 'invalid_arguments'], ['reportRef — ссылка сеанса', { sessionRef: rig.session, reportRef: rig.session }, 'ref_invalid'],
     ['sessionRef — ссылка отчёта', { sessionRef: rig.report, reportRef: rig.report }, 'ref_invalid'], ['отчёт чужого сеанса', { sessionRef: rig.session, reportRef: otherReport }, 'ref_invalid'], ['неизвестная', { sessionRef: rig.session, reportRef: 'rpt_ссылка-которой-не-выдавали' }, 'ref_invalid']];
   for (const [label, input, code] of cases) {
     const frame = await rig.kit.run(COUNT, input);
@@ -105,7 +124,7 @@ test('Result: fields пропущен / [] / три GUID с повтором и 
 });
 
 test('Result: нет offset или count, дробные, вне int, строки, fields: null и не-GUID в fields, mcpCursor (страниц нет у native), неизвестный ключ — invalid_arguments, not_sent не применяется к чтению (исход null), ноль POST; значения клиента не отражаются', async () => {
-  const bad = [['без offset', { count: 1 }], ['без count', { offset: 0 }], ['offset 1.5', { offset: 1.5, count: 1 }], ['count 2147483648', { offset: 0, count: 2147483648 }], ['offset -2147483649', { offset: -2147483649, count: 1 }], ['offset "0"', { offset: '0', count: 1 }],
+  const bad: [label: string, input: JsonObject][] = [['без offset', { count: 1 }], ['без count', { offset: 0 }], ['offset 1.5', { offset: 1.5, count: 1 }], ['count 2147483648', { offset: 0, count: 2147483648 }], ['offset -2147483649', { offset: -2147483649, count: 1 }], ['offset "0"', { offset: '0', count: 1 }],
     ['fields: null', { fields: null, offset: 0, count: 1 }], ['fields не GUID', { fields: ['SYNTH-NOT-A-GUID'], offset: 0, count: 1 }], ['fields: строка', { fields: G(1), offset: 0, count: 1 }], ['mcpCursor', { offset: 0, count: 1, mcpCursor: 'c_x' }], ['лишний ключ', { offset: 0, count: 1, limit: 5 }]];
   for (const [label, input] of bad) {
     const rig = rigWith({ replies: [resultReply([])] });
@@ -139,12 +158,12 @@ test('Result: ArrayOfString внутри Values сохраняет позици�
     anyTyped('ArrayOfString', '<string i:nil="true"/><string/><string>архив</string><string i:nil="1"/>')];
   for (const version of VERSIONS) {
     const rig = rigWith({ version, replies: [resultReply([eventObjectXml(values)], version)] });
-    const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
     assert.equal(frame.isError, undefined, version);
-    const [empty, mixed] = frame.structuredContent.data[0].Values;
-    const string = (text) => ({ name: { uri: 'http://parsec.ru/Parsec3IntergationService', local: 'string' }, attributes: [], text });
+    const [empty, mixed] = frame.structuredContent.data[0].Values;   // `!` ниже (mixed): у ответа два значения Values; иначе TypeError, как и раньше
+    const string = (text: string) => ({ name: { uri: 'http://parsec.ru/Parsec3IntergationService', local: 'string' }, attributes: [], text });
     assert.equal(empty.lexical, '');
-    assert.deepEqual(mixed.children, [null, string(''), string('архив'), null]);
+    assert.deepEqual(mixed!.children, [null, string(''), string('архив'), null]);
     assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
     assert.equal(rig.kit.calls.length, 1);
   }
@@ -163,7 +182,7 @@ for (const version of VERSIONS) {
   test(`Result SOAP ${version}: ArrayOfString принимает xs:token и xs:language`, async () => {
     const value = anyTyped('ArrayOfString', '<string i:nil="false" i:type="xs:token">ok</string><string i:type="xs:language">ru</string>');
     const rig = rigWith({ version, replies: [resultReply([eventObjectXml([value])], version)] });
-    const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
     assert.equal(frame.isError, undefined);
     assert.deepEqual(frame.structuredContent.data[0].Values[0].children.map(({ text }) => text), ['ok', 'ru']);
     assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
@@ -176,7 +195,7 @@ for (const version of VERSIONS) {
       '<string i:type="xs:normalizedString">a  b</string>', '<string i:type="xs:language"> en </string>'];
     const value = anyTyped('ArrayOfString', strings.join(''));
     const rig = rigWith({ version, replies: [resultReply([eventObjectXml([value])], version)] });
-    const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
     assert.equal(frame.isError, undefined);
     assert.deepEqual(frame.structuredContent.data[0].Values[0].children.map(({ text }) => text),
       [' a  b ', 'a b', 'a\tb', 'a\tb', 'a  b', ' en ']);
@@ -187,7 +206,7 @@ for (const version of VERSIONS) {
   test(`Result SOAP ${version}: ArrayOfString принимает nil=true с типом ms:guid`, async () => {
     const value = anyTyped('ArrayOfString', '<string>до</string><string xmlns:ms="http://microsoft.com/wsdl/types/" i:nil="true" i:type="ms:guid"/><string/>');
     const rig = rigWith({ version, replies: [resultReply([eventObjectXml([value])], version)] });
-    const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
     assert.equal(frame.isError, undefined);
     const children = frame.structuredContent.data[0].Values[0].children;
     assert.deepEqual(children.map((child) => child === null ? null : child.text), ['до', null, '']);
@@ -211,7 +230,7 @@ test('Result: сторож проверяет исходную и схлопну
   const reply = resultReply([eventObjectXml([anyTyped('xs:token', lexical)])]);
   const clear = rigWith({ replies: [reply] });
   const input = { offset: 0, count: 1 };
-  assert.equal((await clear.kit.run(RESULT, args(clear, input))).structuredContent.data[0].Values[0].lexical, lexical);
+  assert.equal((await clear.kit.run<Events>(RESULT, args(clear, input))).structuredContent.data[0].Values[0].lexical, lexical);
   for (const key of [lexical, normalized]) {
     const rig = rigWith({ replies: [reply] });
     rig.kit.refs.publish(rig.kit.refs.prepare(rig.kit.refs.reserve('report'), key));
@@ -221,23 +240,23 @@ test('Result: сторож проверяет исходную и схлопну
   }
 });
 
-for (const version of VERSIONS) for (const encoding of ['base64', 'hex']) {
+for (const version of VERSIONS) for (const encoding of ['base64', 'hex'] as const) {
   test(`Result SOAP ${version}: xs:token с разделённым ${encoding} проверяется без изменения безопасного текста`, async () => {
     const key = SKEYS.report;
     const input = { offset: 0, count: 1 };
-    const run = async (text) => {
+    const run = async (text: string) => {
       const wire = text.replace(/[\t\r\n]/g, (char) => `&#${char.charCodeAt(0)};`);
       const reply = resultReply([eventObjectXml([anyTyped('xs:token', wire)])], version);
       const rig = rigWith({ version, replies: [reply] });
-      const frame = await rig.kit.run(RESULT, args(rig, input));
+      const frame = await rig.kit.run<Events>(RESULT, args(rig, input));
       assert.equal(rig.kit.calls.length, 1);
       assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
       return frame;
     };
     const foreign = `fedcba98${key.slice(8)}`;
-    const variants = (value) => {
+    const variants = (value: string) => {
       const encoded = Buffer.from(value).toString(encoding);
-      return [[...encoded].join(' '), encoded.match(/.{1,5}/g).join('\t \r\n')];
+      return [[...encoded].join(' '), encoded.match(/.{1,5}/g)!.join('\t \r\n')];   // `!`: непустая строка всегда совпадает с шаблоном
     };
     for (const text of [...variants(foreign), ...variants('audit text '.repeat(15))]) {
       const frame = await run(text);
@@ -251,13 +270,13 @@ for (const version of VERSIONS) for (const encoding of ['base64', 'hex']) {
   });
 }
 
-for (const version of VERSIONS) for (const encoding of ['base64', 'hex']) {
+for (const version of VERSIONS) for (const encoding of ['base64', 'hex'] as const) {
   test(`Result SOAP ${version}: GUID 16 байт в xs:token, ${encoding}`, async () => {
-    const run = async (texts, type = 'xs:token') => {
+    const run = async (texts: readonly string[], type = 'xs:token') => {
       const values = texts.map((text) => anyTyped(type, text.replace(/[\t\r\n]/g, (char) => `&#${char.charCodeAt(0)};`)));
       const rig = rigWith({ version, replies: [resultReply([eventObjectXml(values)], version)] });
       rig.kit.refs.publish(rig.kit.refs.prepare(rig.kit.refs.reserve('report'), BINARY_GUID));
-      const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+      const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
       assert.equal(rig.kit.calls.length, 1);
       assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
       return frame;
@@ -271,7 +290,7 @@ for (const version of VERSIONS) for (const encoding of ['base64', 'hex']) {
     const binary = await run(typed, 'xs:base64Binary');
     assert.deepEqual(binary.structuredContent.data[0].Values.map(({ lexical }) => lexical), typed);
     for (const bytes of guidByteOrders(BINARY_GUID)) {
-      const codes = encoding === 'hex' ? ['hex'] : ['base64', 'base64url'];
+      const codes = encoding === 'hex' ? ['hex'] as const : ['base64', 'base64url'] as const;
       for (const code of codes) {
         const text = spaceEncodedKey(bytes.toString(code));
         const frame = await run([text]);
@@ -284,7 +303,7 @@ for (const version of VERSIONS) for (const encoding of ['base64', 'hex']) {
 
 test('Result: xs:hexBinary проверяется как байты GUID, безопасный текст сохраняется', async () => {
   const key = SKEYS.report;
-  const run = async (guid) => {
+  const run = async (guid: string) => {
     const bytes = Buffer.from(guid.replaceAll('-', ''), 'hex');
     bytes.subarray(0, 4).reverse();
     bytes.subarray(4, 6).reverse();
@@ -292,7 +311,7 @@ test('Result: xs:hexBinary проверяется как байты GUID, без
     const hex = ` ${bytes.toString('hex')} `;
     const reply = resultReply([eventObjectXml([anyTyped('xs:hexBinary', hex)])]);
     const rig = rigWith({ replies: [reply] });
-    const frame = await rig.kit.run(RESULT, args(rig, { offset: 0, count: 1 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { offset: 0, count: 1 }));
     return { frame, hex };
   };
   const safe = await run(`fedcba98${key.slice(8)}`);
@@ -318,10 +337,10 @@ test('Result, родной выход: порядок значений Values = 
     { type: 'xs:string', lexical: '' }, { type: 'xs:string', lexical: G(0x21) }] }, null, { Values: [] }, {}, { Values: [null] }];
   for (const version of VERSIONS) {
     const rig = rigWith({ version, replies: [resultReply(events, version)] });
-    const frame = await rig.kit.run(RESULT, args(rig, { fields: [G(1), G(1), NIL_GUID, G(2), G(3), G(4), G(5), G(6)], offset: 0, count: 5 }));
+    const frame = await rig.kit.run<Events>(RESULT, args(rig, { fields: [G(1), G(1), NIL_GUID, G(2), G(3), G(4), G(5), G(6)], offset: 0, count: 5 }));
     assert.equal(frame.isError, undefined, `SOAP ${version}`);
     assert.deepEqual(frame.structuredContent.data, expected, `SOAP ${version}`);
-    assert.equal(Object.hasOwn(frame.structuredContent.data[3], 'Values'), false, 'пропуск Values ≠ пустой Values');
+    assert.equal(Object.hasOwn(frame.structuredContent.data[3]!, 'Values'), false, 'пропуск Values ≠ пустой Values');
     assert.equal(frame.structuredContent.mcp.page, undefined, 'у native страниц MCP нет');
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
   }
@@ -337,7 +356,7 @@ test('Result: Values сохраняет точную 64-битную лекси�
   const xml = eventObjectXml(values).replace('<EventObject>', '<EventObject xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="EventObject">');
   const rig = rigWith({ replies: [resultReply([xml]), resultReply([eventObjectXml([anyTyped('xs:unsignedLong', '18446744073709551616')])])] });
   const input = args(rig, { offset: 0, count: 1 });
-  const frame = await rig.kit.run(RESULT, input);
+  const frame = await rig.kit.run<Events>(RESULT, input);
   assert.equal(frame.isError, undefined);
   const [event] = frame.structuredContent.data;
   assert.deepEqual(Object.keys(event), ['Values']);
@@ -346,7 +365,7 @@ test('Result: Values сохраняет точную 64-битную лекси�
     { type: 'xs:long', lexical: '9007199254740993' }, { type: 'xs:unsignedLong', lexical: '18446744073709551615' },
     { type: '{http://microsoft.com/wsdl/types/}guid', lexical: NIL_GUID },
   ]);
-  assert.deepEqual(event.Values[5].children, [{ name: { uri: 'urn:synthetic', local: 'Node' }, attributes: [{ name: { uri: '', local: 'index' }, value: '7' }], text: 'текст' }]);
+  assert.deepEqual(event.Values[5]!.children, [{ name: { uri: 'urn:synthetic', local: 'Node' }, attributes: [{ name: { uri: '', local: 'index' }, value: '7' }], text: 'текст' }]);
   assert.equal(errorOf(await rig.kit.run(RESULT, input))?.code, 'xml_invalid');
 });
 
@@ -355,19 +374,19 @@ test('Result: base64Binary в Values — значение 1 МиБ выдаёт�
   const lexical = bytes.toString('base64');
   const spaced = `${lexical.slice(0, 80)}\n  ${lexical.slice(80)}`;
   const rig = rigWith({ replies: [resultReply([eventObjectXml([anyTyped('xs:base64Binary', spaced), anyTyped('xs:base64Binary', '')])])], budgets: { 'max-soap-response': 4 * 1024 * 1024 }, frameBytes: 4 * 1024 * 1024 });
-  const frame = await rig.kit.run(RESULT, args(rig, { fields: [G(1), G(2)], offset: 0, count: 1 }));
+  const frame = await rig.kit.run<Events>(RESULT, args(rig, { fields: [G(1), G(2)], offset: 0, count: 1 }));
   assert.equal(frame.isError, undefined);
   assert.deepEqual(frame.structuredContent.data[0].Values.map((value) => value.type), ['xs:base64Binary', 'xs:base64Binary']);
   assert.equal(frame.structuredContent.data[0].Values[0].lexical === spaced, true, 'лексика xs:anyType — как прислала служба (кодек типов не пересобирает base64 внутри anyType), без усечения и потерь');
   assert.equal(Buffer.from(frame.structuredContent.data[0].Values[0].lexical.replace(/\s+/g, ''), 'base64').equals(bytes), true, 'содержимое 1 МиБ совпадает побайтно');
-  assert.equal(frame.structuredContent.data[0].Values[1].lexical, '', 'пустое значение — не пропуск');
+  assert.equal(frame.structuredContent.data[0].Values[1]!.lexical, '', 'пустое значение — не пропуск');
 });
 
 test('Result: два одинаковых вызова — два POST (локального курсора и снимка нет), ответы независимы; повтор не использует результат предыдущего', async () => {
   const rig = rigWith({ replies: [resultReply([eventObjectXml([anyTyped('xs:string', 'первый')])]), resultReply([eventObjectXml([anyTyped('xs:string', 'второй')])])] });
   const input = { fields: [G(1)], offset: 0, count: 1 };
-  const first = await rig.kit.run(RESULT, args(rig, input));
-  const second = await rig.kit.run(RESULT, args(rig, input));
+  const first = await rig.kit.run<Events>(RESULT, args(rig, input));
+  const second = await rig.kit.run<Events>(RESULT, args(rig, input));
   assert.deepEqual([first.structuredContent.data[0].Values[0].lexical, second.structuredContent.data[0].Values[0].lexical, rig.kit.calls.length], ['первый', 'второй', 2]);
   assert.equal(bodyOf(rig.kit, 0), bodyOf(rig.kit, 1));
 });
@@ -381,7 +400,7 @@ test('Result: пустой массив — data []; пропуск резуль
   const absent = rigWith({ replies: [resultReply(undefined)] });
   const frame = await absent.kit.run(RESULT, args(absent, input));
   assert.deepEqual([frame.isError, 'data' in frame.structuredContent, frame.structuredContent.mcp.dataState, frame.structuredContent.mcp.outcome], [undefined, false, 'absent', undefined]);
-  for (const [label, reply, code] of [['xsi:nil', nil, 'bad_receipt'], ['лишний элемент', junk, 'xml_invalid'], ['Fault', faultReply, 'soap_fault'], ['HTTP 500', { status: 500, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']]) {
+  for (const [label, reply, code] of [['xsi:nil', nil, 'bad_receipt'], ['лишний элемент', junk, 'xml_invalid'], ['Fault', faultReply, 'soap_fault'], ['HTTP 500', { status: 500, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']] as [string, RigReply | undefined, string][]) {
     const rig = rigWith({ replies: reply === undefined ? [] : [reply] });
     const failed = await rig.kit.run(RESULT, args(rig, input));
     assert.deepEqual([failed.isError, errorOf(failed)?.code, errorOf(failed)?.outcome, 'data' in failed.structuredContent, rig.kit.calls.length], [true, code, null, false, 1], label);
@@ -420,10 +439,10 @@ test('ключ сеанса или отчёта службы среди знач
   }
   const legit = '9F7A30E6-C9ED-4E62-83E3-59032A0F8D27';
   const rig = rigWith({ replies: [resultReply([eventObjectXml([anyTyped('xs:string', legit), anyTyped('xs:string', G(0x55))])])] });
-  const ok = await rig.kit.run(RESULT, args(rig, { fields: [G(1)], offset: 0, count: 1 }));
+  const ok = await rig.kit.run<Events>(RESULT, args(rig, { fields: [G(1)], offset: 0, count: 1 }));
   assert.deepEqual(ok.structuredContent.data[0].Values.map((value) => value.lexical), [legit, G(0x55)]);
   for (const ref of [rig.session, rig.report]) assert.ok(!wholeText(ok).includes(ref), 'ссылка в выдаче не нужна');
-  for (const [name, op, input, reply] of [['Count', COUNT, {}, countReply('2')], ['Close', CLOSE, {}, closeReplyEmpty()]]) {
+  for (const [name, op, input, reply] of [['Count', COUNT, {}, countReply('2')], ['Close', CLOSE, {}, closeReplyEmpty()]] as [string, Operation, JsonObject, RigReply][]) {
     const each = rigWith({ replies: [reply] });
     const frame = await each.kit.run(op, args(each, input));
     for (const key of [SKEYS.report, SKEYS.session]) assertKeyAbsent(wholeText(frame), name, key);
@@ -468,7 +487,7 @@ test('Close: повтор после подтверждённого закрыт
   const rig = rigWith({ replies: [closeReplyEmpty(), countReply('4')] });
   const other = rig.kit.reportRef(rig.session, '95959595-9595-4595-8595-959595959595');
   assert.equal((await rig.kit.run(CLOSE, args(rig))).isError, undefined);
-  for (const [op, input] of [[CLOSE, {}], [COUNT, {}], [RESULT, { offset: 0, count: 1 }]]) {
+  for (const [op, input] of [[CLOSE, {}], [COUNT, {}], [RESULT, { offset: 0, count: 1 }]] as [Operation, JsonObject][]) {
     const frame = await rig.kit.run(op, args(rig, input));
     assert.deepEqual([errorOf(frame).code, rig.kit.calls.length], ['ref_invalid', 1], op.name);
   }
@@ -481,7 +500,7 @@ test('Close: неподтверждённое закрытие: Fault, HTTP 500,
   const empty = closeReplyEmpty();
   const nil = { ...empty, body: empty.body.replace('<CloseEventHistorySessionResponse ', '<CloseEventHistorySessionResponse xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true" ') };
   assert.notEqual(nil.body, empty.body);
-  for (const [label, reply, code] of [['Fault', faultReply, 'soap_fault'], ['HTTP 500', { status: 500, body: 'x', contentType: 'text/plain' }, 'http_status'], ['HTTP 201', { ...empty, status: 201 }, 'http_status'], ['обрыв', undefined, 'transport_failed'], ['лишний элемент', garbage, 'bad_receipt'], ['текст в обёртке', text, 'bad_receipt'], ['nil на обёртке', nil, 'bad_receipt']]) {
+  for (const [label, reply, code] of [['Fault', faultReply, 'soap_fault'], ['HTTP 500', { status: 500, body: 'x', contentType: 'text/plain' }, 'http_status'], ['HTTP 201', { ...empty, status: 201 }, 'http_status'], ['обрыв', undefined, 'transport_failed'], ['лишний элемент', garbage, 'bad_receipt'], ['текст в обёртке', text, 'bad_receipt'], ['nil на обёртке', nil, 'bad_receipt']] as [string, RigReply | undefined, string][]) {
     const rig = rigWith({ replies: reply === undefined ? [] : [reply, closeReplyEmpty()] });
     const frame = await rig.kit.run(CLOSE, args(rig));
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, rig.kit.calls.length], [true, code, 'unknown', 1], label);
@@ -497,7 +516,7 @@ test('Close: неподтверждённое закрытие: Fault, HTTP 500,
 test('Close: нет reportRef или sessionRef, reportRef другого вида, ссылка отчёта чужого сеанса и истёкшая ссылка — отказ до сети (ноль POST), исход not_sent (операция закрытия значима по effect resource_close)', async () => {
   const rig = rigWith({ replies: [closeReplyEmpty()], budgets: { 'ref-ttl': 100 } });
   const foreign = rig.kit.reportRef(rig.kit.openRef(SKEYS.second), '96969696-9696-4696-8696-969696969696');
-  for (const [label, input, code] of [['без reportRef', { sessionRef: rig.session }, 'invalid_arguments'], ['без sessionRef', { reportRef: rig.report }, 'invalid_arguments'], ['reportRef — сеанс', { sessionRef: rig.session, reportRef: rig.session }, 'ref_invalid'], ['чужой родитель', { sessionRef: rig.session, reportRef: foreign }, 'ref_invalid']]) {
+  for (const [label, input, code] of [['без reportRef', { sessionRef: rig.session }, 'invalid_arguments'], ['без sessionRef', { reportRef: rig.report }, 'invalid_arguments'], ['reportRef — сеанс', { sessionRef: rig.session, reportRef: rig.session }, 'ref_invalid'], ['чужой родитель', { sessionRef: rig.session, reportRef: foreign }, 'ref_invalid']] as [string, JsonObject, string][]) {
     const frame = await rig.kit.run(CLOSE, input);
     assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome, rig.kit.calls.length], [code, 'not_sent', 0], label);
   }
@@ -519,11 +538,11 @@ test('неподтверждённое закрытие сеанса (Fault) о�
   assert.equal((await rig.kit.run(COUNT, args(rig))).structuredContent.data, 1, 'по ссылке отчёта — настоящий POST');
   const confirmed = await rig.kit.run(CLOSE_SESSION, { sessionRef: rig.session });
   assert.deepEqual([confirmed.isError, confirmed.structuredContent.mcp.warnings.map((warning) => warning.code)], [undefined, ['child_resources_may_remain']]);
-  for (const ref of [rig.report, second]) for (const [op, input] of [[COUNT, {}], [RESULT, { offset: 0, count: 1 }], [CLOSE, {}]]) {
+  for (const ref of [rig.report, second]) for (const [op, input] of [[COUNT, {}], [RESULT, { offset: 0, count: 1 }], [CLOSE, {}]] as [Operation, JsonObject][]) {
     const frame = await rig.kit.run(op, { sessionRef: rig.session, reportRef: ref, ...input });
     assert.deepEqual([errorOf(frame).code, rig.kit.calls.length], ['ref_invalid', 3], op.name);
   }
-  const methods = [0, 1, 2].map((index) => /<(\w+) xmlns=/.exec(bodyOf(rig.kit, index))[1]);
+  const methods = [0, 1, 2].map((index) => /<(\w+) xmlns=/.exec(bodyOf(rig.kit, index))![1]);   // `!`: имя метода есть в теле каждого POST
   assert.deepEqual(methods, ['CloseSession', 'GetEventHistoryResultCount', 'CloseSession'], 'закрытия отчётов за пользователя нет');
   const fresh = rig.kit.openRef(SKEYS.second);
   assert.ok(usable(rig.kit, rig.kit.reportRef(fresh), 'report'));

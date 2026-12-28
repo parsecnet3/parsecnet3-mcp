@@ -9,6 +9,7 @@ import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
+import type { Registry, Revision, RevisionRow, Risk } from '../contracts/kernel.d.mts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { CREDENTIALS, CATALOG_FLAG, runKernel, S1_ARGV } from './helpers/op-kit.ts';
 
@@ -30,29 +31,31 @@ const PINS = Object.freeze({
   'domain:biometrics;risk:write': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['67da0993e7968498f5af407e37c547ef0914e5e7333fc3a02101ed478ef889d4', 2] },
   'domain:biometrics;risk:destructive': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['739f6637280d0df01fbfc17f8eab4c3b861971f5d3d09db22dab62f04d410a1c', 2] },
   'domain:biometrics;risk:destructive;data:biometrics': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['739f6637280d0df01fbfc17f8eab4c3b861971f5d3d09db22dab62f04d410a1c', 2] },
-});
+} as const);
 /** Правила, которых биометрические операции не касаются: security (у биометрических операций классы read, write, destructive), hardware, область расписаний, чтения access-policy. */
 const UNCHANGED = ['risk:security', 'risk:hardware', 'domain:schedule', 'risk:read;data:access-policy', 'domain:identifier'];
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const WITHOUT_BIO = strip(REGISTRY, [...IDENTIFIER_READ_OPS, ...PASSAGE_ROLE_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS]);
 const WITH_BIO = strip(REGISTRY, [...IDENTIFIER_READ_OPS, ...PASSAGE_ROLE_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS, ...BIO_OPS]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
-const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
-const named = (names, risk) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_ROWS = new Map<string, RevisionRow>(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+// `!`: предпросмотр с флагами всегда возвращает конфигурацию (режим не help)
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const named = (names: readonly string[], risk: Risk) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
 
 test('метки семи биометрических операций в ТЕКУЩЕЙ редакции равны базовым строкам (domain biometrics, data biometrics; risk write×2, destructive×2, read×3), дельт риска у них нет — хеш редакции биометрическими операциями не меняется', () => {
-  assert.deepEqual(BIO_OPS.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), [
+  // `!`: имена биометрических операций есть и в текущей, и в замороженной редакции; иначе TypeError, как и раньше
+  assert.deepEqual(BIO_OPS.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), [
     ['AddBioIdentifier', 'biometrics', 'write', ['biometrics']], ['DeleteBioIdentifier', 'biometrics', 'destructive', ['biometrics']], ['DeletePersonBioIdentifier', 'biometrics', 'destructive', ['biometrics']],
     ['GetAllBioIdentifiers', 'biometrics', 'read', ['biometrics']], ['GetMultipleBioIdentifiers', 'biometrics', 'read', ['biometrics']], ['GetPersonBioIdentifiers', 'biometrics', 'read', ['biometrics']],
     ['SaveBioIdentifier', 'biometrics', 'write', ['biometrics']],
   ]);
   for (const name of BIO_OPS) assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет — строка = базовая строка`);
-  for (const name of BIO_OPS) assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+  for (const name of BIO_OPS) assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);
 });
 
 test('переходы пина на ФИКСИРОВАННОМ составе (без биометрии → с биометрией, замороженная редакция): all 27→34, остальные правила — по таблице PINS; значения закреплены; старые пины не совпадают с новыми', async () => {
@@ -66,11 +69,11 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора: risk:read добавляет ровно три биометрических чтения, risk:write — AddBioIdentifier и SaveBioIdentifier, risk:destructive — DeleteBioIdentifier и DeletePersonBioIdentifier, domain:biometrics, data:biometrics и all — все семь; множества выведены из таблицы меток, а не из кода операций', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, WITHOUT_BIO)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, WITH_BIO, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);   // `!`: `previous-selection` задан — delta есть, иначе TypeError, как и раньше
+    return now.delta!.added.slice().sort();
   };
   assert.deepEqual(await added('risk:read'), named(BIO_OPS, 'read'));
   assert.deepEqual(named(BIO_OPS, 'read'), ['GetAllBioIdentifiers', 'GetMultipleBioIdentifiers', 'GetPersonBioIdentifiers']);
@@ -93,7 +96,7 @@ test('правила, которых биометрические операци
   }
 });
 
-for (const rule of ['risk:read', 'risk:write', 'risk:destructive', 'domain:biometrics']) {
+for (const rule of ['risk:read', 'risk:write', 'risk:destructive', 'domain:biometrics'] as const) {
   test(`запуск ${rule} (состав с биометрией): пин, действовавший до добавления биометрии, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
     const [oldPin] = PINS[rule].before;
     const refused = await serve(rule, oldPin, WITH_BIO);

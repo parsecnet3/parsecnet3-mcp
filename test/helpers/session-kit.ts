@@ -31,7 +31,11 @@ export function openReply({ method = 'OpenSession', result = 0, message, key = S
   return xmlReply(method, wrap(`${method}Result`, `${tag('Result', result)}${message === undefined ? '' : tag('ErrorMessage', message)}${session}`), version);
 }
 /** Ответ `ContinueSession`: код `xs:int` (или произвольная разметка `raw`). */
-export const continueReply = (code: number | string, version: SoapVersion = '1.1', raw?: string) => xmlReply('ContinueSession', raw ?? tag('ContinueSessionResult', code), version);
+type ContinueReply = {
+  (code: number | string, version?: SoapVersion, raw?: string): ReturnType<typeof xmlReply>;
+  (code: undefined, version: SoapVersion, raw: string): ReturnType<typeof xmlReply>;   // с `raw` код не читается: тесты передают разметку целиком
+};
+export const continueReply: ContinueReply = (code: number | string | undefined, version: SoapVersion = '1.1', raw?: string) => xmlReply('ContinueSession', raw ?? tag('ContinueSessionResult', code!), version);   // `!`: без `raw` код задан (перегрузка выше)
 /** Ответ `CloseSession`: корректная пустая обёртка; `raw` — иное содержимое. */
 export const closeReply = (version: SoapVersion = '1.1', raw = '') => xmlReply('CloseSession', raw, version);
 

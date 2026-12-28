@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import type { Registry, Revision } from '../contracts/kernel.d.mts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { CATALOG_FLAG, S1_ARGV, runKernel } from './helpers/op-kit.ts';
@@ -26,7 +27,7 @@ const RULES = {
 
 // Для all обе базы содержат операторские сеансы, поэтому все опубликованные адаптеры доступны.
 // Ожидание строится по записям реестра, а не по выходу compilePolicy.
-function allSelection(registry, revision) {
+function allSelection(registry: Registry, revision: Revision) {
   const selected = registry.filter(({ operation }) => operation).map(({ name }) => name).sort();
   const hash = createHash('sha256')
     .update(JSON.stringify({ catalog: revision.catalog, revision: revision.sha256, selected }))
@@ -34,9 +35,10 @@ function allSelection(registry, revision) {
   return { selected, hash };
 }
 
+// `!`: предпросмотр с верными флагами даёт конфигурацию; иначе compilePolicy упал бы с TypeError, как и раньше.
 for (const [rule, names] of Object.entries(RULES)) {
   test(`Подписки: ${rule} — точная дельта широкого выбора и защита пином`, async () => {
-    const config = (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
+    const config = (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
     const old = compilePolicy(config, BEFORE, REVISION_BEFORE_SUBSCRIPTIONS);
     const now = compilePolicy({ ...config, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
     assert.deepEqual(now.delta, { added: names, removed: [] });
@@ -53,7 +55,7 @@ for (const [rule, names] of Object.entries(RULES)) {
       assert.deepEqual({ selected: now.selected, hash: now.hash }, expectedNow);
     }
     if (rule === 'all' || rule.startsWith('risk:')) {
-      const serve = (hash) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${hash}`],
+      const serve = (hash: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${hash}`],
         registry: AFTER, revision: REVISION_AFTER_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
       const refused = await serve(old.hash);
       assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.counters.posts], [2, '', 0, 0]);
@@ -69,7 +71,7 @@ test('Подписки: на одном реестре перенос подпи
     ['security', 20, 21, 'b36606fcde758483dd9dcd87b774d62eb9a2e3aed3dda09b926d765d0dc41813'],
     ['write', 24, 23, '154ff06682260ad782245f9a0e9758aff7e28e8cf5580ffe3aa21f3beb3affe4'],
   ]) {
-    const config = (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=risk:${risk}`])).config;
+    const config = (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=risk:${risk}`])).config!;
     const prior = compilePolicy(config, AFTER, REVISION_BEFORE_SUBSCRIPTIONS);
     const current = compilePolicy({ ...config, 'previous-selection': prior.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
     const subscription = ['EventsSubscribe'];
@@ -84,12 +86,12 @@ for (const [rule, expected] of [
   ['name:EventsSubscribe', ['EventsSubscribe']],
   ['risk:security', ['EventsSubscribe']],
   ['risk:destructive', ['EventsUnsubscribe', 'EventsUnsubscribeUrl']],
-]) {
+] satisfies readonly (readonly [string, readonly string[]])[]) {
   test(`Подписки: предпросмотр ${rule} без сети и с предупреждением при выборе подписки`, async () => {
     const run = await runKernel({ argv: [CATALOG_FLAG, '--preview', `--allow-rule=${rule}`], messages: [], fixture: { replies: [] }, withEndpoint: false });
     assert.deepEqual([run.code, run.counters.tcp, run.counters.posts], [0, 0, 0], run.stderr);
     const preview = JSON.parse(run.stdout);
-    assert.deepEqual(preview.selected.filter((name) => NAMES.includes(name)), expected);
+    assert.deepEqual(preview.selected.filter((name: string) => NAMES.includes(name)), expected);
     if (expected.includes('EventsSubscribe')) {
       assert.match(preview.warnings?.join('\n') ?? '', /EventsSubscribe.*служба.*данные о людях.*не ограничивает/i);
     } else {

@@ -6,19 +6,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 
-const VERSIONS = ['1.1', '1.2'];
-const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+type Op = { readonly name: string; readonly args: Record<string, unknown>; readonly fields: readonly FieldEntry[]; readonly risk: string; readonly guid?: boolean };
+/** Данные ответа записи (StringResult/BaseResult): поля, которые читают проверки; отсутствие поля проверяется через `in`. */
+type StringReceipt = { readonly Result: number; readonly ErrorMessage: string; readonly Value: string };
+/** Служебные сведения ответа: `dataState` в общем типе кадра не описан. */
+type McpInfo = NonNullable<CycleFrame['structuredContent']['mcp']> & { readonly dataState?: string };
+type NameArgs = readonly [name: string, args: unknown];
+
+const VERSIONS = ['1.1', '1.2'] as const;
+const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SCHEDULE = G(0x51), GROUP = G(0xa1), SUB = G(0xb1), ZERO = '00000000-0000-0000-0000-000000000000';
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+// `as`: data ответа — запись StringResult/BaseResult; служебные сведения дополняются полем dataState. `!`: `error` читается только там, где по замыслу теста ответ — отказ ядра
+const data = (frame: CycleFrame) => frame.structuredContent.data as StringReceipt;
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as McpInfo;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;
 const receipt = stringResult;
 /** Поле-массив GUID ожидаемого XML: контейнер с элементами `guid` (пустой список — пустой контейнер). */
-const guids = (name, list) => [name, list.map((guid) => ['guid', guid])];
+const guids = (name: string, list: readonly string[]): FieldEntry => [name, list.map((guid): FieldEntry => ['guid', guid])];
 
 /** Восемь операций: типовые аргументы, ожидаемые поля запроса (после sessionID), риск, вид результата. */
-const OPS = [
+const OPS: readonly Op[] = [
   { name: 'CreateAccessGroup', args: { groupName: 'Склад', scheduleID: SCHEDULE, territories: [G(1), G(2)] }, fields: [['groupName', 'Склад'], ['scheduleID', SCHEDULE], guids('territories', [G(1), G(2)])], risk: 'write', guid: true },
   { name: 'CreateTempAccessGroup', args: { scheduleID: SCHEDULE, territories: [G(1), G(2)] }, fields: [['scheduleID', SCHEDULE], guids('territories', [G(1), G(2)])], risk: 'write', guid: true },
   { name: 'CreateVehicleAccessGroup', args: { groupName: 'Парковка', scheduleID: SCHEDULE, territories: [G(1)] }, fields: [['groupName', 'Парковка'], ['scheduleID', SCHEDULE], guids('territories', [G(1)])], risk: 'write', guid: true },
@@ -28,11 +38,11 @@ const OPS = [
   { name: 'DeleteSubAccessGroup', args: { accessGroupID: GROUP, subGroupID: SUB }, fields: [['accessGroupID', GROUP], ['subGroupID', SUB]], risk: 'destructive' },
   { name: 'SetInheritedAccessGroups', args: { accessGroupID: GROUP, inheritedGroups: [G(7), G(8)] }, fields: [['accessGroupID', GROUP], guids('inheritedGroups', [G(7), G(8)])], risk: 'security' },
 ];
-const by = (name) => OPS.find((op) => op.name === name);
+const by = (name: string) => OPS.find((op) => op.name === name)!;   // `!`: имя взято из таблицы OPS
 const CREATORS = OPS.filter((op) => op.name.startsWith('Create'));
 const WITH_TERRITORIES = [...CREATORS, by('AddSubAccessGroup')];
 const NAMED = ['CreateAccessGroup', 'CreateVehicleAccessGroup'].map(by);
-const ok = (op, extra = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
+const ok = (op: Op, extra: { readonly message?: string } = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
 
 // ───────────── точные POST, все поля ответа ─────────────
 
@@ -62,7 +72,7 @@ test('GuidResult.Value пяти операций — ключ созданной
 // ───────────── вход: имя, расписание, массивы GUID ─────────────
 
 test('CreateAccessGroup и CreateVehicleAccessGroup: groupName пропущен / "" / юникод и разметка различаются на проводе (элемент опускается только при пропуске); обе версии SOAP', async () => {
-  const names = [[undefined, []], ['', [['groupName', '']]], ['Парковка № 1 <&>"\'', [['groupName', 'Парковка № 1 <&>"\'']]], ['Я'.repeat(500), [['groupName', 'Я'.repeat(500)]]]];
+  const names: readonly (readonly [groupName: string | undefined, nameField: readonly FieldEntry[]])[] = [[undefined, []], ['', [['groupName', '']]], ['Парковка № 1 <&>"\'', [['groupName', 'Парковка № 1 <&>"\'']]], ['Я'.repeat(500), [['groupName', 'Я'.repeat(500)]]]];
   for (const op of NAMED) for (const [groupName, nameField] of names) for (const version of VERSIONS) {
     const args = { scheduleID: SCHEDULE, ...(groupName === undefined ? {} : { groupName }) };
     const { run, frame } = await callOnce({ name: op.name, args, version, contents: ok(op) });
@@ -73,7 +83,7 @@ test('CreateAccessGroup и CreateVehicleAccessGroup: groupName пропущен 
 
 test('четыре создания и AddSubAccessGroup: territories пропущен / [] / один / много / дубликаты и порядок сохраняются как заданы — различные точные XML обеих версий (пропуск ≠ пустой контейнер)', async () => {
   const many = Array.from({ length: 40 }, (_, i) => G(i % 5));
-  const lists = [undefined, [], [G(1)], [G(9), G(3), G(9)], [G(3), G(9), G(9)], many];
+  const lists: readonly (readonly string[] | undefined)[] = [undefined, [], [G(1)], [G(9), G(3), G(9)], [G(3), G(9), G(9)], many];
   for (const op of WITH_TERRITORIES) for (const list of lists) for (const version of VERSIONS) {
     const args = { ...op.args };
     if (list === undefined) delete args.territories; else args.territories = list;
@@ -118,14 +128,14 @@ test('AddSubAccessGroup: ровно один POST метода — никаки�
   const op = by('AddSubAccessGroup');
   const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: ok(op) });
   assert.equal(run.posts.length, 3);
-  assert.deepEqual(bodiesOf(run).map((body) => /<(\w+) xmlns=/.exec(body)[1]), ['OpenSession', 'AddSubAccessGroup', 'CloseSession']);
+  assert.deepEqual(bodiesOf(run).map((body) => /<(\w+) xmlns=/.exec(body)![1]), ['OpenSession', 'AddSubAccessGroup', 'CloseSession']);   // `!`: в теле POST есть корневой элемент метода
   assert.ok(!bodiesOf(run).some((body) => body.includes('GetSubAccessGroups')));
   assert.equal(data(frame).Value, G(0xe1));
 });
 
 test('SetInheritedAccessGroups: пропуск ≠ [] (пустой контейнер — отмена наследования по PDF), один / N / дубликаты; порядок «A,B» ≠ «B,A» в XML (приоритет наследования); обе версии SOAP, ровно один POST метода', async () => {
   const A = G(0xaa), B = G(0xbb);
-  const cases = [[undefined, []], [[], [['inheritedGroups', []]]], [[A], [guids('inheritedGroups', [A])]], [[A, B], [guids('inheritedGroups', [A, B])]], [[B, A], [guids('inheritedGroups', [B, A])]], [[A, A, B, A], [guids('inheritedGroups', [A, A, B, A])]]];
+  const cases: readonly (readonly [list: readonly string[] | undefined, fields: readonly FieldEntry[]])[] = [[undefined, []], [[], [['inheritedGroups', []]]], [[A], [guids('inheritedGroups', [A])]], [[A, B], [guids('inheritedGroups', [A, B])]], [[B, A], [guids('inheritedGroups', [B, A])]], [[A, A, B, A], [guids('inheritedGroups', [A, A, B, A])]]];
   const seen = new Set();
   for (const [list, fields] of cases) for (const version of VERSIONS) {
     const args = { accessGroupID: GROUP, ...(list === undefined ? {} : { inheritedGroups: list }) };
@@ -166,7 +176,7 @@ test('ответ метода без элемента …Result — исход �
   for (const op of OPS) {
     const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: '' });
     assert.deepEqual([frame.isError, mcp(frame).outcome, mcp(frame).dataState, 'data' in frame.structuredContent], [true, 'unknown', 'absent', false], op.name);
-    assert.deepEqual(mcp(frame).warnings.map((warning) => warning.code), ['receipt_absent'], op.name);
+    assert.deepEqual(mcp(frame).warnings!.map((warning) => warning.code), ['receipt_absent'], op.name);   // `!`: у ответа без …Result предупреждение есть
     assert.equal(run.posts.length, 3, `${op.name}: метод отправлен один раз`);
   }
 });
@@ -195,7 +205,7 @@ test('ответ с неизвестным полем результата пр�
     assert.deepEqual([confirmed.frame.isError, errorOf(confirmed.frame).code, errorOf(confirmed.frame).outcome, 'data' in confirmed.frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], `${op.name}: лишнее поле при Result=0`);
     assert.equal(confirmed.run.posts.length, 3, `${op.name}: повторов нет`);
     const refused = await callOnce({ name: op.name, args: op.args, contents: wrap(`${op.name}Result`, `${tag('Result', -1)}${guid}${tag('EXTRA', '1')}`) });
-    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
+    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp!.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
   }
 });
 
@@ -209,7 +219,7 @@ test('неизвестный xsi:type результата (квитанция �
 
 // ───────────── неверные аргументы — ноль сети ─────────────
 
-const BAD = [
+const BAD: readonly NameArgs[] = [
   ['CreateAccessGroup', {}], ['CreateAccessGroup', { scheduleID: 'не-guid' }], ['CreateAccessGroup', { scheduleID: SCHEDULE, groupName: null }], ['CreateAccessGroup', { scheduleID: SCHEDULE, groupName: 5 }],
   ['CreateAccessGroup', { scheduleID: SCHEDULE, territories: null }], ['CreateAccessGroup', { scheduleID: SCHEDULE, territories: G(1) }], ['CreateAccessGroup', { scheduleID: SCHEDULE, territories: ['не-guid'] }],
   ['CreateAccessGroup', { scheduleID: SCHEDULE, territories: [null] }], ['CreateAccessGroup', { scheduleID: SCHEDULE, territories: [G(1), 5] }], ['CreateAccessGroup', { scheduleID: SCHEDULE, лишний: 1 }],
@@ -241,7 +251,7 @@ test('неверные аргументы всех восьми операций
 
 test('null у необязательного не-nillable поля (groupName, territories, inheritedGroups) — invalid_arguments с подсказкой «опустите поле» (reason omit_field); значение не отражается', async () => {
   for (const [name, args] of [['CreateAccessGroup', { scheduleID: SCHEDULE, groupName: null }], ['CreateVehicleAccessGroup', { scheduleID: SCHEDULE, groupName: null }], ['CreateTempAccessGroup', { scheduleID: SCHEDULE, territories: null }],
-    ['AddSubAccessGroup', { accessGroupID: GROUP, scheduleID: SCHEDULE, territories: null }], ['SetInheritedAccessGroups', { accessGroupID: GROUP, inheritedGroups: null }]]) {
+    ['AddSubAccessGroup', { accessGroupID: GROUP, scheduleID: SCHEDULE, territories: null }], ['SetInheritedAccessGroups', { accessGroupID: GROUP, inheritedGroups: null }]] as const) {
     const { frame } = await callOnce({ name, args, replies: [] });
     assert.deepEqual([errorOf(frame).code, errorOf(frame).reason], ['invalid_arguments', 'omit_field'], name);
   }
@@ -250,7 +260,7 @@ test('null у необязательного не-nillable поля (groupName, 
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, исход not_sent, ноль POST); по умолчанию внутренний сеанс запрещён', async () => {
   for (const op of OPS) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${op.name}`], messages: [toolCall(2, op.name, op.args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
+    const frame = resultOf(run) as CycleFrame;   // `as`: форма result ответа tools/call — CycleFrame; кадра нет — TypeError, как и раньше
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'internal_session_denied', 'not_sent'], op.name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], op.name);
   }
@@ -258,10 +268,10 @@ test('без --internal-session=allow и без sessionRef: вызов отве�
 
 // ───────────── метаданные: аннотации, риск, описание ─────────────
 
-const EFFECT = { write: 'write', security: 'security_write', destructive: 'destructive' };
+const EFFECT: Readonly<Record<string, string>> = { write: 'write', security: 'security_write', destructive: 'destructive' };
 test('записи объявлены честно: write и security → destructiveHint=false, destructive → destructiveHint=true, readOnlyHint=false и idempotentHint=false у всех восьми; риск и эффект по реестру (security → security_write); описание ≤400 символов и называет изменение данных службы; MCP не обещает откат', () => {
   for (const op of OPS) {
-    const entry = REGISTRY.find((item) => item.name === op.name).operation;
+    const entry = REGISTRY.find((item) => item.name === op.name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть operation
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass], [op.risk, EFFECT[op.risk], true, 'S1'], op.name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [false, false, op.risk === 'destructive', true], op.name);
     assert.ok([...entry.description].length <= 400, `${op.name}: ${[...entry.description].length}`);
@@ -272,7 +282,7 @@ test('записи объявлены честно: write и security → destru
 });
 
 test('описания двух security-операций и удалений называют последствия по PDF, не больше: AddSubAccessGroup — территория, уже входящая в другую подгруппу, будет удалена из неё; SetInheritedAccessGroups — порядок задаёт приоритет, пустой массив отменяет наследование; Delete* — каскады не описаны', () => {
-  const text = (name) => REGISTRY.find((item) => item.name === name).operation.description;
+  const text = (name: string) => REGISTRY.find((item) => item.name === name)!.operation!.description;   // `!`: имя операции взято из реестра, у записи есть operation
   assert.match(text('AddSubAccessGroup'), /уже входящая в другую подгруппу[^.]*удалена/);
   assert.match(text('SetInheritedAccessGroups'), /порядок[^.]*приоритет/);
   assert.match(text('SetInheritedAccessGroups'), /пустой массив отменяет/);

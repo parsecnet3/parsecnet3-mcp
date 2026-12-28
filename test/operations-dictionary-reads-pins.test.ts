@@ -10,7 +10,9 @@ import { REVISION_AFTER_SUBSCRIPTIONS, registryAfterSubscriptions } from './help
 const BEFORE = registryAfterSubscriptions();
 const AFTER = registryAfterSubscriptions(METHODS);
 const CLASSES = ['GetTransactionClasses', 'GetTransactionTypes'];
-const PINS = [
+/** Строка таблицы: правило, число выбранных после, добавленные имена, прежний и новый пины. */
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 109, [...METHODS].sort(), '97c84f084cda8a9d48d82def490bb85bfeb809eaaf967b5af159d488ce4f189b', '2c9279d099b6b275d828f553b4f5adebdfe9926405c3275ab2f1c3fc4fd437cb'],
   ['risk:read', 44, [...METHODS].sort(), 'bb38e98d7d0504c908224ea81dc82a767291dfffe5ba6cffad99912ce156aed8', '6636865aa7ac49fcec37791c6cb3f128dc20ed926b61610b862226dd0e53d549'],
   ['domain:events', 13, CLASSES, '0a6e5a039fba3a12021e3c39b74d9c23c1b696940f272d8351f1f45101be17f0', '03d294dad34b9201e0f24a3eac0381402c46f4b10286a1744c60bec02a61b6c6'],
@@ -27,7 +29,7 @@ const PINS = [
 
 test('фиксированная редакция после добавления подписок, число деклараций 94 → 109', () => {
   const rows = REVISION_AFTER_SUBSCRIPTIONS.names().map((name) => {
-    const { domain, risk, data } = REVISION_AFTER_SUBSCRIPTIONS.rowFor(name);
+    const { domain, risk, data } = REVISION_AFTER_SUBSCRIPTIONS.rowFor(name)!;   // `!`: имена взяты из той же редакции — строка есть
     return [name, domain, risk, data];
   });
   assert.equal(createHash('sha256').update(JSON.stringify(rows)).digest('hex'), REVISION_AFTER_SUBSCRIPTIONS.sha256);
@@ -37,8 +39,9 @@ test('фиксированная редакция после добавлени�
 for (const [rule, count, changed, oldPin, newPin] of PINS) {
   test(`${rule} на историческом реестре меняется только добавлением имён пакета (delta.added)`, async () => {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);
-    const now = compilePolicy({ ...config, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
+    // `!`: разбор допустимых флагов даёт настройки (`config` не `null`); иначе TypeError на чтении, как и раньше.
+    const old = compilePolicy(config!, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);
+    const now = compilePolicy({ ...config!, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
     assert.deepEqual([old.selected.length, now.selected.length, old.hash, now.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(now.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(now.requiresPin, true);
@@ -46,8 +49,8 @@ for (const [rule, count, changed, oldPin, newPin] of PINS) {
 }
 
 test('исторический запуск отвергает старый пин и принимает новый, без TCP/POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const launch = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: таблица непуста
+  const launch = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
     registry: AFTER, revision: REVISION_AFTER_SUBSCRIPTIONS, fixture: { replies: [] } });
   const refused = await launch(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);

@@ -13,7 +13,8 @@ import { CREDENTIALS, KEYS, NS, closeReply, openReply, xmlReply } from './integ-
 import { request as xmlRequest } from './expected-xml.ts';
 import type { FieldEntry } from './expected-xml.ts';
 import { HANDSHAKE, runKernel, toolCall } from './integ-run.ts';
-import type { KernelRun, RpcMessage, RpcRequest, RpcResult } from './integ-run.ts';
+import type { FixtureRun, KernelRun, RpcMessage, RpcRequest, RpcResult } from './integ-run.ts';
+import type { CycleFrame } from './op-cycles.ts';
 import { withSoapFixture } from './soap-fixture.ts';
 import type { FixturePost, FixtureReply } from './soap-fixture.ts';
 import type { RigReply } from './session-kit.ts';
@@ -84,12 +85,14 @@ export function frameBytesOf(run: { stdout: string }, id = 2): number {
  * Один вызов инструмента через штатный stdio-кадр: `contents` — разметка ответа метода (внутри `<МетодResponse>`); `replies` — полная очередь ответов макета вместо стандартной
  * тройки; `version` — SOAP; `argv` — дополнительные флаги; `messages` — дополнительные сообщения после вызова (например, страницы). Возвращает { run, frame }.
  */
-export async function callOnce({ name, args = {}, contents = '', replies, version = '1.1', argv = [], key = KEYS.internal, messages = [], responseBudgetTest = false }: {
+export type CallOnceOptions = {
   name: string; args?: unknown; contents?: string | undefined; replies?: readonly FixtureReply[] | undefined; version?: SoapVersion | undefined; argv?: readonly string[] | undefined; key?: string | undefined; messages?: readonly RpcRequest[] | undefined; responseBudgetTest?: boolean | undefined;
-}): Promise<{ run: KernelRun; frame: RpcResult | undefined }> {
+};
+export async function callOnce({ name, args = {}, contents = '', replies, version = '1.1', argv = [], key = KEYS.internal, messages = [], responseBudgetTest = false }: CallOnceOptions): Promise<{ run: FixtureRun; frame: CycleFrame }> {
   const queue = replies ?? s1Replies(version, name, contents, key);
   const run = await runKernel({ argv: [...S1_ARGV, `--allow-rule=name:${name}`, `--soap=${version}`, ...argv], messages: [toolCall(2, name, args), ...messages], fixture: { version, replies: queue }, responseBudgetTest });
-  return { run, frame: resultOf(run) };
+  // `as`: форма `result` ответа `tools/call` — CycleFrame; кадра может не быть (запрос отвергнут до вызова) — тесты читают его сразу, иначе TypeError, как и раньше.
+  return { run, frame: resultOf(run) as CycleFrame };
 }
 
 /**

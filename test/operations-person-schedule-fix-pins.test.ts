@@ -17,7 +17,8 @@ const EXTRA = [
 ];
 const BEFORE = registryAfterSubscriptions(EXTRA);
 const AFTER = registryAfterSubscriptions([...EXTRA, ...METHODS]);
-const PINS = [
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 125, METHODS, 'fe197162b4b7931f6a17d07d8451d87c0ada0a324d4dfe06edb8ee5822a93a92', 'adf8f7429eb2468f0557bc78218c0dfbfa6130b489ae3f8322ee77471e50be1b'],
   ['domain:schedule', 21, METHODS, '2642a3f01068f09d3556845602f5d71855e9ef48b76a08f3017d775e0ae35780', '572ca0697c1909e976255a7f78c70f8d6023dddfcb9e8fb37ae8d0b4879aaade'],
   ['data:worktime', 8, METHODS, 'e583cead53065a1ff38c50173235ebdff3bcc158766cd23fceebf3bc847a4a1a', '861112f963fcce73619d986d3178bc1f42789792b2c50e490eb50fd94787bc79'],
@@ -30,8 +31,8 @@ test('исторический состав принятых операций, 1
   assert.deepEqual([BEFORE, AFTER].map((registry) => registry.filter(({ operation }) => operation).length), [120, 125]);
   for (const [rule, count, changed, oldPin, newPin] of PINS) {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);
-    const current = compilePolicy({ ...config, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
+    const old = compilePolicy(config!, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);   // `!`: набор флагов корректен — parseWithFlags отдаёт настройки
+    const current = compilePolicy({ ...config!, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
     assert.deepEqual([old.selected.length, current.selected.length, old.hash, current.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(current.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(current.requiresPin, true, rule);
@@ -39,8 +40,8 @@ test('исторический состав принятых операций, 1
 });
 
 test('старый широкий пин отвергается, новый принимается без TCP/POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const launch = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: таблица PINS не пуста
+  const launch = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
     registry: AFTER, revision: REVISION_AFTER_SUBSCRIPTIONS, fixture: { replies: [] } });
   const refused = await launch(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);

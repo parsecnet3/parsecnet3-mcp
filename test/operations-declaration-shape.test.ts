@@ -18,7 +18,7 @@ for (const file of modules) declarations.set(logicalName(file), (await import(pa
 const GROUPS = [['name'], ['titleStem'], ['description'], ['domain'], ['data'], ['risk', 'sessionClass', 'effect', 'changesData', 'refs', 'internalDeps'], ['request', 'response', 'projection'], ['resultPolicy'], ['paging'], ['lifecycle'], ['check'], ['warnings']];
 const rank = new Map(GROUPS.flatMap((keys, index) => keys.map((key) => [key, index])));
 /** Нарушения порядка ключей: неизвестный ключ либо ключ из более ранней группы после более поздней. */
-function orderProblems(keys) {
+function orderProblems(keys: readonly string[]) {
   const problems = [];
   let last = -1; let lastKey = '';
   for (const key of keys) {
@@ -57,7 +57,8 @@ test('в модулях нет ручных профилей: risk, sessionClass
   for (const file of modules) {
     const text = await readFile(`${OPERATIONS}${file}`, 'utf8');
     for (const match of text.matchAll(/^ {2}(risk|sessionClass|internalDeps): /gm)) failures.push(`${file}: литерал ${match[1]}`);
-    for (const match of text.matchAll(/^ {2}refs: (.+),$/gm)) if (!allowedRefs.has(match[1])) failures.push(`${file}: ручной refs ${match[1].slice(0, 40)}`);
+    // `!`: группа (.+) обязательна в шаблоне, совпадение без неё невозможно
+    for (const match of text.matchAll(/^ {2}refs: (.+),$/gm)) if (!allowedRefs.has(match[1]!)) failures.push(`${file}: ручной refs ${match[1]!.slice(0, 40)}`);
   }
   assert.deepEqual(failures, []);
 });

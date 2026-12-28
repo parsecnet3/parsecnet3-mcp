@@ -9,6 +9,7 @@ import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
+import type { Registry, Revision, RevisionRow, Risk } from '../contracts/kernel.d.mts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { CREDENTIALS, CATALOG_FLAG, runKernel, S1_ARGV } from './helpers/op-kit.ts';
 
@@ -26,28 +27,30 @@ const PINS = Object.freeze({
   'domain:access-group;risk:write;data:access-policy': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['eac3ef89ae12d8d379deaa8ff6387b0085b0563b7aa198597fc51e469027c59b', 4] },
   'domain:access-group;risk:security;data:access-policy': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['917db99c3c461fb9ad2b284b7f08774208c4f2c543a9fba140217d33460bb2b0', 2] },
   'domain:access-group;risk:destructive;data:access-policy': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['d6ca8336074acdae04d258eed7487cf258eec69f33ad3b3cfc9e45c489858268', 2] },
-});
+} as const);
 const UNCHANGED = ['risk:read;data:access-policy', 'risk:hardware', 'domain:identifier;risk:write;data:access-policy'];
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const WITH_BASE = strip(REGISTRY, [...IDENTIFIER_READS, ...PASSAGE_ROLES]);
 const WITH_GROUPS = strip(REGISTRY, [...IDENTIFIER_READS, ...PASSAGE_ROLES, ...ACCESS_GROUPS]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
-const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
-const named = (names, risk) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_ROWS = new Map<string, RevisionRow>(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+// `!`: предпросмотр с флагами всегда возвращает конфигурацию (режим не help)
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const named = (names: readonly string[], risk: Risk) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
 const EXPECTED_LABELS = [
   ['AddSubAccessGroup', 'security'], ['CreateAccessGroup', 'write'], ['CreateTempAccessGroup', 'write'], ['CreateVehicleAccessGroup', 'write'], ['CreateVehicleTempAccessGroup', 'write'],
   ['DeleteAccessGroup', 'destructive'], ['DeleteSubAccessGroup', 'destructive'], ['SetInheritedAccessGroups', 'security'],
 ];
 
 test('метки восьми операций групп доступа в ТЕКУЩЕЙ редакции равны базовым строкам (domain access-group, data access-policy; риск write ×4, security ×2, destructive ×2), дельт риска у них нет — хеш редакции этими операциями не меняется', () => {
-  assert.deepEqual(ACCESS_GROUPS.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), EXPECTED_LABELS.map(([name, risk]) => [name, 'access-group', risk, ['access-policy']]));
+  // `!`: имена групп доступа есть и в текущей, и в замороженной редакции; иначе TypeError, как и раньше
+  assert.deepEqual(ACCESS_GROUPS.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), EXPECTED_LABELS.map(([name, risk]) => [name, 'access-group', risk, ['access-policy']]));
   for (const name of ACCESS_GROUPS) assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет — строка = базовая строка`);
-  for (const name of ACCESS_GROUPS) assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+  for (const name of ACCESS_GROUPS) assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);
 });
 
 test('переходы пина на ФИКСИРОВАННОМ составе (базовый → + группы доступа, замороженная редакция): all 11→19, остальные правила — по таблице PINS; значения закреплены; старые пины не совпадают с новыми', async () => {
@@ -61,11 +64,11 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора: risk:write добавляет ровно четыре Create*, risk:security — AddSubAccessGroup и SetInheritedAccessGroups, risk:destructive — DeleteAccessGroup и DeleteSubAccessGroup; domain:access-group — все восемь; множества выведены из таблицы меток, а не из кода операций', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, WITH_BASE)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, WITH_GROUPS, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);   // `!`: `previous-selection` задан — delta есть, иначе TypeError, как и раньше
+    return now.delta!.added.slice().sort();
   };
   assert.deepEqual(await added('risk:write'), named(ACCESS_GROUPS, 'write'));
   assert.deepEqual(named(ACCESS_GROUPS, 'write'), ['CreateAccessGroup', 'CreateTempAccessGroup', 'CreateVehicleAccessGroup', 'CreateVehicleTempAccessGroup']);
@@ -88,7 +91,7 @@ test('правила, которых группы доступа не касаю
   }
 });
 
-for (const rule of ['risk:write', 'risk:destructive', 'risk:security']) {
+for (const rule of ['risk:write', 'risk:destructive', 'risk:security'] as const) {
   test(`запуск ${rule} (состав с группами доступа): пин, действовавший до групп доступа, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
     const [oldPin] = PINS[rule].before;
     const refused = await serve(rule, oldPin, WITH_GROUPS);

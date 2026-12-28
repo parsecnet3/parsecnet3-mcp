@@ -6,18 +6,27 @@
 //  • запись неверной формы, чужой xsi:type, переполнение 64-бит — xml_invalid без усечённого ответа; неверные аргументы без сети. Страницы, бюджеты и кадр — operations-territory-reads-paging.test.ts; транспорт, утечки, ссылки — operations-territory-reads-transport.test.ts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { JsonObject } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
 import { bodiesOf, callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
+import type { CallOnceOptions } from './helpers/op-kit.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 import {
   G, NAMES, OPERATIONS, ZERO, hierarchyData, hierarchyReply, stateData, stateFields, stateXml, statesData, statesReply, subGroupData, subGroupFields, subGroupXml, subGroupsData, subGroupsReply,
   subItemsData, subItemsReply, territoryData, territoryFields, territoryXml, arrayReply,
 } from './helpers/territory-reads-kit.ts';
+import type { Field, OperationName, SubGroupExtra, TerritoryKind, TerritorySpec } from './helpers/territory-reads-kit.ts';
 
-const VERSIONS = ['1.1', '1.2'];
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
-const call = (name, contents, extra = {}) => callOnce({ name, args: OPERATIONS[name].args, contents, ...extra });
+const VERSIONS = ['1.1', '1.2'] as const;
+// Кадр с полем `mcp.dataState` (у `CycleFrame` его нет). Данные чтения — массив записей; индексы 0–5 задают сценарии (иначе TypeError, как и раньше): у nil-позиции тип записи условный.
+type Frame = Omit<CycleFrame, 'structuredContent'> & { readonly structuredContent: CycleFrame['structuredContent'] & { readonly mcp?: { readonly dataState?: string | undefined } } };
+type Rows = JsonObject[] & Record<0 | 1 | 2 | 3 | 4 | 5, JsonObject>;
+// `as`: форма data чтения — массив записей. `!`: `mcp`/`error` проверяемого кадра есть по замыслу теста; иначе TypeError, как и раньше.
+const data = (frame: Frame) => frame.structuredContent.data as Rows;
+const mcp = (frame: Frame) => frame.structuredContent.mcp!;
+const errorOf = (frame: Frame) => frame.structuredContent.error!;
+const call = (name: OperationName, contents: string, extra: Omit<CallOnceOptions, 'name' | 'args' | 'contents'> = {}) => callOnce({ name, args: OPERATIONS[name].args, contents, ...extra });
 
 // ───────────── ─────────────
 
@@ -33,7 +42,7 @@ test('точный POST внутреннего цикла в обеих верс
 
 test('GUID-аргументы TerraID и accessGroupID: нулевой, нижний и верхний регистр, смешанный — передаются как заданы (регистр сохраняется), разные точные XML', async () => {
   const ids = [ZERO, G(0xa1), 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D', 'aaBBccDD-0e0f-4A0b-8C0d-0E0f0A0b0C0d'];
-  for (const [name, arg, reply] of [['GetTerritorySubItems', 'TerraID', subItemsReply([])], ['GetSubAccessGroups', 'accessGroupID', subGroupsReply([])]]) {
+  for (const [name, arg, reply] of [['GetTerritorySubItems', 'TerraID', subItemsReply([])], ['GetSubAccessGroups', 'accessGroupID', subGroupsReply([])]] as const) {
     const seen = new Set();
     for (const id of ids) for (const version of VERSIONS) {
       const { run } = await callOnce({ name, args: { [arg]: id }, version, contents: reply });
@@ -47,8 +56,8 @@ test('GUID-аргументы TerraID и accessGroupID: нулевой, нижн
 test('GetHardwareState: territoryIDs пропущен / [] / 1 / дубликаты и порядок сохраняются / 10 000 GUID — разные точные XML обеих версий (пропуск ≠ []), массив не усекается и не дробится (три POST)', async () => {
   const dup = [G(3), G(1), G(3), G(2)];
   const many = Array.from({ length: 10_000 }, (_, i) => G(i % 977));
-  const list = (ids) => ['territoryIDs', ids.map((id) => ['guid', id])];
-  const cases = [[{}, []], [{ territoryIDs: [] }, [['territoryIDs', []]]], [{ territoryIDs: [G(1)] }, [list([G(1)])]], [{ territoryIDs: dup }, [list(dup)]], [{ territoryIDs: many }, [list(many)]],
+  const list = (ids: readonly string[]): FieldEntry => ['territoryIDs', ids.map((id): FieldEntry => ['guid', id])];
+  const cases: readonly (readonly [args: JsonObject, fields: readonly FieldEntry[]])[] = [[{}, []], [{ territoryIDs: [] }, [['territoryIDs', []]]], [{ territoryIDs: [G(1)] }, [list([G(1)])]], [{ territoryIDs: dup }, [list(dup)]], [{ territoryIDs: many }, [list(many)]],
     [{ territoryIDs: [ZERO, 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D'] }, [list([ZERO, 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D'])]]];
   const seen = new Set();
   for (const [args, fields] of cases) for (const version of VERSIONS) {
@@ -64,7 +73,7 @@ test('GetHardwareState: territoryIDs пропущен / [] / 1 / дублика�
 // ───────────── территории ─────────────
 
 test('GetTerritoriesHierarhy: элементы Territory без xsi:type, с xsi:type=Territory и с xsi:type=TerritoryWithComponent — все поля цепочки под WSDL-именами, $type только по xsi:type ответа, nil-позиция null; обе версии SOAP', async () => {
-  const specs = [['territory', {}, { typed: false }], ['territory', { ID: G(0x21), TYPE: '0', NAME: undefined, DESC: undefined }, { typed: true }], ['component', { ID: G(0x22), TYPE: '3', FEATURE_MASK: '4611686018427387904' }], null,
+  const specs: (TerritorySpec | null)[] = [['territory', {}, { typed: false }], ['territory', { ID: G(0x21), TYPE: '0', NAME: undefined, DESC: undefined }, { typed: true }], ['component', { ID: G(0x22), TYPE: '3', FEATURE_MASK: '4611686018427387904' }], null,
     ['territory', { ID: G(0x23), NAME: '', DESC: '' }, { typed: false }]];
   for (const version of VERSIONS) {
     const { frame } = await call('GetTerritoriesHierarhy', hierarchyReply(specs), { version });
@@ -81,7 +90,7 @@ test('GetTerritoriesHierarhy: элементы Territory без xsi:type, с xsi
 });
 
 test('GetTerritorySubItems: три формы элемента BaseTerritory (без xsi:type — 4 поля; Territory — +PARENT_ID; TerritoryWithComponent — +COMPONENT_ID, FEATURE_MASK) выдаются под WSDL-именами, $type по xsi:type; nil-позиция', async () => {
-  const specs = [['base', {}, { typed: false }], ['territory', { ID: G(0x24) }], ['component', { ID: G(0x25), TYPE: '2' }], null, ['base', { ID: G(0x26), NAME: undefined }, { typed: false }], ['base', { ID: G(0x27) }, { type: 'BaseTerritory' }]];
+  const specs: (TerritorySpec | null)[] = [['base', {}, { typed: false }], ['territory', { ID: G(0x24) }], ['component', { ID: G(0x25), TYPE: '2' }], null, ['base', { ID: G(0x26), NAME: undefined }, { typed: false }], ['base', { ID: G(0x27) }, { type: 'BaseTerritory' }]];
   for (const version of VERSIONS) {
     const { frame } = await call('GetTerritorySubItems', subItemsReply(specs), { version });
     assert.equal(frame.isError, undefined, `SOAP ${version}`);
@@ -97,8 +106,8 @@ test('GetTerritorySubItems: три формы элемента BaseTerritory (б
 test('TYPE (xs:unsignedByte) и FEATURE_MASK (xs:long) — точные значения на границах: TYPE 0 и 255 числом, FEATURE_MASK 0, −1, 2^53+1, 2^63−1, −2^63 — каноническая десятичная строка без потери точности (дробная часть не округляется)', async () => {
   const masks = ['0', '-1', '9007199254740993', '9223372036854775807', '-9223372036854775808', '4611686018427387904'];
   const expectedMasks = masks.map((mask) => BigInt(mask).toString());
-  const specs = masks.map((mask, i) => ['component', { ID: G(0x30 + i), TYPE: String(i % 2 === 0 ? 0 : 255), FEATURE_MASK: mask }]);
-  for (const name of ['GetTerritoriesHierarhy', 'GetTerritorySubItems']) {
+  const specs = masks.map((mask, i): TerritorySpec => ['component', { ID: G(0x30 + i), TYPE: String(i % 2 === 0 ? 0 : 255), FEATURE_MASK: mask }]);
+  for (const name of ['GetTerritoriesHierarhy', 'GetTerritorySubItems'] as const) {
     const reply = name === 'GetTerritoriesHierarhy' ? hierarchyReply(specs) : subItemsReply(specs);
     const { frame } = await call(name, reply);
     assert.equal(frame.isError, undefined, name);
@@ -109,7 +118,7 @@ test('TYPE (xs:unsignedByte) и FEATURE_MASK (xs:long) — точные знач
 });
 
 test('юникод, пробелы и экранирование в NAME/DESC сохраняются без обрезки и нормализации; значение нулевого GUID в ID, PARENT_ID, COMPONENT_ID — обычное значение', async () => {
-  const text = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const text = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const raw = ['  Дверь <1> & «Ж😀»  ', ' ', 'line\nbreak'];
   const items = raw.map((value, i) => territoryXml('Territory', 'territory', { ID: ZERO, PARENT_ID: ZERO, NAME: text(value), DESC: text(`d${i}`) }, { typed: false }));
   const { frame } = await call('GetTerritoriesHierarhy', arrayReply('GetTerritoriesHierarhy', 'Territory', items));
@@ -123,7 +132,7 @@ test('юникод, пробелы и экранирование в NAME/DESC с
 
 test('GetSubAccessGroups: все поля SubAccessGroup — SubGroupID, ScheduleID, Territories; пропуск Territories ≠ [] ≠ список (повторы и порядок сохраняются), nil-позиция null, нулевые GUID — обычные значения; обе версии SOAP', async () => {
   const many = Array.from({ length: 40 }, (_, i) => G(i % 9));
-  const specs = [{}, { SubGroupID: G(0x41), Territories: undefined }, { SubGroupID: G(0x42), Territories: [] }, null, { SubGroupID: ZERO, ScheduleID: ZERO, Territories: [ZERO, ZERO] }, { SubGroupID: G(0x43), Territories: many }];
+  const specs: (SubGroupExtra | null)[] = [{}, { SubGroupID: G(0x41), Territories: undefined }, { SubGroupID: G(0x42), Territories: [] }, null, { SubGroupID: ZERO, ScheduleID: ZERO, Territories: [ZERO, ZERO] }, { SubGroupID: G(0x43), Territories: many }];
   for (const version of VERSIONS) {
     const { frame } = await call('GetSubAccessGroups', subGroupsReply(specs), { version });
     assert.equal(frame.isError, undefined, `SOAP ${version}`);
@@ -170,7 +179,7 @@ test('пустой массив, отсутствие результата и xs
 });
 
 test('повтор элемента результата и чужой элемент в ответе метода — ошибка без data (повторный результат — bad_receipt, чужой элемент — xml_invalid) и без усечённого ответа; код фиксируется фактический', async () => {
-  const outcomes = [];
+  const outcomes: [string, string, string][] = [];
   for (const name of NAMES) {
     const twice = (await call(name, `<${name}Result/><${name}Result/>`)).frame;
     assert.deepEqual([twice.isError, 'data' in twice.structuredContent], [true, false], `${name}: повтор результата`);
@@ -184,14 +193,15 @@ test('повтор элемента результата и чужой элем�
 
 // ───────────── запись неверной формы ─────────────
 
-const territoryBroken = (element, kind) => {
+// `!`: у записи территории не меньше четырёх полей (порядок WSDL); иначе перестановка падала бы с TypeError, как и раньше.
+const territoryBroken = (element: string, kind: TerritoryKind) => {
   const f = territoryFields(kind);
-  const without = (key) => f.filter(([k]) => k !== key);
-  const xml = (fields, type) => `<${element}${type ? ` xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="${type}"` : ''}>${fields.filter(([, v]) => v !== undefined).map(([k, v]) => `<${k}>${v}</${k}>`).join('')}</${element}>`;
-  const swapped = [f[1], f[0], ...f.slice(2)];
+  const without = (key: string) => f.filter(([k]) => k !== key);
+  const xml = (fields: readonly Field[], type?: string) => `<${element}${type ? ` xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="${type}"` : ''}>${fields.filter(([, v]) => v !== undefined).map(([k, v]) => `<${k}>${v}</${k}>`).join('')}</${element}>`;
+  const swapped = [f[1]!, f[0]!, ...f.slice(2)];
   const cases = [xml([...f, ['EXTRA', '1']]), xml(without('ID')), xml(without('TYPE')), xml(territoryFields(kind, { TYPE: '256' })), xml(territoryFields(kind, { TYPE: '-1' })), xml(territoryFields(kind, { TYPE: '' })),
     xml(territoryFields(kind, { ID: 'не-guid' })), xml(swapped), xml(f, 'НетТакогоТипа'), xml(f, 'SubAccessGroup'), xml(f, 'HardwareState'), `<Чужой>${f.map(([k, v]) => `<${k}>${v}</${k}>`).join('')}</Чужой>`,
-    xml([f[0], f[1], f[3], f[2], ...f.slice(4)])];
+    xml([f[0]!, f[1]!, f[3]!, f[2]!, ...f.slice(4)])];
   if (kind !== 'base') cases.push(xml(without('PARENT_ID'), kind === 'territory' ? 'Territory' : 'TerritoryWithComponent'), xml(territoryFields(kind, { PARENT_ID: 'x' })));
   if (kind === 'component') cases.push(xml(without('COMPONENT_ID'), 'TerritoryWithComponent'), xml(without('FEATURE_MASK'), 'TerritoryWithComponent'), xml(territoryFields(kind, { FEATURE_MASK: '9223372036854775808' }), 'TerritoryWithComponent'),
     xml(territoryFields(kind, { FEATURE_MASK: '-9223372036854775809' }), 'TerritoryWithComponent'), xml(territoryFields(kind, { FEATURE_MASK: '1.5' }), 'TerritoryWithComponent'), xml(territoryFields(kind, { COMPONENT_ID: 'не-guid' }), 'TerritoryWithComponent'));
@@ -216,10 +226,10 @@ test('GetTerritorySubItems: запись неверной формы для вс
 });
 
 test('GetSubAccessGroups: запись неверной формы (лишнее поле, нет SubGroupID или ScheduleID, не-GUID в поле и в Territories, чужой порядок, xsi:nil на не-nillable Territories, неизвестный xsi:type, чужой элемент массива) — xml_invalid, без data', async () => {
-  const f = subGroupFields();
+  const f = subGroupFields();   // `!`: у SubAccessGroup три поля
   const bad = [
     subGroupXml([...f, ['EXTRA', '1']]), subGroupXml(f.filter(([k]) => k !== 'SubGroupID')), subGroupXml(f.filter(([k]) => k !== 'ScheduleID')), subGroupXml(subGroupFields({ SubGroupID: 'не-guid' })),
-    subGroupXml([f[1], f[0], f[2]]), subGroupXml([f[0], f[1], ['Territories', '<guid>не-guid</guid>']]), subGroupXml([f[0], f[1], ['Territories', '<другой>1</другой>']]),
+    subGroupXml([f[1]!, f[0]!, f[2]!]), subGroupXml([f[0]!, f[1]!, ['Territories', '<guid>не-guid</guid>']]), subGroupXml([f[0]!, f[1]!, ['Territories', '<другой>1</другой>']]),
     `<SubAccessGroup><SubGroupID>${G(1)}</SubGroupID><ScheduleID>${G(2)}</ScheduleID>${nilElement('Territories')}</SubAccessGroup>`,
     `<SubAccessGroup xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="НетТакогоТипа"><SubGroupID>${G(1)}</SubGroupID><ScheduleID>${G(2)}</ScheduleID></SubAccessGroup>`,
     `<Чужой><SubGroupID>${G(1)}</SubGroupID><ScheduleID>${G(2)}</ScheduleID></Чужой>`,
@@ -233,7 +243,7 @@ test('GetSubAccessGroups: запись неверной формы (лишнее
 test('GetHardwareState: запись неверной формы (лишнее поле, нет TerritoryID или State, не-GUID, чужой порядок, неизвестный xsi:type, чужой элемент) — xml_invalid, без data', async () => {
   const f = stateFields();
   const bad = [
-    stateXml([...f, ['EXTRA', '1']]), stateXml(f.filter(([k]) => k !== 'TerritoryID')), stateXml(f.filter(([k]) => k !== 'State')), stateXml(stateFields({ TerritoryID: 'не-guid' })), stateXml([f[1], f[0]]),
+    stateXml([...f, ['EXTRA', '1']]), stateXml(f.filter(([k]) => k !== 'TerritoryID')), stateXml(f.filter(([k]) => k !== 'State')), stateXml(stateFields({ TerritoryID: 'не-guid' })), stateXml([f[1]!, f[0]!]),   // `!`: у HardwareState два поля
     `<HardwareState xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="НетТакогоТипа"><TerritoryID>${G(1)}</TerritoryID><State>1</State></HardwareState>`,
     `<Чужой><TerritoryID>${G(1)}</TerritoryID><State>1</State></Чужой>`, `<HardwareState><TerritoryID>${G(1)}</TerritoryID><State ${'xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"'}/></HardwareState>`,
   ];
@@ -245,7 +255,7 @@ test('GetHardwareState: запись неверной формы (лишнее �
 
 // ───────────── вход ─────────────
 
-const BAD_ARGS = [
+const BAD_ARGS: readonly (readonly [name: string, args: JsonObject])[] = [
   ['GetTerritoriesHierarhy', { лишний: 1 }], ['GetTerritoriesHierarhy', { TerraID: G(1) }], ['GetTerritoriesHierarhy', { sessionRef: 'чужая' }],
   ['GetTerritorySubItems', {}], ['GetTerritorySubItems', { TerraID: 'zzz' }], ['GetTerritorySubItems', { TerraID: null }], ['GetTerritorySubItems', { TerraID: 5 }], ['GetTerritorySubItems', { TerraID: G(1), лишний: 1 }], ['GetTerritorySubItems', { terraID: G(1) }], ['GetTerritorySubItems', { sessionRef: 'чужая', TerraID: G(1) }],
   ['GetSubAccessGroups', {}], ['GetSubAccessGroups', { accessGroupID: 'zzz' }], ['GetSubAccessGroups', { accessGroupID: null }], ['GetSubAccessGroups', { accessGroupID: [G(1)] }], ['GetSubAccessGroups', { accessGroupID: G(1), лишний: 1 }], ['GetSubAccessGroups', { sessionRef: 'чужая', accessGroupID: G(1) }],
@@ -270,7 +280,7 @@ const ROWS = Object.freeze({
 });
 test('чтения объявлены честно: risk read, effect read, changesData false, readOnlyHint=true и idempotentHint=true, paging local, S1; метки — базовые строки; описание ≤400 символов и предупреждает об истории чата и журналах хоста («зависит от хоста»)', () => {
   for (const name of NAMES) {
-    const entry = REGISTRY.find((item) => item.name === name).operation;
+    const entry = REGISTRY.find((item) => item.name === name)!.operation!;   // `!`: чтение есть в штатном реестре с операцией
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass, entry.resultPolicy, entry.paging], ['read', 'read', false, 'S1', 'value', 'local'], name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [true, true, false, true], name);
     assert.ok([...entry.description].length <= 400, `${name}: ${[...entry.description].length}`);

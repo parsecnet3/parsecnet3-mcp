@@ -10,15 +10,32 @@ import { assertKeyAbsent, wholeText } from './helpers/leak-detect.ts';
 import { bodyOf, closeReply, opOf, sessionRig } from './helpers/session-kit.ts';
 import { G, NIL_GUID as ZERO, NIL_PARAMS, OMIT, REPORT_KEY, SKEYS, VERSIONS, openBody, openReply } from './helpers/event-history-kit.ts';
 import { xmlReply } from './helpers/integ-samples.ts';
+import type { Failure, Json, JsonObject, LimitInfo, Operation, Warning } from '../contracts/kernel.d.mts';
+import type { RigOptions, RigReply } from './helpers/session-kit.ts';
+
+/** Кадр результата так, как его читает тест: `data`, `mcp`, `error` (и `error.limit`) в типе обязательны — тест читает их без проверки ветви выдачи, при отсутствии — TypeError, как и раньше. */
+type Frame = {
+  readonly isError?: boolean | undefined;
+  readonly content: readonly [{ readonly type: string; readonly text: string }];
+  readonly structuredContent: {
+    readonly data: { readonly reportRef: string; readonly ErrorMessage?: string; readonly [key: string]: unknown };
+    readonly mcp: { readonly outcome?: string; readonly dataState?: string; readonly warnings: readonly Warning[] };
+    readonly error: Failure['error'] & { readonly limit: LimitInfo };
+  };
+};
+/** Параметры отчёта с произвольным именем поля (годятся и как Json, и как EventParams). */
+type Params = { readonly [name: string]: boolean | null | (string | number)[] };
+type Kit = Omit<ReturnType<typeof sessionRig>, 'run'> & { readonly run: (op: Operation, args: Readonly<JsonObject>) => Promise<Frame> };
 
 const OPEN = opOf('OpenEventHistorySession');
 const CLOSE_SESSION = opOf('CloseSession');
-const errorOf = (frame) => frame.structuredContent.error;
+const errorOf = (frame: Frame) => frame.structuredContent.error;
 const faultReply = { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' };
 const REF = /^rpt_[A-Za-z0-9_-]+$/;
-const usableReport = (kit, ref) => { try { kit.refs.resolve(ref, 'report'); return true; } catch { return false; } };
+const usableReport = (kit: Kit, ref: string) => { try { kit.refs.resolve(ref, 'report'); return true; } catch { return false; } };
 /** Исполнитель с опубликованным сеансом; `budgets` — сырые значения бюджетов. */
-const rigWith = (options) => { const kit = sessionRig(options); return { kit, session: kit.openRef() }; };
+// `as`: исполнитель возвращает ToolResult; тест читает кадр по форме Frame.
+const rigWith = (options: RigOptions) => { const kit = sessionRig(options) as Kit; return { kit, session: kit.openRef() }; };
 
 // ───────────── ─────────────
 
@@ -44,7 +61,8 @@ test('parameters пропущен — в запросе нет элемента 
   }
   const seen = new Set();
   const lists = { IDs: [G(3), G(1), G(3)], Territories: [G(9)], Operators: [ZERO, 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D'], Organizations: [G(7), G(8)], Users: [G(5)], TransactionTypes: [590144, 0, 4294967295, 590144] };
-  for (const [name, list] of Object.entries(lists)) for (const params of [{ ...NIL_PARAMS }, { ...NIL_PARAMS, [name]: [] }, { ...NIL_PARAMS, [name]: list }]) {
+  // `as`: три варианта параметров читаются по имени поля — как EventParams.
+  for (const [name, list] of Object.entries(lists)) for (const params of [{ ...NIL_PARAMS }, { ...NIL_PARAMS, [name]: [] }, { ...NIL_PARAMS, [name]: list }] as Params[]) {
     const { kit, session } = rigWith({ replies: [openReply()] });
     assert.equal((await kit.run(OPEN, { sessionRef: session, parameters: params })).isError, undefined, `${name} ${JSON.stringify(params[name])}`);
     assert.equal(bodyOf(kit), openBody('1.1', params), `${name}: ${JSON.stringify(params[name])}`);
@@ -74,12 +92,13 @@ test('unsignedInt 0 и 4294967295, MaxResultSize −2147483648…2147483647 (з�
 // ───────────── (до сети) ─────────────
 
 test('нет sessionRef, пропуск любого из десяти обязательных полей, UseLocalTime=null, null у необязательного массива (подсказка «опустите поле»), parameters:{} и parameters:null, неизвестное поле, значения вне диапазона и формата — invalid_arguments, исход not_sent, ноль POST; значение клиента в ошибку не попадает', async () => {
-  const bad = [['без sessionRef', undefined, { parameters: NIL_PARAMS }], ['parameters: {}', {}, {}], ['parameters: null', null, {}], ['неизвестное поле', { ...NIL_PARAMS, Extra: 1 }, {}], ['UseLocalTime: null', { ...NIL_PARAMS, UseLocalTime: null }, {}],
+  const bad: [label: string, parameters: Json | undefined, extra: JsonObject][] = [['без sessionRef', undefined, { parameters: NIL_PARAMS }], ['parameters: {}', {}, {}], ['parameters: null', null, {}], ['неизвестное поле', { ...NIL_PARAMS, Extra: 1 }, {}], ['UseLocalTime: null', { ...NIL_PARAMS, UseLocalTime: null }, {}],
     ['UseLocalTime: "true"', { ...NIL_PARAMS, UseLocalTime: 'true' }, {}], ['IDs: null', { ...NIL_PARAMS, IDs: null }, {}], ['Users: null', { ...NIL_PARAMS, Users: null }, {}], ['TransactionTypes: -1', { ...NIL_PARAMS, TransactionTypes: [-1] }, {}],
     ['TransactionTypes: 4294967296', { ...NIL_PARAMS, TransactionTypes: [4294967296] }, {}], ['TransactionTypes: 1.5', { ...NIL_PARAMS, TransactionTypes: [1.5] }, {}], ['MaxResultSize: 2147483648', { ...NIL_PARAMS, MaxResultSize: 2147483648 }, {}],
     ['MaxResultSize: "5000"', { ...NIL_PARAMS, MaxResultSize: '5000' }, {}], ['ParentEventID не GUID', { ...NIL_PARAMS, ParentEventID: 'SYNTH-NOT-A-GUID' }, {}], ['IDs: GUID с лишним символом', { ...NIL_PARAMS, IDs: [`${G(1)}0`] }, {}],
     ['StartDate: не дата', { ...NIL_PARAMS, StartDate: 'SYNTH-NOT-A-DATE' }, {}], ['EventsWithoutUser: 1', { ...NIL_PARAMS, EventsWithoutUser: 1 }, {}]];
-  for (const name of Object.keys(NIL_PARAMS)) { const { [name]: _dropped, ...rest } = NIL_PARAMS; bad.push([`пропущено ${name}`, rest, {}]); }
+  // `as`: имена полей берутся из самой таблицы NIL_PARAMS.
+  for (const name of Object.keys(NIL_PARAMS) as (keyof typeof NIL_PARAMS)[]) { const { [name]: _dropped, ...rest } = NIL_PARAMS; bad.push([`пропущено ${name}`, rest, {}]); }
   for (const [label, parameters, extra] of bad) {
     const { kit, session } = rigWith({ replies: [openReply()] });
     const args = label === 'без sessionRef' ? extra : { sessionRef: session, ...(parameters === undefined ? {} : { parameters }), ...extra };
@@ -92,7 +111,8 @@ test('нет sessionRef, пропуск любого из десяти обяз�
 });
 
 test('ссылка сеанса другого вида, неизвестная, закрытая и истёкшая — ref_invalid/ref_expired, исход not_sent, ноль POST; внутренний вход невозможен (внутренний цикл S2 не существует)', async () => {
-  const kit = sessionRig({ replies: [closeReply()], budgets: { 'ref-ttl': 10 } });
+  // `as` (здесь и ниже у `sessionRig`): как у rigWith — кадр читается по форме Frame.
+  const kit = sessionRig({ replies: [closeReply()], budgets: { 'ref-ttl': 10 } }) as Kit;
   const session = kit.openRef();
   const child = kit.reportRef(session);
   for (const ref of [child, 'ses_ссылка-которой-не-выдавали', 'rpt_ABCDEFGHIJKLMNOPQRSTUVWX']) {
@@ -103,7 +123,7 @@ test('ссылка сеанса другого вида, неизвестная,
   assert.equal(closed.isError, undefined);
   const afterClose = await kit.run(OPEN, { sessionRef: session, parameters: NIL_PARAMS });
   assert.deepEqual([errorOf(afterClose).code, kit.calls.length], ['ref_invalid', 1], 'после подтверждённого закрытия — ref_invalid, POST только у закрытия');
-  const old = sessionRig({ replies: [openReply()], budgets: { 'ref-ttl': 10 } });
+  const old = sessionRig({ replies: [openReply()], budgets: { 'ref-ttl': 10 } }) as Kit;
   const ref = old.openRef();
   old.clock.advance(10_000);
   const expired = await old.run(OPEN, { sessionRef: ref, parameters: NIL_PARAMS });
@@ -155,7 +175,7 @@ test('Result≠0 без обязательного GuidResult.Value: сохра�
 });
 
 test('неизвестный исход: пропуск результата (receipt_absent, dataState absent), Fault, HTTP 500/503 и обрыв (нет ответа) — unknown, ссылки нет, запрос НЕ повторяется (один POST), резерв остаётся в карантине (при max-refs=2 второе открытие — ref_capacity ДО отправки); ключи не выдаются', async () => {
-  const cases = [['пропуск результата', xmlReply('OpenEventHistorySession', ''), 'absent'], ['Fault', faultReply, 'soap_fault'], ['HTTP 503', { status: 503, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']];
+  const cases: [label: string, reply: RigReply | undefined, code: string][] = [['пропуск результата', xmlReply('OpenEventHistorySession', ''), 'absent'], ['Fault', faultReply, 'soap_fault'], ['HTTP 503', { status: 503, body: 'x', contentType: 'text/plain' }, 'http_status'], ['обрыв', undefined, 'transport_failed']];
   for (const [label, reply, code] of cases) {
     const { kit, session } = rigWith({ budgets: { 'max-refs': 2 }, replies: reply === undefined ? [] : [reply, openReply()] });
     const frame = await kit.run(OPEN, { sessionRef: session, parameters: NIL_PARAMS });
@@ -197,7 +217,7 @@ test('корректный отказ с Guid.Empty в Value выдаёт тол
 });
 
 test('Result=0, но ключ непригоден (не GUID, пустой, xsi:nil, пропуск, лишний элемент) — executed_unreadable, ссылки нет, резерв в карантине (ref_capacity для следующего открытия), ключ не выдаётся; один POST', async () => {
-  const bad = [['не GUID', openReply({ value: 'SYNTH-NOT-A-GUID' })], ['пустой', openReply({ value: '' })], ['xsi:nil', openReply({ value: null })], ['пропуск Value', openReply({ value: OMIT })],
+  const bad: [label: string, reply: RigReply][] = [['не GUID', openReply({ value: 'SYNTH-NOT-A-GUID' })], ['пустой', openReply({ value: '' })], ['xsi:nil', openReply({ value: null })], ['пропуск Value', openReply({ value: OMIT })],
     ['лишний элемент', xmlReply('OpenEventHistorySession', `<OpenEventHistorySessionResult><Result>0</Result><Value>${SKEYS.report}</Value><Junk/></OpenEventHistorySessionResult>`)]];
   for (const [label, reply] of bad) {
     const { kit, session } = rigWith({ budgets: { 'max-refs': 2 }, replies: [reply, openReply()] });
@@ -219,7 +239,7 @@ test('Result=0 и ответ не помещается в кадр — frame_lim
 });
 
 test('карантин снимается подтверждённым закрытием родительского сеанса: Fault его не снимает, подтверждение освобождает ёмкость для нового отчёта', async () => {
-  const kit = sessionRig({ budgets: { 'max-refs': 2, 'ref-ttl': 60 }, replies: [xmlReply('OpenEventHistorySession', ''), faultReply, closeReply(), openReply()] });
+  const kit = sessionRig({ budgets: { 'max-refs': 2, 'ref-ttl': 60 }, replies: [xmlReply('OpenEventHistorySession', ''), faultReply, closeReply(), openReply()] }) as Kit;
   const session = kit.openRef();
   assert.equal((await kit.run(OPEN, { sessionRef: session, parameters: NIL_PARAMS })).structuredContent.mcp.outcome, 'unknown');
   assert.equal(errorOf(await kit.run(OPEN, { sessionRef: session, parameters: NIL_PARAMS })).code, 'ref_capacity');

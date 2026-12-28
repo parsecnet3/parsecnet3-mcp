@@ -4,30 +4,38 @@
 // (expected-xml.ts). Службы нет: двойник и синтетические значения.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, Json, JsonObject, Operation, SoapVersion, ToolResult, Warning } from '../contracts/kernel.d.mts';
 import { fault, request } from './helpers/expected-xml.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
 import { CREDENTIALS } from './helpers/integ-samples.ts';
 import { stringResult } from './helpers/op-kit.ts';
 import { SKEYS, bodyOf, closeReply, openReply, opOf, sessionRig } from './helpers/session-kit.ts';
+import type { RigReply } from './helpers/session-kit.ts';
 import { assertKeyAbsent } from './helpers/leak-detect.ts';
 import { xmlReply } from './helpers/integ-samples.ts';
 
 const OPEN = opOf('OpenSession');
 const LOCALE = opOf('OpenSessionWithInLocale');
-const errorOf = (frame) => frame.structuredContent.error;
+type Mcp = { readonly outcome?: string; readonly dataState?: string; readonly warnings?: readonly Warning[] };
+/** Данные ответа открытия сеанса и отказа службы; ветвь определяет проверка. */
+type Data = { readonly Result: number; readonly ErrorMessage?: string; readonly Value: { readonly RootOrgUnitID: string; readonly RootTerritoryID: string; readonly sessionRef: string } };
+type View = { readonly data: Data; readonly mcp: Mcp };
+// `as`: у отказа в `structuredContent` есть `error` (ветвь Failure), у выдачи — `data` и `mcp`; проверки читают только поля своей ветви (иначе TypeError, как и раньше).
+const errorOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as Failure).error;
 const REF = /^ses_[A-Za-z0-9_-]{20,}$/;
-const CRED_FIELDS = [['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]];
-const faultReply = (version = '1.1') => ({ status: 500, body: fault({ version, text: 'SYNTH-FAULT-TEXT' }), contentType: version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8' });
+const CRED_FIELDS: readonly FieldEntry[] = [['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]];
+const faultReply = (version: SoapVersion = '1.1') => ({ status: 500, body: fault({ version, text: 'SYNTH-FAULT-TEXT' }), contentType: version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8' });
 
 test('OpenSession: точное тело запроса в обеих версиях SOAP — пропуск domain, пустая строка и значение различаются; реквизиты — из настроек, в порядке WSDL (domain, userName, password)', async () => {
-  const cases = [[{}, [['domain', undefined], ...CRED_FIELDS]], [{ domain: '' }, [['domain', ''], ...CRED_FIELDS]], [{ domain: 'Организация & <1>' }, [['domain', 'Организация & <1>'], ...CRED_FIELDS]]];
-  for (const version of ['1.1', '1.2']) {
+  const cases: readonly (readonly [args: JsonObject, fields: readonly FieldEntry[]])[] = [[{}, [['domain', undefined], ...CRED_FIELDS]], [{ domain: '' }, [['domain', ''], ...CRED_FIELDS]], [{ domain: 'Организация & <1>' }, [['domain', 'Организация & <1>'], ...CRED_FIELDS]]];
+  for (const version of ['1.1', '1.2'] as const) {
     for (const [args, fields] of cases) {
       const kit = sessionRig({ version, replies: [openReply({ version })] });
       const frame = await kit.run(OPEN, args);
       assert.equal(frame.isError, undefined, `SOAP ${version} ${JSON.stringify(args)}`);
       assert.equal(kit.calls.length, 1);
       assert.equal(bodyOf(kit), request({ version, method: 'OpenSession', fields }), `SOAP ${version} ${JSON.stringify(args)}: тело`);
-      const { contentType, soapAction } = kit.calls[0].request;
+      const { contentType, soapAction } = kit.calls[0]!.request;   // `!`: был один POST
       if (version === '1.1') assert.deepEqual([contentType.split(';')[0], soapAction], ['text/xml', '"http://parsec.ru/Parsec3IntergationService/OpenSession"']);
       else assert.deepEqual([contentType.split(';')[0], contentType.includes('action="http://parsec.ru/Parsec3IntergationService/OpenSession"'), soapAction ?? null], ['application/soap+xml', true, null]);
     }
@@ -35,9 +43,9 @@ test('OpenSession: точное тело запроса в обеих верси
 });
 
 test('OpenSessionWithInLocale: тело запроса в обеих версиях — domain, userName, password, locale в порядке WSDL; пропуск и пустая строка locale различаются; MCP язык не проверяет (неизвестное значение уходит как есть)', async () => {
-  const cases = [[{}, [['domain', undefined], ...CRED_FIELDS, ['locale', undefined]]], [{ locale: 'en-US' }, [['domain', undefined], ...CRED_FIELDS, ['locale', 'en-US']]], [{ domain: '', locale: '' }, [['domain', ''], ...CRED_FIELDS, ['locale', '']]],
+  const cases: readonly (readonly [args: JsonObject, fields: readonly FieldEntry[]])[] = [[{}, [['domain', undefined], ...CRED_FIELDS, ['locale', undefined]]], [{ locale: 'en-US' }, [['domain', undefined], ...CRED_FIELDS, ['locale', 'en-US']]], [{ domain: '', locale: '' }, [['domain', ''], ...CRED_FIELDS, ['locale', '']]],
     [{ domain: 'D', locale: 'xx-QQ' }, [['domain', 'D'], ...CRED_FIELDS, ['locale', 'xx-QQ']]]];
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     for (const [args, fields] of cases) {
       const kit = sessionRig({ version, replies: [openReply({ method: 'OpenSessionWithInLocale', version })] });
       const frame = await kit.run(LOCALE, args);
@@ -48,10 +56,11 @@ test('OpenSessionWithInLocale: тело запроса в обеих верси�
 });
 
 test('схема входа: у открывателей только domain (и locale), additionalProperties=false; userName, password, sessionRef, sessionID, domain-вне-строки отвергаются invalid_arguments с исходом not_sent без POST и без отражения значений', async () => {
-  for (const [op, props] of [[OPEN, ['domain']], [LOCALE, ['domain', 'locale']]]) {
-    assert.deepEqual(Object.keys(op.inputSchema.properties), props, op.name);
+  for (const [op, props] of [[OPEN, ['domain']], [LOCALE, ['domain', 'locale']]] as const) {
+    // `as`: JsonSchema — общий JsonObject; у схемы входа открывателя `properties` — объект, `required` (если есть) — массив.
+    assert.deepEqual(Object.keys(op.inputSchema.properties as JsonObject), props, op.name);
     assert.equal(op.inputSchema.additionalProperties, false, op.name);
-    assert.ok(!(op.inputSchema.required ?? []).length, `${op.name}: все аргументы необязательны`);
+    assert.ok(!((op.inputSchema.required ?? []) as readonly Json[]).length, `${op.name}: все аргументы необязательны`);
     for (const args of [{ userName: 'SYNTH-ATTACKER-NAME' }, { password: 'SYNTH-ATTACKER-PASS-1' }, { sessionRef: 'ses_x' }, { sessionID: SKEYS.session }, { domain: 7 }, { domain: null }]) {
       const kit = sessionRig({ replies: [openReply()] });
       const frame = await kit.run(op, args);
@@ -65,9 +74,9 @@ test('успешное открытие: data = Result, Value{RootOrgUnitID, Roo
   const kit = sessionRig({ replies: [openReply({ key: SKEYS.session }), openReply({ key: SKEYS.second })] });
   const first = await kit.run(OPEN, {});
   const second = await kit.run(OPEN, {});
-  for (const [frame, key] of [[first, SKEYS.session], [second, SKEYS.second]]) {
+  for (const [frame, key] of [[first, SKEYS.session], [second, SKEYS.second]] as const) {
     assert.equal(frame.isError, undefined);
-    const { data, mcp } = frame.structuredContent;
+    const { data, mcp } = frame.structuredContent as View;
     assert.deepEqual(Object.keys(data).sort(), ['Result', 'Value']);
     assert.deepEqual(Object.keys(data.Value).sort(), ['RootOrgUnitID', 'RootTerritoryID', 'sessionRef']);
     assert.deepEqual([data.Result, data.Value.RootOrgUnitID, data.Value.RootTerritoryID, mcp.warnings], [0, SKEYS.root, SKEYS.territory, undefined]);
@@ -76,11 +85,11 @@ test('успешное открытие: data = Result, Value{RootOrgUnitID, Roo
     assertKeyAbsent(JSON.stringify(frame), 'выдача', key);
     assert.ok(!JSON.stringify(frame).includes(CREDENTIALS.password) && !JSON.stringify(frame).includes(CREDENTIALS.username));
   }
-  assert.notEqual(first.structuredContent.data.Value.sessionRef, second.structuredContent.data.Value.sessionRef);
+  assert.notEqual((first.structuredContent as View).data.Value.sessionRef, (second.structuredContent as View).data.Value.sessionRef);
   assert.equal(kit.calls.length, 2, 'ровно по одному POST на открытие, внутреннего цикла нет');
   // ссылка пригодна как sessionRef: разрешается хранилищем как вид session
-  assert.doesNotThrow(() => kit.refs.resolve(first.structuredContent.data.Value.sessionRef, 'session'));
-  assert.throws(() => kit.refs.resolve(first.structuredContent.data.Value.sessionRef, 'report'), { code: 'ref_invalid' }, 'чужой вид ссылки не принимается');
+  assert.doesNotThrow(() => kit.refs.resolve((first.structuredContent as View).data.Value.sessionRef, 'session'));
+  assert.throws(() => kit.refs.resolve((first.structuredContent as View).data.Value.sessionRef, 'report'), { code: 'ref_invalid' }, 'чужой вид ссылки не принимается');
 });
 
 test('отказ службы (неверный пароль): Result=-1, Result>0, отказ с Value, содержащим ключ, — isError, outcome rejected, точные Result и ErrorMessage; ссылки нет, ключа в выдаче нет, один POST, повторов нет, ёмкость освобождена (отказ службы ≠ отказ настроек)', async () => {
@@ -89,7 +98,7 @@ test('отказ службы (неверный пароль): Result=-1, Result
   const expected = [[-1, 'неверный пароль'], [7, 'код 7'], [-1, 'отказ']];
   for (const [index, [code, message]] of expected.entries()) {
     const frame = await kit.run(OPEN, {});
-    assert.deepEqual([frame.isError, frame.structuredContent.mcp.outcome, frame.structuredContent.data.Result, frame.structuredContent.data.ErrorMessage, 'error' in frame.structuredContent], [true, 'rejected', code, message, false]);
+    assert.deepEqual([frame.isError, (frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).data.Result, (frame.structuredContent as View).data.ErrorMessage, 'error' in frame.structuredContent], [true, 'rejected', code, message, false]);
     assert.equal(kit.calls.length, index + 1, 'по одному POST на вызов');
     assert.ok(!JSON.stringify(frame).includes('sessionRef'), 'ссылки нет');
     assertKeyAbsent(JSON.stringify(frame), 'отказ с Value', SKEYS.second);
@@ -99,13 +108,13 @@ test('отказ службы (неверный пароль): Result=-1, Result
 });
 
 test('неизвестный исход открытия: Fault, HTTP 503, обрыв, ответ без результата, нечисловой Result, nil — ссылки нет, исход unknown, ровно один POST (повторов нет), ключ и текст Fault не выдаются; карантин занимает место (ref_capacity до сети, not_sent) и не снимается локальным сроком', async () => {
-  const scenarios = [
+  const scenarios: readonly (readonly [label: string, setup: { replies: readonly RigReply[] }, pick: (frame: ToolResult) => unknown[], want: readonly unknown[]])[] = [
     ['Fault', { replies: [faultReply()] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['soap_fault', 'unknown']],
     ['HTTP 503', { replies: [{ status: 503, body: 'недоступно', contentType: 'text/plain' }] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['http_status', 'unknown']],
     ['обрыв (ответа нет)', { replies: [] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['transport_failed', 'unknown']],
-    ['нет OpenSessionResult', { replies: [xmlReply('OpenSession', '')] }, (frame) => [frame.structuredContent.mcp.outcome, frame.structuredContent.mcp.dataState], ['unknown', 'absent']],
+    ['нет OpenSessionResult', { replies: [xmlReply('OpenSession', '')] }, (frame) => [(frame.structuredContent as View).mcp.outcome, (frame.structuredContent as View).mcp.dataState], ['unknown', 'absent']],
     ['Result не число', { replies: [xmlReply('OpenSession', '<OpenSessionResult><Result>abc</Result></OpenSessionResult>')] }, (frame) => [errorOf(frame).code, errorOf(frame).outcome], ['bad_receipt', 'unknown']],
-    ['xsi:nil', { replies: [xmlReply('OpenSession', '<OpenSessionResult xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>')] }, (frame) => [frame.isError, (errorOf(frame) ?? frame.structuredContent.mcp).outcome], [true, 'unknown']],
+    ['xsi:nil', { replies: [xmlReply('OpenSession', '<OpenSessionResult xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>')] }, (frame) => [frame.isError, (errorOf(frame) ?? (frame.structuredContent as View).mcp).outcome], [true, 'unknown']],
   ];
   for (const [label, setup, pick, want] of scenarios) {
     const kit = sessionRig({ budgets: { 'max-refs': 1 }, replies: setup.replies });
@@ -123,9 +132,9 @@ test('неизвестный исход открытия: Fault, HTTP 503, об�
 });
 
 test('положительная квитанция при непригодном ключе или непрочитанном ответе — executed_unreadable (не успех, не rejected), ссылки нет, ключ не выдаётся, один POST; место остаётся занятым', async () => {
-  const session = (inner) => `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`;
+  const session = (inner: string) => `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`;
   const roots = `<RootOrgUnitID>${SKEYS.root}</RootOrgUnitID><RootTerritoryID>${SKEYS.territory}</RootTerritoryID>`;
-  const bad = [
+  const bad: readonly (readonly [label: string, contents: string])[] = [
     ['нет Value', '<OpenSessionResult><Result>0</Result></OpenSessionResult>'],
     ['SessionID не GUID', session(`<SessionID>не-guid</SessionID>${roots}`)],
     ['два SessionID', session(`<SessionID>${SKEYS.session}</SessionID><SessionID>${SKEYS.second}</SessionID>${roots}`)],
@@ -167,7 +176,7 @@ test('внутренние декларации ядра (OpenSession, CloseSess
   const { buildInternalOps } = await import('../src/kernel/bootstrap-internal.ts');
   const { REGISTRY } = await import('../src/registry.ts');
   const internal = buildInternalOps(REGISTRY);
-  const shape = (op) => JSON.stringify({ request: op.request, response: op.response, lifecycle: op.lifecycle, projection: op.projection, sessionClass: op.sessionClass, effect: op.effect, resultPolicy: op.resultPolicy });
+  const shape = (op: Operation) => JSON.stringify({ request: op.request, response: op.response, lifecycle: op.lifecycle, projection: op.projection, sessionClass: op.sessionClass, effect: op.effect, resultPolicy: op.resultPolicy });
   assert.equal(shape(internal.open), shape(OPEN));
   assert.equal(shape(internal.close), shape(opOf('CloseSession')));
   assert.equal(REGISTRY.filter((entry) => entry.operation !== undefined && entry.operation.lifecycle?.kind === 'session' && entry.operation.lifecycle.action === 'open').length, 2);

@@ -8,12 +8,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import type { Registry, Revision, RevisionRow, Risk } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { expectedAdmission } from './helpers/contract-checks.ts';
+import type { PublishedEntry } from './helpers/contract-checks.ts';
 import { CREDENTIALS, CATALOG_FLAG, runKernel, S1_ARGV } from './helpers/op-kit.ts';
 
 const INITIAL_SIX = Object.freeze(['GetAllStockIdentifiers', 'GetCardCodeFromUID', 'GetFreeStockIdentifier', 'GetIdentifierExtraData', 'GetPersonIdentifiers', 'GetUnique4bCardCode']);
@@ -25,22 +27,22 @@ const SIX_PIN_COMPOSITE = '38f57da07587252876d92d5ca8180b96935d2917c4d3a9496db06
 const COMPOSITE = 'domain:identifier;risk:read;data:access-policy';
 
 /** Реестр без операций и реестр «только начальные шесть операций»: независимы от последующих операций. */
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []): Registry => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BASE_ONLY = strip(REGISTRY);
 const SIX_ONLY = strip(REGISTRY, INITIAL_SIX);
 /** Шесть исходных дельт риска редакции на момент добавления этих операций (стандарт §10 и §13 п. 9) — ФИКСИРОВАННАЯ таблица теста: текущий RISK_DELTAS (в том числе его будущие правки у других операций) сюда не входит. */
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
 /** Замороженная редакция состояния с шестью начальными операциями: базовые строки (inventory) и фиксированные дельты выше, хеш — прежний. */
-const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }): [string, RevisionRow] => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
 
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry, revision = FROZEN_REVISION) => compilePolicy(await configOf(rule), registry, revision);
-const serve = (rule, pin, registry, revision) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision, messages: [], fixture: { replies: [] } });
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;   // `!`: в режиме предпросмотра конфигурация задана
+const compileWith = async (rule: string, registry: Registry, revision: Revision = FROZEN_REVISION) => compilePolicy(await configOf(rule), registry, revision);
+const serve = (rule: string, pin: string, registry: Registry, revision?: Revision) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision, messages: [], fixture: { replies: [] } });
 
 test('ТЕКУЩАЯ редакция: метки шести начальных операций равны замороженным (базовым) строкам — правки редакции у других операций эту проверку не затрагивают', () => {
   for (const name of INITIAL_SIX) {
-    const frozen = FROZEN_ROWS.get(name), current = REVISION.rowFor(name);
+    const frozen = FROZEN_ROWS.get(name)!, current = REVISION.rowFor(name)!;   // `!`: имя из фиксированного списка есть и в замороженной таблице, и в текущей редакции
     assert.deepEqual([current.domain, current.risk, [...current.data]], [frozen.domain, frozen.risk, [...frozen.data]], `${name}: метки текущей редакции = замороженные`);
   }
 });
@@ -62,12 +64,12 @@ test('ИСТОРИЧЕСКИЙ слой: переходы начального �
   assert.deepEqual(composite.selected.slice(), ['GetIdentifierExtraData']);
   assert.ok(all.requiresPin && composite.requiresPin, 'оба правила широкие — пин обязателен');
   const old = (await compileWith('all', BASE_ONLY)).selected;
-  const delta = compilePolicy({ ...(await configOf('all')), 'previous-selection': old }, SIX_ONLY, FROZEN_REVISION).delta;
+  const delta = compilePolicy({ ...(await configOf('all')), 'previous-selection': old }, SIX_ONLY, FROZEN_REVISION).delta!;   // `!`: `previous-selection` задан — расхождение выбора есть
   assert.deepEqual(delta.added.slice(), [...INITIAL_SIX].sort(), 'добавление имён — added');
   assert.deepEqual(delta.removed, []);
 });
 
-for (const [label, rule, oldPin] of [['all', 'all', OLD_PIN_ALL], ['составной селектор', COMPOSITE, OLD_PIN_COMPOSITE]]) {
+for (const [label, rule, oldPin] of [['all', 'all', OLD_PIN_ALL], ['составной селектор', COMPOSITE, OLD_PIN_COMPOSITE]] as const) {
   test(`ИСТОРИЧЕСКИЙ слой, запуск ${label} (реестр начальных шести операций): старый пин отвергается — код 2, pin_mismatch без значений; пин из нового предпросмотра принимается`, async () => {
     const refused = await serve(rule, oldPin, SIX_ONLY, FROZEN_REVISION);
     assert.equal(refused.code, 2);
@@ -83,15 +85,16 @@ for (const [label, rule, oldPin] of [['all', 'all', OLD_PIN_ALL], ['состав
 }
 
 test('ОБЩИЙ слой: для текущего реестра считается по исполнимому выбору — к пустой базе каждое исполнимое имя даёт added; заблокированное и без адаптера в выбор не входит', async () => {
-  const executable = REGISTRY.filter((entry) => entry.operation !== undefined && expectedAdmission(REGISTRY, entry) === 'ready');
+  // `as`: проверка `entry.operation !== undefined` в том же выражении слева сужает запись до PublishedEntry, но TypeScript не переносит это на саму запись.
+  const executable = REGISTRY.filter((entry) => entry.operation !== undefined && expectedAdmission(REGISTRY, entry as PublishedEntry) === 'ready');
   const old = (await compileWith('all', BASE_ONLY, REVISION)).selected;
   assert.deepEqual(old, [], 'база без операций ядра пуста');
   const now = compilePolicy({ ...(await configOf('all')), 'previous-selection': old }, REGISTRY);
-  assert.deepEqual(now.delta.added.slice().sort(), executable.map((entry) => entry.name).sort(), 'добавлены все исполнимые имена');
-  assert.deepEqual(now.delta.removed, []);
-  const blocked = REGISTRY.filter((entry) => entry.operation !== undefined && expectedAdmission(REGISTRY, entry) === 'blocked').map((entry) => entry.name);
+  assert.deepEqual(now.delta!.added.slice().sort(), executable.map((entry) => entry.name).sort(), 'добавлены все исполнимые имена');   // `!`: `previous-selection` задан — расхождение выбора есть
+  assert.deepEqual(now.delta!.removed, []);
+  const blocked = REGISTRY.filter((entry) => entry.operation !== undefined && expectedAdmission(REGISTRY, entry as PublishedEntry) === 'blocked').map((entry) => entry.name);
   assert.ok(now.selected.every((name) => !blocked.includes(name)), 'заблокированное не выбрано');
-  assert.equal(now.selected.length, old.length + now.delta.added.length, 'выбор растёт только на добавленные имена');
+  assert.equal(now.selected.length, old.length + now.delta!.added.length, 'выбор растёт только на добавленные имена');
   const pin = now.hash;
   assert.equal((await serve('all', pin, REGISTRY)).code, 0, 'пин из предпросмотра текущего реестра принимается');
 });

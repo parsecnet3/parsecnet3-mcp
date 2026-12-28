@@ -6,6 +6,7 @@
 // operations-access-group-pins, operations-passage-qr-pins, operations-schedule-holiday-pins, operations-visitor-blacklist-pins, operations-bio-pins — не меняются.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry, Revision, Risk } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
@@ -38,7 +39,7 @@ const PINS = Object.freeze({
   'risk:read;data:access-policy': { before: ['38f57da07587252876d92d5ca8180b96935d2917c4d3a9496db0698c45c40d25', 1], after: ['cb4feb0b895cd4e5ee5b81e526a19fdec0c637cd444613c925aee721a78901d4', 2] },
   'domain:hardware;risk:read': { before: [NONE, 0], after: ['56790129eb1a4043df169c3ac343214ff87fdd28af3a2aca89e91891f17f4f39', 1] },
   'risk:read;data:hardware-state': { before: [NONE, 0], after: ['56790129eb1a4043df169c3ac343214ff87fdd28af3a2aca89e91891f17f4f39', 1] },
-});
+} as const);
 /** Правила, которых четыре чтения не касаются: классы write, destructive, security, hardware (среди них одни чтения), области biometrics/schedule/identifier/visitor/blacklist, чтения personal. Выбор и хеш до и после совпадают. */
 const UNCHANGED = Object.freeze({
   'risk:write': ['97d692cd3e29aa89b5d2fadc85875e0eb14c037d72aa2adfa9e8bd75aa210e19', 11],
@@ -53,27 +54,29 @@ const UNCHANGED = Object.freeze({
   'domain:blacklist': ['bac13313741aff634a4c354b2e5c9a27cf7e754b778df3ec82fc1c45897682f6', 2],
   'risk:read;data:personal': ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0],
   'data:personal': ['bac13313741aff634a4c354b2e5c9a27cf7e754b778df3ec82fc1c45897682f6', 2],
-});
+} as const);
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BEFORE_SET = [...IDENTIFIER_READ_OPS, ...PASSAGE_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS, ...VISITOR_BLACKLIST_OPS, ...BIO_OPS];
 const WITH_BEFORE = strip(REGISTRY, BEFORE_SET);
 const WITH_TERRITORY_READS = strip(REGISTRY, [...BEFORE_SET, ...TERRITORY_READ_OPS]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
 const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+// `!`: предпросмотр с верными флагами даёт конфигурацию; иначе compilePolicy упал бы с TypeError, как и раньше.
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
 
+// `!`: строка редакции и замороженная строка есть у каждого имени чтений; иначе TypeError, как и раньше.
 test('метки четырёх чтений в ТЕКУЩЕЙ редакции равны базовым строкам (risk read; territory/topology ×2, access-group/access-policy, hardware/hardware-state), дельт риска у них нет — хеш редакции этими чтениями не меняется', () => {
-  assert.deepEqual(TERRITORY_READ_OPS.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), [
+  assert.deepEqual(TERRITORY_READ_OPS.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), [
     ['GetHardwareState', 'hardware', 'read', ['hardware-state']], ['GetSubAccessGroups', 'access-group', 'read', ['access-policy']],
     ['GetTerritoriesHierarhy', 'territory', 'read', ['topology']], ['GetTerritorySubItems', 'territory', 'read', ['topology']],
   ]);
   for (const name of TERRITORY_READ_OPS) {
     assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет — строка = базовая строка`);
-    assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+    assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);
   }
 });
 
@@ -88,13 +91,13 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора: risk:read и all добавляют ровно четыре новых чтения; domain:territory, data:topology и их составные — GetTerritoriesHierarhy и GetTerritorySubItems; domain:access-group, data:access-policy и risk:read;data:access-policy — GetSubAccessGroups; domain:hardware и data:hardware-state — GetHardwareState; множества выведены из таблицы меток, а не из кода операций', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, WITH_BEFORE)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, WITH_TERRITORY_READS, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);
+    return now.delta!.added.slice().sort();
   };
-  const labelled = (domain) => SDK_OPERATIONS.filter((row) => TERRITORY_READ_OPS.includes(row.name) && row.domain === domain).map((row) => row.name).sort();
+  const labelled = (domain: string) => SDK_OPERATIONS.filter((row) => TERRITORY_READ_OPS.includes(row.name) && row.domain === domain).map((row) => row.name).sort();
   assert.deepEqual(await added('risk:read'), TERRITORY_READ_OPS);
   assert.deepEqual(await added('all'), TERRITORY_READ_OPS);
   assert.deepEqual(labelled('territory'), ['GetTerritoriesHierarhy', 'GetTerritorySubItems']);
@@ -114,7 +117,7 @@ test('правила, которых четыре чтения не касают
   }
 });
 
-for (const rule of ['risk:read', 'domain:territory', 'domain:access-group', 'domain:hardware', 'data:hardware-state']) {
+for (const rule of ['risk:read', 'domain:territory', 'domain:access-group', 'domain:hardware', 'data:hardware-state'] as const) {
   test(`запуск ${rule} (состав с четырьмя чтениями): пин, действовавший до их добавления, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
     const [oldPin] = PINS[rule].before;
     const refused = await serve(rule, oldPin, WITH_TERRITORY_READS);

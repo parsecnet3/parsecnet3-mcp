@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry, RegistryEntry } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { compileBeforeSubscriptions as compilePolicy, REVISION_BEFORE_SUBSCRIPTIONS } from './helpers/revision-before-subscriptions.ts';
@@ -21,10 +22,12 @@ const PRIOR = [
   'SendHardwareCommand', 'SendVerificationCommand', 'SetHolidays', 'SetIdentifierExtraData', 'SetIdentifierPrivileges',
   'SetInheritedAccessGroups', 'SetScheduleDays', 'SetScheduleFix',
 ];
-const snapshot = (keep) => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) ? { ...entry, operation } : entry);
+// `as`: у сохраняемых имён операция есть; тип записи реестра не допускает явный `undefined` в `operation` (exactOptionalPropertyTypes).
+const snapshot = (keep: readonly string[]): Registry => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) ? { ...entry, operation } as RegistryEntry : entry);
 const BEFORE = snapshot(PRIOR);
 const AFTER = snapshot([...PRIOR, ...SERVICE_INFO]);
-const PINS = [
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 68, SERVICE_INFO, '01a7c03de3e3f765a87d6767bc86379deb93cb280493c24d592f92a2d50e45dd', 'b7de23542d3e02a96122b35c4c4b44ff7997466a78029dd80be6d977820f0c48'],
   ['risk:read', 17, SERVICE_INFO, 'b78aa28b7de734513b82f40952a340314f1c1fc58b905bb3e7d745921b0c5d46', 'ff75b12978804d70cb23c03730b5211706b488b0d252360138515cb71ab9afb5'],
   ['domain:service', 2, ['GetDomains', 'GetVersion'], '80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', '05a5d8925f54c3a305bac8dce4270b3c1195de3766dc794e9dea543d5a4daa41'],
@@ -40,9 +43,9 @@ test('закреплённый состав, редакция меток и пи
   assert.deepEqual([BEFORE.filter((entry) => entry.operation).length, AFTER.filter((entry) => entry.operation).length], [64, 68]);
   for (const [rule, count, changed, oldPin, newPin] of PINS) {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, BEFORE);
+    const old = compilePolicy(config!, BEFORE);   // `!`: в режиме предпросмотра конфигурация задана
     const previous = old.selected;
-    const now = compilePolicy({ ...config, 'previous-selection': previous }, AFTER);
+    const now = compilePolicy({ ...config!, 'previous-selection': previous }, AFTER);
     assert.deepEqual([old.selected.length, now.selected.length, old.hash, now.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(now.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(now.requiresPin, true, rule);
@@ -50,8 +53,8 @@ test('закреплённый состав, редакция меток и пи
 });
 
 test('широкий запуск отвергает старый пин и принимает новый, без TCP/POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const launch = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry: AFTER, revision: REVISION_BEFORE_SUBSCRIPTIONS, fixture: { replies: [] } });
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: первая строка таблицы PINS
+  const launch = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry: AFTER, revision: REVISION_BEFORE_SUBSCRIPTIONS, fixture: { replies: [] } });
   const refused = await launch(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);
   assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);

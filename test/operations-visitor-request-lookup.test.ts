@@ -3,21 +3,37 @@ import test from 'node:test';
 import { fault } from './helpers/expected-xml.ts';
 import { ARGS, DATA, KEY, NAMES, assertClean, contentsOf, opOf, payload } from './helpers/visitor-request-lookup-kit.ts';
 import { CREDENTIALS, callOnce, closeReply, frameBytesOf, nilElement, openReply, rig, s1Posts, s1Replies, withServer, S1_ARGV, xmlReply } from './helpers/op-kit.ts';
+import type { Failure, Json, Page, ToolResult, Warning } from '../contracts/kernel.d.mts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { FixtureRun, RpcMessage } from './helpers/integ-run.ts';
+import type { Row } from './helpers/schedule-visitor-reads-kit.ts';
+import type { FixtureReply } from './helpers/soap-fixture.ts';
+import type { LookupName } from './helpers/visitor-request-lookup-kit.ts';
+
+// Тело результата в той части, которую читают тесты (у ветвей выдачи нет части полей).
+type McpInfo = { readonly close?: string | undefined; readonly outcome?: string | undefined; readonly dataState?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly page?: Page | undefined };
+type Body = { readonly operation?: string | undefined; readonly data?: Json | undefined; readonly error?: Failure['error']; readonly mcp?: McpInfo };
+// Страница json-bytes: строка base64, предупреждения и описание страницы есть у каждой страницы сценария.
+type PageBody = { readonly data: string; readonly mcp: { readonly close?: string | undefined; readonly warnings: readonly Warning[]; readonly page: Page } };
+// Ответ `call` сервера, где `result` — результат инструмента (у ответа без ошибки JSON-RPC он есть; иначе TypeError, как и раньше).
+type Step = { result: ToolResult; error: RpcMessage['error']; bytes: number };
+type Opts = { args?: unknown; contents?: string; target?: FixtureReply; argv?: readonly string[]; responseBudgetTest?: boolean };
+// `as`: форма ответа (`Body`, `PageBody`, `Step`), сужение кадра/данных до тела результата. `!`: `error`/`mcp`, имя другой операции и первый ключ аргументов есть по замыслу теста; иначе TypeError, как и раньше.
 
 const LIMIT = 8192;
-const mismatch = (name) => name === 'FindVisitorRequest'
+const mismatch = (name: LookupName): Row => name === 'FindVisitorRequest'
   ? { NUMBER: 1876543210, STATUS: -1876543210 }
   : { ID: '98765432-1111-4111-8111-111111111111' };
-const codesOf = (name) => name === 'FindVisitorRequest'
+const codesOf = (name: LookupName) => name === 'FindVisitorRequest'
   ? ['visitor_number_mismatch', 'visitor_status_mismatch'] : ['response_id_mismatch'];
 
-async function invoke(name, { args = ARGS[name], contents = contentsOf(name), target = xmlReply(name, contents), argv = [], responseBudgetTest = false } = {}) {
+async function invoke(name: LookupName, { args = ARGS[name], contents = contentsOf(name), target = xmlReply(name, contents), argv = [], responseBudgetTest = false }: Opts = {}): Promise<{ run: FixtureRun; frame: CycleFrame; value: Body }> {
   const { run, frame } = await callOnce({ name, args, argv, responseBudgetTest, replies: [openReply('1.1', KEY), target, closeReply('1.1')] });
   assert.equal(run.code, 0, run.stderr);
   assertClean(run.stdout, `${name} stdout`, [KEY]);
   assertClean(run.stderr, `${name} stderr`, [KEY]);
   assert.ok(frame.structuredContent?.mcp || frame.structuredContent?.error, `${name}: ожидается ответ формата`);
-  return { run, frame, value: payload(frame) };
+  return { run, frame, value: payload(frame as ToolResult) };
 }
 
 for (const name of NAMES) {
@@ -31,14 +47,14 @@ for (const name of NAMES) {
     assert.deepEqual([good.frame.isError, good.value], [undefined, { operation: name, data, mcp: { close: 'closed' } }]);
     assert.deepEqual(good.run.posts.map(({ text }) => text), s1Posts('1.1', name, Object.entries(args), KEY));
     if (name !== 'GetVisitorRequestWithAudit') {
-      const derived = { $type: 'VisitorRequestWithAudit', ...DATA.GetVisitorRequestWithAudit, ...argsToFields(name, args) };
+      const derived: Row = { $type: 'VisitorRequestWithAudit', ...DATA.GetVisitorRequestWithAudit, ...argsToFields(name, args) };
       assert.deepEqual((await invoke(name, { contents: contentsOf(name, derived) })).value.data, derived);
     }
     if (find) {
       const upper = 2147483647;
       const goodUpper = await invoke(name, { args: { requestNumber: upper }, contents: contentsOf(name, { ...data, NUMBER: upper }) });
-      assert.deepEqual([goodUpper.frame.isError, goodUpper.value.data.NUMBER, goodUpper.value.mcp.warnings], [undefined, upper, undefined]);
-      assert.equal(goodUpper.run.posts[1].text, s1Posts('1.1', name, [['requestNumber', upper]], KEY)[1]);
+      assert.deepEqual([goodUpper.frame.isError, (goodUpper.value.data as Row).NUMBER, goodUpper.value.mcp!.warnings], [undefined, upper, undefined]);
+      assert.equal(goodUpper.run.posts[1]!.text, s1Posts('1.1', name, [['requestNumber', upper]], KEY)[1]);
     }
   });
 
@@ -48,7 +64,7 @@ for (const name of NAMES) {
     assert.deepEqual([absent.frame.isError, absent.value, absent.run.posts.length], [
       undefined, { operation: name, mcp: { close: 'closed', dataState: 'absent' } }, 3,
     ]);
-    const malformed = [
+    const malformed: [string, string, FixtureReply][] = [
       ['nil', 'bad_receipt', xmlReply(name, nilElement(`${name}Result`))],
       ['пустая запись', 'xml_invalid', xmlReply(name, contentsOf(name, {}))],
       ['чужой тип', 'xml_invalid', xmlReply(name, contentsOf(name, { ...data, $type: 'Schedule' }))],
@@ -85,21 +101,21 @@ for (const name of NAMES) {
   test(`${name}: обязательный xs:int/GUID, отказ без ссылки, чужая и просроченная ссылка`, async () => {
     const kit = rig({ internalSession: 'deny', replies: [xmlReply(name, contentsOf(name))] });
     const op = opOf(name);
-    const key = Object.keys(args)[0];
+    const key = Object.keys(args)[0]!;
     for (const bad of [{}, { ...args, sessionID: KEY }, ...[null, '', find ? 1.5 : 17, ...(find ? [-2147483649, 2147483648, '1'] : ['not-a-guid'])].map((x) => ({ [key]: x }))]) {
       const result = await kit.run(op, bad);
-      assert.deepEqual([result.isError, payload(result).error.code, kit.calls.length], [true, 'invalid_arguments', 0]);
+      assert.deepEqual([result.isError, (payload(result) as Body).error!.code, kit.calls.length], [true, 'invalid_arguments', 0]);
     }
     const denied = await kit.run(op, args);
-    assert.deepEqual([denied.isError, payload(denied).error.code, kit.calls.length], [true, 'internal_session_denied', 0]);
+    assert.deepEqual([denied.isError, (payload(denied) as Body).error!.code, kit.calls.length], [true, 'internal_session_denied', 0]);
     const foreign = await kit.run(op, { ...args, sessionRef: rig({ replies: [] }).openRef() });
-    assert.deepEqual([foreign.isError, payload(foreign).error.code, kit.calls.length], [true, 'ref_invalid', 0]);
+    assert.deepEqual([foreign.isError, (payload(foreign) as Body).error!.code, kit.calls.length], [true, 'ref_invalid', 0]);
     const sessionRef = kit.openRef(KEY);
     const ok = await kit.run(op, { ...args, sessionRef });
     assert.deepEqual([ok.isError, payload(ok), kit.calls.length], [undefined, { operation: name, data, mcp: {} }, 1]);
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
     const expired = await kit.run(op, { ...args, sessionRef });
-    assert.deepEqual([expired.isError, payload(expired).error.code, kit.calls.length], [true, 'ref_expired', 1]);
+    assert.deepEqual([expired.isError, (payload(expired) as Body).error!.code, kit.calls.length], [true, 'ref_expired', 1]);
   });
 
   test(`${name}: безопасная сборка json-bytes, повтор/чужой курсор, предел кадра и запрет отражения`, async () => {
@@ -110,14 +126,14 @@ for (const name of NAMES) {
       argv: [...S1_ARGV, `--allow-rule=name:${NAMES.join(',')}`, `--max-frame-bytes=${LIMIT}`],
       replies: s1Replies('1.1', name, contents, KEY),
     }, async ({ call }) => {
-      let frame = await call(name, args);
+      let frame = await call(name, args) as Step;
       let offset = 0;
-      const parts = [];
+      const parts: Buffer[] = [];
       for (let i = 0; i < 32; i++) {
         assert.equal(frame.result.isError, undefined, `${name}: ожидается страница`);
         assert.ok(frame.bytes <= LIMIT);
         assertClean(JSON.stringify(frame.result), name, [KEY]);
-        const { data: chunk, mcp } = payload(frame.result);
+        const { data: chunk, mcp } = payload(frame.result) as PageBody;
         const part = Buffer.from(chunk, 'base64');
         const { page } = mcp;
         assert.deepEqual([mcp.warnings.map(({ code }) => code), mcp.close, page.mode, page.start, page.end],
@@ -133,11 +149,11 @@ for (const name of NAMES) {
           assert.deepEqual(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(assembled)), record);
           return;
         }
-        frame = await call(name, { mcpCursor: page.cursor });
+        frame = await call(name, { mcpCursor: page.cursor }) as Step;
         if (i === 0) {
           assert.deepEqual((await call(name, { mcpCursor: page.cursor })).result, frame.result);
-          const foreign = await call(NAMES.find((other) => other !== name), { mcpCursor: page.cursor });
-          assert.deepEqual([foreign.result.isError, payload(foreign.result).error.code], [true, 'cursor_invalid']);
+          const foreign = await call(NAMES.find((other) => other !== name)!, { mcpCursor: page.cursor }) as Step;
+          assert.deepEqual([foreign.result.isError, (payload(foreign.result) as Body).error!.code], [true, 'cursor_invalid']);
         }
       }
       assert.fail('локальный снимок не дочитан');
@@ -148,8 +164,8 @@ for (const name of NAMES) {
     const limit = frameBytesOf(whole.run);
     const exact = await invoke(name, { responseBudgetTest: true, contents, argv: [`--max-frame-bytes=${limit}`] });
     const smaller = await invoke(name, { responseBudgetTest: true, contents, argv: [`--max-frame-bytes=${limit - 1}`] });
-    assert.deepEqual([exact.value.data, exact.value.mcp.page, frameBytesOf(exact.run)], [record, undefined, limit]);
-    assert.deepEqual([smaller.frame.isError, smaller.value.mcp.page?.mode, smaller.run.posts.length], [undefined, 'json-bytes', 3]);
+    assert.deepEqual([exact.value.data, exact.value.mcp!.page, frameBytesOf(exact.run)], [record, undefined, limit]);
+    assert.deepEqual([smaller.frame.isError, smaller.value.mcp!.page?.mode, smaller.run.posts.length], [undefined, 'json-bytes', 3]);
     assert.ok(frameBytesOf(smaller.run) <= limit - 1);
     const budget = await invoke(name, { contents, argv: ['--max-soap-response=8192'] });
     assert.deepEqual([budget.frame.isError, budget.value.error?.code, 'data' in budget.value], [true, 'soap_response_limit', false]);
@@ -162,6 +178,6 @@ for (const name of NAMES) {
   });
 }
 
-function argsToFields(name, args) {
-  return name === 'FindVisitorRequest' ? { NUMBER: args.requestNumber, STATUS: 1 } : { ID: args.requestID };
+function argsToFields(name: LookupName, args: (typeof ARGS)[LookupName]): Row {
+  return name === 'FindVisitorRequest' ? { NUMBER: (args as { requestNumber: number }).requestNumber, STATUS: 1 } : { ID: (args as { requestID: string }).requestID };
 }

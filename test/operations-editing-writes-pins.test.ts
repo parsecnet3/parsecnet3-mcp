@@ -5,6 +5,7 @@
 // (pin_mismatch, код 2), новый берётся из предпросмотра (в delta — добавленные имена). Узкий выбор по имени пина не требует и меняется только появлением имени. Выборы одних S3-операций реквизитов оператора не принимают.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
@@ -20,7 +21,8 @@ const BASE = Object.freeze(['ActivateVisitorRequest', 'AddBioIdentifier', 'AddSu
   'GetSubAccessGroups', 'GetTerritoriesHierarhy', 'GetTerritorySubItems', 'GetUnique4bCardCode', 'OpenSession', 'OpenSessionWithInLocale', 'RemoveFromBlackList', 'SaveBioIdentifier', 'SavePassageRole', 'SaveSchedule', 'SaveVisitorRequest',
   'SendHardwareCommand', 'SendVerificationCommand', 'SetHolidays', 'SetIdentifierExtraData', 'SetIdentifierPrivileges', 'SetInheritedAccessGroups', 'SetScheduleDays', 'SetScheduleFix']);
 /** Правила, у которых записи меняют состав выбора: пин «до» (фиксированный состав без записей) и «после» (с семью именами); число — размер выбора. Значения взяты из предпросмотра на фиксированном составе. */
-const PINS = Object.freeze({
+type Pin = { readonly before: readonly [hash: string, count: number]; readonly after: readonly [hash: string, count: number]; readonly added: readonly string[] };
+const PINS: Readonly<Record<string, Pin>> = Object.freeze({
   'all': { before: ['01a7c03de3e3f765a87d6767bc86379deb93cb280493c24d592f92a2d50e45dd', 64], after: ['18447e798fde792d3d8dab3e231c414f70bb5e79f110d46c8ced0b0053799619', 71], added: ["SaveOrgUnit","SavePerson","SetPersonExtraFieldValue","SetPersonExtraFieldValues","SetPersonOrgUnit","SetPersonPhoto","SetPersonWorktimeSchedule"] },
   'risk:write': { before: ['a6df33962a61460c7033eb67db802a8ba5ddbc6dd07fcd3115b039c6867208cb', 16], after: ['f5296c7fac507fb5b41018d2ee7bd0b0b171c31e8ddbfa5ad61092c88a91ba45', 23], added: ["SaveOrgUnit","SavePerson","SetPersonExtraFieldValue","SetPersonExtraFieldValues","SetPersonOrgUnit","SetPersonPhoto","SetPersonWorktimeSchedule"] },
   'domain:person': { before: ['be2f57665841706a6bd0e5314d2cd2e797698ba4a8cff388df07193209ac41e7', 3], after: ['20868831a83494126346fd182e338bc071c6f6d4ac12153f3a503a3851035fca', 8], added: ["SavePerson","SetPersonExtraFieldValue","SetPersonExtraFieldValues","SetPersonOrgUnit","SetPersonPhoto"] },
@@ -50,7 +52,7 @@ const PINS = Object.freeze({
   'name:SetPersonExtraFieldValue,SetPersonExtraFieldValues': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['f46df6eaf30bed2f0a7decff8c0641c26a5f842e9e691ed0c31a8f131cb00349', 2], added: ["SetPersonExtraFieldValue","SetPersonExtraFieldValues"] },
   'name:OpenPersonEditingSession,SavePerson': { before: ['7db62b1dcbf78c940d08e77d8f07022fff6f37f30282bb73505663bd4be41d97', 1], after: ['4f8e3e84906ca08cb9a245fdb2f9b338458c6e227515c59023837b9e81de2c55', 2], added: ["SavePerson"] },
 });
-const UNCHANGED = Object.freeze({
+const UNCHANGED: Readonly<Record<string, readonly [hash: string, count: number]>> = Object.freeze({
   'risk:read': ['b78aa28b7de734513b82f40952a340314f1c1fc58b905bb3e7d745921b0c5d46', 13],
   'risk:security': ['4fec6b267095d88a05065274348e8b85b863a93e64566ec2a4e9b3402a67b3ad', 16],
   'risk:destructive': ['8c04cf6de03023bc6717ecf3e844024be91d54903defc198b207970580ce8bdf', 13],
@@ -66,28 +68,30 @@ const UNCHANGED = Object.freeze({
   'domain:person;data:editing-session': ['283b6bea7de62c608075a5b9041c13080f8acc41ac6a34b99b08d2dcb86f1a63', 2],
 });
 
-const strip = (keep) => Object.freeze(REGISTRY.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (keep: readonly string[]): Registry => Object.freeze(REGISTRY.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BEFORE = strip([...BASE, ...EDIT_SESSION_OPS]);
 const AFTER = strip([...BASE, ...EDIT_SESSION_OPS, ...EDIT_WRITES]);
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
+// `!`: допустимые флаги разбираются в настройки (`config` не `null`); иначе TypeError на чтении, как и раньше.
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
 // Выбор из одних S3-операций реквизитов не принимает (они нужны только открывателю сеанса и S1): argv без --username/--password и без внутреннего сеанса.
 const NO_CREDENTIALS = Object.freeze([CATALOG_FLAG, '--allow-insecure-http']);
-const serve = (rule, pin, registry, argv = S1_ARGV) => runKernel({ argv: [...argv, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
+const serve = (rule: string, pin: string, registry: Registry, argv: readonly string[] = S1_ARGV) => runKernel({ argv: [...argv, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
 
 test('хеш редакции прежний (записи его не меняют): метки семи операций равны строкам редакции, дельт риска нет; метки операций = строки редакции', () => {
-  const expected = { SaveOrgUnit: ['org-unit', 'organization'], SavePerson: ['person', 'personal'], SetPersonExtraFieldValue: ['person', 'field-value'], SetPersonExtraFieldValues: ['person', 'field-value'], SetPersonOrgUnit: ['person', 'personal'], SetPersonPhoto: ['person', 'photo'], SetPersonWorktimeSchedule: ['schedule', 'worktime'] };
+  // `!`: имена — из списка записей, строки редакции, декларации и ожидания для них есть; иначе TypeError на чтении, как и раньше.
+  const expected: Readonly<Record<string, readonly [string, string]>> = { SaveOrgUnit: ['org-unit', 'organization'], SavePerson: ['person', 'personal'], SetPersonExtraFieldValue: ['person', 'field-value'], SetPersonExtraFieldValues: ['person', 'field-value'], SetPersonOrgUnit: ['person', 'personal'], SetPersonPhoto: ['person', 'photo'], SetPersonWorktimeSchedule: ['schedule', 'worktime'] };
   for (const name of EDIT_WRITES) {
-    const row = REVISION.rowFor(name);
-    assert.deepEqual([row.domain, row.risk, [...row.data]], [expected[name][0], 'write', [expected[name][1]]], name);
+    const row = REVISION.rowFor(name)!;
+    assert.deepEqual([row.domain, row.risk, [...row.data]], [expected[name]![0], 'write', [expected[name]![1]]], name);
     assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет`);
-    const op = REGISTRY.find((entry) => entry.name === name).operation;
+    const op = REGISTRY.find((entry) => entry.name === name)!.operation!;
     assert.deepEqual([op.domain, op.risk, [...op.data]], [row.domain, row.risk, [...row.data]], name);
   }
 });
 
 test('фиксированный состав: 64 операции до записей = 64 выбираемых, после записей — 71; у семи имён записи есть operation', () => {
   assert.equal(BASE.length + EDIT_SESSION_OPS.length, 64);
-  assert.ok([...BASE, ...EDIT_SESSION_OPS, ...EDIT_WRITES].every((name) => REGISTRY.find((entry) => entry.name === name).operation !== undefined));
+  assert.ok([...BASE, ...EDIT_SESSION_OPS, ...EDIT_WRITES].every((name) => REGISTRY.find((entry) => entry.name === name)!.operation !== undefined));
   assert.equal(BEFORE.filter((entry) => entry.operation).length, 64);
   assert.equal(AFTER.filter((entry) => entry.operation).length, 71);
 });
@@ -107,8 +111,8 @@ test('что именно изменилось: delta предпросмотра
   for (const [rule, { added }] of Object.entries(PINS)) {
     const previous = compilePolicy(await configOf(rule), BEFORE).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': previous }, AFTER);
-    assert.deepEqual(now.delta.removed, [], `${rule}: убранных нет`);
-    assert.deepEqual(now.delta.added.slice(), [...added].sort(), `${rule}: добавлены имена записей`);
+    assert.deepEqual(now.delta!.removed, [], `${rule}: убранных нет`);   // `!`: при `previous-selection` дельта вычисляется
+    assert.deepEqual(now.delta!.added.slice(), [...added].sort(), `${rule}: добавлены имена записей`);
   }
 });
 
@@ -121,26 +125,26 @@ test('правила, которых записи не касаются (read, s
   }
 });
 
-for (const rule of ['all', 'risk:write', 'domain:person', 'data:personal']) {
+for (const rule of ['all', 'risk:write', 'domain:person', 'data:personal'] as const) {
   test(`запуск ${rule} (после записей): пин, действовавший до записей, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
-    const [oldPin] = PINS[rule].before;
+    const [oldPin] = PINS[rule]!.before;   // `!`: правило из таблицы
     const refused = await serve(rule, oldPin, AFTER);
     assert.equal(refused.code, 2);
     assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);
     assert.ok(!refused.stderr.includes(oldPin) && !refused.stderr.includes(CREDENTIALS.password), 'значения не отражаются');
     assert.deepEqual([refused.stdout, refused.counters.tcp, refused.counters.posts], ['', 0, 0]);
-    const accepted = await serve(rule, PINS[rule].after[0], AFTER);
+    const accepted = await serve(rule, PINS[rule]!.after[0], AFTER);
     assert.equal(accepted.code, 0, accepted.stderr);
   });
 }
 
-for (const rule of ['data:photo']) {
+for (const rule of ['data:photo'] as const) {
   test(`запуск ${rule} (после записей, выбор из одной S3-операции без реквизитов оператора): пин «до записей» (пустой выбор) отвергается — код 2, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
-    const [oldPin] = PINS[rule].before;
+    const [oldPin] = PINS[rule]!.before;   // `!`: правило из таблицы
     const refused = await serve(rule, oldPin, AFTER, NO_CREDENTIALS);
     assert.equal(refused.code, 2);
     assert.deepEqual([refused.stdout, refused.counters.tcp, refused.counters.posts], ['', 0, 0]);
-    const accepted = await serve(rule, PINS[rule].after[0], AFTER, NO_CREDENTIALS);
+    const accepted = await serve(rule, PINS[rule]!.after[0], AFTER, NO_CREDENTIALS);
     assert.equal(accepted.code, 0, accepted.stderr);
   });
 }
