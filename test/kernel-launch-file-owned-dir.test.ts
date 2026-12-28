@@ -6,27 +6,18 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { makeOwnedDir } from './helpers/launch-file.ts';
 import { makeTempDir, mkdirInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 
-const helperUrl = pathToFileURL(join(import.meta.dirname, 'helpers', 'launch-file.ts')).href;
+// Дочерний процесс — файл `.ts` (test/helpers/launch-file-owned-dir-child.ts), типы стирает Node; он загружает оснастку динамическим импортом после создания остатка.
+const CHILD = join(import.meta.dirname, 'helpers', 'launch-file-owned-dir-child.ts');
 
 test('S2 leftover_survives: остаток каталога прежнего прогона (имя по PID, с маркером) сохраняется после запуска оснастки и её очистки при выходе', () => {
   const parent = makeTempDir('pn3-owned-dir-');
   try {
-    const script = [
-      `import { mkdirSync, writeFileSync } from 'node:fs';`,
-      `import { join } from 'node:path';`,
-      `const leftover = join(process.env.TEMP, 'pn3-mcp-settings-' + process.pid);`,
-      `mkdirSync(leftover); writeFileSync(join(leftover, 'marker.txt'), 'чужое');`,
-      `const { settingsFile } = await import(${JSON.stringify(helperUrl)});`,
-      `const file = settingsFile({ endpoint: 'https://127.0.0.1:8443/S.asmx' });`,
-      `process.stdout.write(leftover + '\\n' + file);`,
-    ].join('\n');
     const env = { ...process.env, TEMP: parent, TMP: parent, TMPDIR: parent };
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    const run = spawnSync(process.execPath, [CHILD], { env, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     const [leftover, file] = run.stdout.split('\n') as [string, string];   // `as`: вывод дочернего процесса — ровно две строки (остаток и файл оснастки)
     assert.equal(readFileSync(join(leftover, 'marker.txt'), 'utf8'), 'чужое', 'остаток прежнего прогона не удалён');
