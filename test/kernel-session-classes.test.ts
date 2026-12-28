@@ -1,12 +1,12 @@
 // Исполнитель операций: сеанс — точное число запросов по классам S0–S3, внутренний цикл Open → метод → Close, фазы и исходы, закрытие, резерв ссылок, отражение ключей, preflight.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { HttpReply, Json, JsonObject, KernelErrorCode, LexicalView, Operation, Request, SessionResult } from '../contracts/kernel.d.mts';
+import type { HttpReply, Json, JsonObject, KernelErrorCode, LexicalView, Operation, Request, SessionDeps, SessionResult } from '../contracts/kernel.d.mts';
 import type { KernelError as KernelFailure } from '../src/kernel/errors.ts';
 import { createKeyReflection } from '../src/kernel/session-keys.ts';
 import type { PostOptions } from './helpers/contract-doubles.ts';
 import type { PostDouble } from './helpers/kernel-executor-kit.ts';
-import { CREDENTIALS, expectBody, faultReply, KEYS, kernel, OPS, phases, publish, R, rig, sessionRefFor, textOf, xmlReply } from './helpers/kernel-executor-kit.ts';
+import { bindingFor, codecs, CREDENTIALS, expectBody, faultReply, KEYS, kernel, OPS, phases, publish, R, rig, sessionRefFor, textOf, xmlReply } from './helpers/kernel-executor-kit.ts';
 
 const { TransportFailure, KernelError } = kernel.errors;
 const GUID = KEYS.other;
@@ -408,7 +408,10 @@ test('ошибки сеанса и сообщения не содержат зн
 });
 
 test('createSessionEngine проверяет зависимости', () => {
-  const ok = { post: () => {}, codecs: {}, refs: {}, budgets: {}, now: () => 0, bindingFor: () => ({}), internalSession: 'deny', internalOps: {} };
-  assert.doesNotThrow(() => kernel.session.createSessionEngine(ok as never));   // `as never`: набор зависимостей намеренно неполон
+  const ok = {
+    post: async (): Promise<HttpReply> => faultReply(), codecs, refs: kernel.refs.createRefStore({ maxRefs: 16, ttlMs: 1000, now: () => 0, random: (n) => new Uint8Array(n) }), budgets: kernel.limits.resolveBudgets({}),
+    credentials: CREDENTIALS, domain: undefined, now: () => 0, bindingFor: bindingFor('1.1'), internalSession: 'deny', internalOps: { open: OPS.OpenSession, close: OPS.CloseSession },
+  } satisfies SessionDeps;
+  assert.doesNotThrow(() => kernel.session.createSessionEngine(ok));
   for (const bad of [null, { ...ok, post: undefined }, { ...ok, internalOps: null }, { ...ok, internalSession: 'maybe' }, { ...ok, refs: undefined }]) assert.throws(() => kernel.session.createSessionEngine(bad as never), TypeError);   // `as never`: зависимости намеренно неверны
 });

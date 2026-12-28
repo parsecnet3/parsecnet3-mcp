@@ -58,7 +58,7 @@ test('предел страниц items: патологический ответ
   const items = Array.from({ length: 6000 }, (_, i) => `item-${i}`.padEnd(80, '.'));
   const bytes = JSON.stringify(items).length;
   const frame = counting(fakeFrame({ maxBytes: 4096 }), bytes);
-  const { error, result } = attempt(pagerOf(16 << 20), items, { rootEncoding: 'items', warnings: Array.from({ length: 2 }, (_, i) => ({ code: `w${i}`, message: 'я'.repeat(331) })) }, frame) as { error: FrameFailure; result?: undefined };   // `as`: сценарий ждёт отказ `frame_limit`, у него есть `limit`
+  const { error, result } = attempt(pagerOf(16 << 20), items, { rootEncoding: 'items', warnings: Array.from({ length: 2 }, (_, i) => ({ code: `w${i}`, message: 'я'.repeat(330) })) }, frame) as { error: FrameFailure; result?: undefined };   // `as`: сценарий ждёт отказ `frame_limit`, у него есть `limit`
   assert.ok(result === undefined);
   assert.equal(error?.code, 'frame_limit');
   assert.deepEqual([error.limit.name, error.limit.atLeast], ['max-frame-bytes', true]);

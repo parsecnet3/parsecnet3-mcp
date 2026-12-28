@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Admission, ExecutorDeps, Failure, FrameContext, Json, JsonObject, JsonSchema, Operation, Pager, RawBudgets, SessionEngine } from '../contracts/kernel.d.mts';
+import type { ExecutorDeps, Failure, Json, JsonObject, JsonSchema, Operation, RawBudgets } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { resolveBudgets } from '../src/kernel/limits.ts';
+import { createRefStore } from '../src/kernel/refs.ts';
 import { makeExecutor } from '../src/kernel/operation-exec.ts';
 import { validateJson } from '../src/kernel/schema.ts';
+import { fakeFrame } from './helpers/contract-doubles.ts';
+import { SYN_S1_BASE } from './helpers/synthetic-ops.ts';
 
 const string = { type: 'string' };
 const integer = { type: 'integer' };
@@ -41,19 +44,19 @@ async function validateInput(inputSchema: JsonSchema, args: unknown, { local = f
   let observed: unknown;
   let afterValidation = 0;
   const forbidden = () => { afterValidation += 1; throw new Error('left synthetic validation boundary'); };
-  // `as`: двойники нарочно реализуют один метод интерфейса (остальные не вызываются: любой выход за границу валидации бросает), `credentials` не задан.
+  // Полные двойники зависимостей: всё, что за границей сценария, бросает и считается в `afterValidation` (проверяется равенство нулю).
   const execute = makeExecutor({
-    session: { prepare: forbidden } as Pick<SessionEngine, 'prepare'>, refs: {}, pager: { next: forbidden } as Pick<Pager, 'next'>, admission: { enter: forbidden } as Pick<Admission, 'enter'>,
-    budgets: resolveBudgets(limits), serviceMessages: 'hide', credentialReflection: 'exact',
-  } as ExecutorDeps);
-  // `as`: операция — только поля, которые читает входная проверка; остальное не вызывается.
-  const op = {
-    name: 'SyntheticInput', effect: 'write', sessionClass: 'S0', paging: local ? 'local' : 'none', inputSchema,
+    session: { prepare: forbidden, execute: forbidden }, refs: createRefStore({ maxRefs: 16, ttlMs: 1000, now: () => 0, random: (n) => new Uint8Array(n) }), pager: { first: forbidden, next: forbidden, retained: forbidden }, admission: { enter: forbidden },
+    budgets: resolveBudgets(limits), serviceMessages: 'hide', credentialReflection: 'exact', credentials: { username: 'SYNTH-OPERATOR', password: 'SYNTH-PASSWORD-9' },
+  } satisfies ExecutorDeps);
+  // Настоящая синтетическая операция: меняются только поля, которые читает проверка входа; остальное — из образца и до проверки не читается.
+  const op: Operation = {
+    ...SYN_S1_BASE, name: 'SyntheticInput', effect: 'write', sessionClass: 'S0', paging: local ? 'local' : 'none', inputSchema,
     check: { input(value) { observed = structuredClone(value); throw guard; } },
     buildRequest: forbidden,
-  } as Pick<Operation, 'name' | 'effect' | 'sessionClass' | 'paging' | 'inputSchema' | 'check' | 'buildRequest'> as Operation;
+  };
   const before = structuredClone(args);
-  const result = await execute(op, args, {} as FrameContext);   // `as`: кадр не используется: выдача не доходит до измерения
+  const result = await execute(op, args, fakeFrame({ maxBytes: 1 << 20 }));
   assert.equal(afterValidation, 0);
   assert.deepEqual(args, before);
   assert.equal(result.isError, true);

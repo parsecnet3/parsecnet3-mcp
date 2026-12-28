@@ -3,6 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 import type { HttpReply, Json, KernelConfig, LaunchResult, Operation, PublicRef, RefKind, RefParent, RefStore, SessionDeps } from '../contracts/kernel.d.mts';
 import { bootstrap } from '../src/kernel/bootstrap.ts';
+import { buildInternalOps } from '../src/kernel/bootstrap-internal.ts';
 import { parseLaunch } from '../src/kernel/config.ts';
 import { flagsToSettings } from './helpers/launch-file.ts';
 import { toToolFailure } from '../src/kernel/errors.ts';
@@ -12,6 +13,8 @@ import { createRefStore } from '../src/kernel/refs.ts';
 import { validateJson } from '../src/kernel/schema.ts';
 import { createSessionEngine } from '../src/kernel/session.ts';
 import { REGISTRY } from '../src/registry.ts';
+import { compileTypes } from '../src/kernel/types.ts';
+import { WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 
 type Limits = NonNullable<Parameters<typeof createRefStore>[0]['maxRefsByKind']>;
 type Served = Extract<LaunchResult, { readonly config: KernelConfig }>;
@@ -120,11 +123,11 @@ test('отказ реального плана до транспорта выд�
   let sends = 0;
   const engine = createSessionEngine({
     post(): Promise<HttpReply> { sends += 1; throw new Error('test: reached transport boundary'); },
-    codecs: {} as SessionDeps['codecs'], refs, budgets: resolveBudgets({}), now: () => 0,
+    codecs: compileTypes(WSDL_TYPES), refs, budgets: resolveBudgets({}), credentials: { username: 'SYNTH-OPERATOR', password: 'SYNTH-PASSWORD-9' }, domain: undefined, now: () => 0,
     bindingFor: () => ({ version: '1.1', action: 'urn:synthetic:open', requestQName: { uri: 'urn:synthetic', local: 'Synthetic' },
       responseQName: { uri: 'urn:synthetic', local: 'SyntheticResponse' } }),
-    internalSession: 'deny', internalOps: {} as SessionDeps['internalOps'],
-  } as Partial<SessionDeps> as SessionDeps);   // `as`: двойник сеанса намеренно неполный — без реквизитов, домена, кодеков и внутренних Open/Close; до POST они не читаются
+    internalSession: 'deny', internalOps: buildInternalOps(REGISTRY),
+  } satisfies SessionDeps);
   const op: Pick<Operation, 'name' | 'sessionClass' | 'effect' | 'lifecycle'> & { refs: readonly Pick<Operation['refs'][number], 'arg' | 'kind'>[] } = {
     name: 'Synthetic', sessionClass: 'S2', effect: 'resource_open',
     refs: [{ arg: 'sessionRef', kind: 'session' }],

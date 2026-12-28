@@ -34,7 +34,7 @@ const warningsOf = (chars: number): Warning[] => Array.from({ length: 2 }, (_, i
 // ───────── предел работы на весь план ─────────
 test('предел работы: 512 КиБ ASCII при кадре 4096 Б и бюджете 16 МиБ с допустимыми warnings (страницы по 1–2 байта) — frame_limit за ограниченное число проб ДО сохранения снимка', () => {
   const text = 'a'.repeat(512 * KIB);
-  for (const chars of [333, 331, 328]) {
+  for (const chars of [331, 329, 326]) {
     const pager = pagerOf(16 << 20);
     const frame = counting(fakeFrame({ maxBytes: 4096 }));
     const { error, result } = attempt(pager, text, { rootEncoding: 'utf8', warnings: warningsOf(chars) }, frame);
@@ -51,7 +51,7 @@ test('предел работы: 512 КиБ ASCII при кадре 4096 Б и �
 test('предел работы: неудача планирования не оставляет снимка: после отказа в хранилище по-прежнему помещается ответ того же размера', () => {
   const text = 'a'.repeat(512 * KIB);
   const pager = pagerOf(1_000_000);                              // два снимка по 512 КиБ в бюджет не помещаются
-  assert.equal(attempt(pager, text, { rootEncoding: 'utf8', warnings: warningsOf(331) }, fakeFrame({ maxBytes: 4096 })).error?.code, 'frame_limit');
+  assert.equal(attempt(pager, text, { rootEncoding: 'utf8', warnings: warningsOf(329) }, fakeFrame({ maxBytes: 4096 })).error?.code, 'frame_limit');
   const second = attempt(pager, text, { rootEncoding: 'utf8' }, fakeFrame({ maxBytes: 4096 }));
   assert.equal(second.error, undefined);
   assert.equal(second.result.structuredContent.mcp.page.complete, false);
@@ -62,7 +62,7 @@ test('предел работы: items — обе попытки (items → json
   const bytes = JSON.stringify(items).length;
   const pager = pagerOf(16 << 20);
   const frame = counting(fakeFrame({ maxBytes: 4096 }));
-  const { error, result } = attempt(pager, items, { rootEncoding: 'items', warnings: warningsOf(331) }, frame);
+  const { error, result } = attempt(pager, items, { rootEncoding: 'items', warnings: warningsOf(330) }, frame);
   assert.equal(result, undefined);
   assert.equal(error?.code, 'frame_limit');
   assert.ok(frame.stats.calls <= callsLimit(bytes), `вызовов ${frame.stats.calls} при пределе ${callsLimit(bytes)}`);

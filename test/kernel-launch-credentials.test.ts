@@ -2,6 +2,7 @@
 // Предпросмотр не получает пару вовсе (только `present|absent`), рабочую пару получает только запуск serve; настройки безопасности в пин не входят.
 // Маркеры — синтетические; проверяются и возвращаемые объекты, и настоящие потоки stdout/stderr хоста.
 import assert from 'node:assert/strict';
+import { PassThrough, Writable } from 'node:stream';
 import { inspect } from 'node:util';
 import test from 'node:test';
 import { bootstrap } from '../src/kernel/bootstrap.ts';
@@ -25,8 +26,9 @@ const read = (settings: JsonObject, args: readonly string[] = []) => parseLaunch
 const refusal = (code: LaunchRefusalCode, flag: string | undefined) => (error: unknown) => error instanceof LaunchRefusal && error.code === code && error.flag === flag && MARKERS.every((marker) => !JSON.stringify({ ...error, text: describeRefusal(error), message: error.message }).includes(marker));
 function sinks(): { text: { out: string; err: string }; host: BootstrapHost } {
   const text = { out: '', err: '' };
-  // `as never`: двойник несёт только вывод (не полный интерфейс потоков), без ввода и окружения — запуск preview их не читает.
-  return { text, host: { output: { on() {}, write(s: string, cb: () => void) { text.out += s; cb(); } }, diagnostics: { write(s: string) { text.err += s; } } } as never };
+  // Настоящие потоки: `env`, `input` и записываемые `output`/`diagnostics` (строки собираются в `text`); сам вход serve здесь не читается: проверяется только preview.
+  const collect = (into: 'out' | 'err') => new Writable({ decodeStrings: false, write(chunk, _encoding, callback) { text[into] += String(chunk); callback(); } });
+  return { text, host: { env: {}, input: new PassThrough(), output: collect('out'), diagnostics: collect('err') } };
 }
 /** Все строки и имена свойств (в том числе неперечисляемые) значения: нет ни одного маркера. */
 function scan(value: unknown, seen = new Set<unknown>()): boolean {
