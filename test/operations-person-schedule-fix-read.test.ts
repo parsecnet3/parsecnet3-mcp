@@ -6,10 +6,12 @@ import type { Failure, ToolResult, Warning } from '../contracts/kernel.d.mts';
 
 /** Страница выдачи (`mcp.page`) в читаемых полях. */
 type PageInfo = { readonly mode: string; readonly total: number; readonly start: number; readonly end: number; readonly complete: boolean; readonly cursor?: string };
-/** Выдача вызова: ветви (успех, отказ, ошибка) читаются поимённо там, где тест их ожидает. */
+/** Страница выдачи: успешная ветвь с `mcp.page`; форма `data` — по режиму страницы. */
+type Paged<D> = { readonly data: D; readonly mcp: { readonly page: PageInfo } };
+/** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
 type Payload<D = unknown> = {
-  readonly operation: string; readonly data: D; readonly error: Failure['error'];
-  readonly mcp: { readonly warnings?: readonly Warning[]; readonly page: PageInfo };
+  readonly operation?: string; readonly data?: D; readonly error?: Failure['error'];
+  readonly mcp?: { readonly warnings?: readonly Warning[]; readonly page: PageInfo };
 };
 /** Данные страницы: срез массива (items) или строка base64 (json-bytes). */
 type Fragment = readonly unknown[] | string;
@@ -31,7 +33,7 @@ test(`${READER}: пропуск, пустой массив, nil позиции �
     assert.deepEqual([out.frame.isError, out.value.data], [undefined, data]);
   }
   const nil = await invoke(nilElement(`${READER}Result`));
-  assert.deepEqual([nil.frame.isError, nil.value.error.code, nil.value.error.outcome, 'data' in nil.value], [true, 'bad_receipt', null, false]);
+  assert.deepEqual([nil.frame.isError, nil.value.error!.code, nil.value.error!.outcome, 'data' in nil.value], [true, 'bad_receipt', null, false]);
 });
 
 test(`${READER}: полная запись, отличие только в TYPE_ID, принимаются обе границы xs:int`, async () => {
@@ -51,21 +53,21 @@ test(`${READER}: несовпадение ID отмечается без зна�
   const control = await invoke(contentsOf(READER, [data[0]!, null]));   // `!`: первая запись списка задана выше
   assert.deepEqual(control.value, { operation: READER, data: [data[0], null], mcp: { close: 'closed' } });
   const result = await invoke(contentsOf(READER, data));
-  assert.deepEqual([result.frame.isError, result.value.data, result.value.mcp.warnings?.map(({ code }) => code)],
+  assert.deepEqual([result.frame.isError, result.value.data, result.value.mcp!.warnings?.map(({ code }) => code)],
     [undefined, data, ['schedule_fix_person_mismatch']]);
-  for (const id of [FIX.PERSON_ID, ZERO]) assert.ok(!JSON.stringify(result.value.mcp.warnings).includes(id));
+  for (const id of [FIX.PERSON_ID, ZERO]) assert.ok(!JSON.stringify(result.value.mcp!.warnings).includes(id));
 });
 
 const records = Array.from({ length: 503 }, (_, index) => index === 250 ? null : { ...FIX, COMMENT: `Поправка №${index}` });
 
 test(`${READER}: отражение в последней полной записи не выпускает первую страницу`, async () => {
   const control = await invoke(contentsOf(READER, records), ['--max-frame-bytes=8192']);
-  assert.deepEqual([control.frame.isError, control.value.mcp.page.mode, control.value.mcp.page.complete], [undefined, 'items', false]);
+  assert.deepEqual([control.frame.isError, control.value.mcp!.page.mode, control.value.mcp!.page.complete], [undefined, 'items', false]);
   for (const marker of [KEY.toUpperCase(), ...Object.values(CREDENTIALS)]) {
     const contents = contentsOf(READER, [...records.slice(0, -1), { ...records.at(-1), COMMENT: marker }]);
     assert.ok(contents.includes(marker));
     const out = await invoke(contents, ['--max-frame-bytes=8192']);
-    assert.deepEqual([out.frame.isError, out.value.error.code, out.value.error.phase, 'data' in out.value, 'mcp' in out.value],
+    assert.deepEqual([out.frame.isError, out.value.error!.code, out.value.error!.phase, 'data' in out.value, 'mcp' in out.value],
       [true, 'unsafe_output', 'deliver', false, false]);
   }
 });
@@ -84,7 +86,7 @@ for (const mode of ['items', 'json-bytes'] as const) {
         assert.ok(step.bytes <= limit);
         assert.equal(step.result!.isError, undefined, JSON.stringify((step.result!.structuredContent as { readonly error?: unknown }).error));   // `!`: на каждый вызов приходит ответ с result; `as`: ветвь отказа несёт error
         assertClean(JSON.stringify(step.result), mode);
-        const { data: fragment, mcp: { page } } = payload(step.result as ToolResult) as Payload<Fragment>;   // `as`: result вызова — результат инструмента со страницей
+        const { data: fragment, mcp: { page } } = payload(step.result as ToolResult) as Paged<Fragment>;   // `as`: result вызова — результат инструмента со страницей
         const part = mode === 'items' ? fragment as readonly unknown[] : Buffer.from(fragment as string, 'base64');   // `as`: форма data следует за режимом страницы
         assert.ok(part.length > 0);
         assert.deepEqual([page.mode, page.total, page.start, page.end], [mode, total, offset, offset + part.length]);
@@ -98,7 +100,7 @@ for (const mode of ['items', 'json-bytes'] as const) {
         if (collected.length === 1) {
           assert.deepEqual((await call(READER, { mcpCursor: page.cursor })).result, step.result);
           const invalid = await call(READER, { mcpCursor: `${page.cursor}A` });
-          assert.deepEqual([invalid.result!.isError, (payload(invalid.result as ToolResult) as Payload).error.code], [true, 'cursor_invalid']);   // `!`, `as`: ответ с result — отказ ядра
+          assert.deepEqual([invalid.result!.isError, (payload(invalid.result as ToolResult) as Payload).error!.code], [true, 'cursor_invalid']);   // `!`, `as`: ответ с result — отказ ядра
         }
       }
       assert.ok(collected.length > 1);
@@ -117,8 +119,8 @@ test(`${READER}: целый кадр ровно в пределе, минус б
   const size = frameBytesOf(first.run);
   assert.ok(size > 4096);
   const exact = await invoke(contents, [`--max-frame-bytes=${size}`]);
-  assert.deepEqual([frameBytesOf(exact.run), exact.value.data, exact.value.mcp.page], [size, data, undefined]);
+  assert.deepEqual([frameBytesOf(exact.run), exact.value.data, exact.value.mcp!.page], [size, data, undefined]);
   const under = await invoke(contents, [`--max-frame-bytes=${size - 1}`]);
-  assert.deepEqual([under.frame.isError, under.value.mcp.page.mode, under.value.mcp.page.complete], [undefined, 'items', false]);
+  assert.deepEqual([under.frame.isError, under.value.mcp!.page.mode, under.value.mcp!.page.complete], [undefined, 'items', false]);
   assert.ok(frameBytesOf(under.run) < size);
 });

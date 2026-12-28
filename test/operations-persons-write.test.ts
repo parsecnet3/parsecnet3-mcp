@@ -3,15 +3,11 @@ import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { el, envelope, fault, NS, request, serialize, XSI } from './helpers/expected-xml.ts';
 import { EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, rig, s1Posts, s1Replies, stringResult, xmlReply } from './helpers/op-kit.ts';
-import type { Failure, Warning } from '../contracts/kernel.d.mts';
 import type { ExpectedNode, FieldEntry } from './helpers/expected-xml.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 
-/** Выдача вызова: ветви (успех, отказ, ошибка) читаются поимённо там, где тест их ожидает. */
-type Payload = {
-  readonly operation: string; readonly data: Readonly<Record<string, unknown>>; readonly error: Failure['error'];
-  readonly mcp: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[] };
-};
+/** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
+type Payload = Omit<CycleFrame['structuredContent'], 'data'> & { readonly operation?: string; readonly data?: Readonly<Record<string, unknown>> };
 
 const ZERO = '00000000-0000-0000-0000-000000000000';
 const ID = 'ABCDEF21-abcd-4123-8def-abcdef012345';
@@ -86,14 +82,14 @@ for (const [name, field, parent] of CASES) {
     ] : [{ ...minimal, $type: 'BaseOrgUnit' }, { ...minimal, DESC: null }];
     for (const bad of [null, [], {}, { ID }, { [parent]: ZERO }, { ...minimal, ID: 'bad' }, { ...minimal, unexpected: 'fixture' }, ...extra]) {
       const result = await kit.run(op(), { [field]: bad, sessionRef: kit.openRef() });
-      assert.deepEqual([result.isError, valueOf(result).error.code, valueOf(result).error.outcome, kit.calls.length],
+      assert.deepEqual([result.isError, valueOf(result).error!.code, valueOf(result).error!.outcome, kit.calls.length],
         [true, 'invalid_arguments', 'not_sent', 0]);
     }
     const foreign = rig({ replies: [] }).openRef();
     for (const [input, code] of [[{ ...args, sessionID: EXPLICIT_SESSION }, 'invalid_arguments'],
       [{ ...args, sessionRef: foreign }, 'ref_invalid'], [args, 'internal_session_denied']] as const) {
       const result = await kit.run(op(), input);
-      assert.deepEqual([result.isError, valueOf(result).error.code, valueOf(result).error.outcome, kit.calls.length],
+      assert.deepEqual([result.isError, valueOf(result).error!.code, valueOf(result).error!.outcome, kit.calls.length],
         [true, code, 'not_sent', 0]);
     }
     const allowed = rig({ replies: [xmlReply(name, receipt())], internalSession: 'deny' });
@@ -103,7 +99,7 @@ for (const [name, field, parent] of CASES) {
       { operation: name, data: { Result: 0, Value: VALUE }, mcp: {} }, 1]);
     allowed.clock.advance(allowed.budgets['ref-ttl'] * 1000 + 1);
     const expired = await allowed.run(op(), { ...args, sessionRef });
-    assert.deepEqual([expired.isError, valueOf(expired).error.code, valueOf(expired).error.outcome], [true, 'ref_expired', 'not_sent']);
+    assert.deepEqual([expired.isError, valueOf(expired).error!.code, valueOf(expired).error!.outcome], [true, 'ref_expired', 'not_sent']);
     assert.deepEqual(bodies(allowed), [request({ method: name, fields: [['sessionID', EXPLICIT_SESSION], ...simpleFields] })]);
   });
 
@@ -117,7 +113,7 @@ for (const [name, field, parent] of CASES) {
       const kit = rig({ replies: s1Replies('1.1', name, contents) });
       const result = await kit.run(op(), args);
       const value = valueOf(result);
-      assert.deepEqual([result.isError, value.data, value.mcp.outcome, value.mcp.close, (value.mcp.warnings ?? []).map(({ code }) => code)],
+      assert.deepEqual([result.isError, value.data, value.mcp!.outcome, value.mcp!.close, (value.mcp!.warnings ?? []).map(({ code }) => code)],
         [isError, data, outcome, 'closed', warnings]);
       assert.deepEqual(bodies(kit), s1Posts('1.1', name, simpleFields));
     }
@@ -127,7 +123,7 @@ for (const [name, field, parent] of CASES) {
     const absent = rig({ replies: s1Replies('1.1', name, '') });
     const result = await absent.run(op(), args);
     const value = valueOf(result);
-    assert.deepEqual([result.isError, value.mcp.outcome, value.mcp.dataState, value.mcp.warnings.map(({ code }) => code), 'data' in value],
+    assert.deepEqual([result.isError, value.mcp!.outcome, value.mcp!.dataState, value.mcp!.warnings!.map(({ code }) => code), 'data' in value],
       [true, 'unknown', 'absent', ['receipt_absent'], false]);
     assert.deepEqual(bodies(absent), s1Posts('1.1', name, simpleFields));
 
@@ -142,7 +138,7 @@ for (const [name, field, parent] of CASES) {
       const kit = rig({ replies: [openReply('1.1', KEYS.internal), reply, closeReply('1.1')] });
       const result = await kit.run(op(), args);
       const value = valueOf(result);
-      assert.deepEqual([result.isError, value.error.code, value.error.outcome, value.error.closeState, 'data' in value],
+      assert.deepEqual([result.isError, value.error!.code, value.error!.outcome, value.error!.closeState, 'data' in value],
         [true, code, outcome, 'closed', false]);
       assert.ok(!JSON.stringify(result).toLowerCase().includes(KEYS.internal.toLowerCase()));
       assert.deepEqual(bodies(kit), s1Posts('1.1', name, simpleFields));
@@ -164,7 +160,7 @@ for (const [name, field, parent] of CASES) {
         replies: [openReply(version, KEYS.internal), reply, close] });
       assert.equal(run.code, 0, code);
       const value = valueOf(frame);
-      assert.deepEqual([frame.isError, value.error.code, value.error.phase, value.error.outcome, value.error.closeState, 'data' in value],
+      assert.deepEqual([frame.isError, value.error!.code, value.error!.phase, value.error!.outcome, value.error!.closeState, 'data' in value],
         [true, code, 'method', 'unknown', closeState, false]);
       assert.deepEqual(bodiesOf(run), s1Posts(version, name, simpleFields), `${code}: вход, один целевой POST, попытка закрытия`);
       assert.deepEqual([run.counters.posts, run.counters.unexpected], [3, 0], code);
@@ -177,13 +173,13 @@ test('на байтовой границе кадра опускается то�
   const message = 'С'.repeat(2000); // 4000 байт: укладывается в отдельный предел служебного текста.
   const contents = stringResult(name, { result: -1, message, value: VALUE });
   const whole = await callOnce({ name, contents });
-  assert.equal(valueOf(whole.frame).data.ErrorMessage, message);
+  assert.equal(valueOf(whole.frame).data!.ErrorMessage, message);
   const size = frameBytesOf(whole.run);
   assert.ok(size > 4096);
   for (const [limit, keepText] of [[size, true], [size - 1, false]] as const) {
     const { frame, run } = await callOnce({ name, contents, argv: [`--max-frame-bytes=${limit}`] });
     const { data, mcp } = valueOf(frame);
-    assert.deepEqual([frame.isError, mcp.outcome, data, (mcp.warnings ?? []).map(({ code }) => code)],
+    assert.deepEqual([frame.isError, mcp!.outcome, data, (mcp!.warnings ?? []).map(({ code }) => code)],
       [true, 'rejected', { Result: -1, Value: VALUE, ...(keepText ? { ErrorMessage: message } : {}) },
         keepText ? [] : ['service_message_omitted']]);
     assert.ok(frameBytesOf(run) <= limit);

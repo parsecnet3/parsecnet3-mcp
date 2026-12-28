@@ -23,11 +23,13 @@ const PHOTO = 'AQID';
 type CaseSpec = readonly [args: Readonly<Record<string, string | number | boolean>>, type: string];
 /** Страница выдачи (`mcp.page`) в читаемых полях. */
 type PageInfo = { readonly mode: string; readonly total: number; readonly start: number; readonly end: number; readonly complete: boolean; readonly cursor?: string };
-/** Выдача вызова: ветви (успех, отказ, ошибка) читаются поимённо там, где тест их ожидает. */
+/** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
 type Payload<D = unknown> = {
-  readonly operation: string; readonly data: D; readonly error: Failure['error'];
-  readonly mcp: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[]; readonly page: PageInfo };
+  readonly operation?: string; readonly data?: D; readonly error?: Failure['error'];
+  readonly mcp?: { readonly close: string; readonly dataState: string; readonly outcome: string; readonly warnings: readonly Warning[]; readonly page: PageInfo };
 };
+/** Страница выдачи: успешная ветвь с `mcp.page`; форма `data` — по режиму страницы. */
+type Paged<D> = { readonly data: D; readonly mcp: { readonly page: PageInfo } };
 type InvokeOptions = { args?: unknown; contents?: string; reply?: Exclude<FixtureReply, string>; argv?: readonly string[]; responseBudgetTest?: boolean };
 /** Данные страницы: строка base64 (json-bytes) либо срез массива (items). */
 type Fragment = string | readonly unknown[];
@@ -100,7 +102,7 @@ async function invoke(name: string, { args = CASES[name]![0], contents = content
 }
 
 function assertError(result: Awaited<ReturnType<typeof invoke>>, code: string, count: number, outcome: string | null = null) {
-  assert.deepEqual([result.frame.isError, result.value.error.code, result.value.error.outcome, 'data' in result.value, result.run.posts.length],
+  assert.deepEqual([result.frame.isError, result.value.error!.code, result.value.error!.outcome, 'data' in result.value, result.run.posts.length],
     [true, code, outcome, false, count]);
 }
 
@@ -133,7 +135,7 @@ for (const [name, [args, type]] of Object.entries(CASES)) {
       assert.ok(contents.includes(marker));
       const result = await invoke(name, { contents });
       if (type === 'base') {
-        assert.deepEqual([result.frame.isError, result.value.data, result.value.mcp.warnings.map(({ code }) => code), result.run.posts.length],
+        assert.deepEqual([result.frame.isError, result.value.data, result.value.mcp!.warnings.map(({ code }) => code), result.run.posts.length],
           [undefined, { Result: 0 }, ['service_message_omitted'], 3]);
       } else {
         assertError(result, 'unsafe_output', 3);
@@ -150,13 +152,13 @@ for (const [name, [args, type]] of Object.entries(CASES)) {
     const kit = rig({ replies: [xmlReply(name, xml)] });
     const sessionRef = kit.openRef(KEY);
     const foreign = rig({ replies: [] }).openRef();
-    assert.equal(payload(await kit.run(operation, { ...args, sessionRef: foreign })).error.code, 'ref_invalid');
+    assert.equal(payload(await kit.run(operation, { ...args, sessionRef: foreign })).error!.code, 'ref_invalid');
     assert.equal(kit.calls.length, 0);
     assert.deepEqual(payload(await kit.run(operation, { ...args, sessionRef })).data, dataAndXml(name, TEXT)[0]);
     const pairs = Object.entries(args).map(([field, value]): FieldEntry => [field, Array.isArray(value) ? [] : String(value)]);
     assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), request({ method: name, fields: [['sessionID', KEY], ...pairs] }));
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
-    assert.equal(payload(await kit.run(operation, { ...args, sessionRef })).error.code, 'ref_expired');
+    assert.equal(payload(await kit.run(operation, { ...args, sessionRef })).error!.code, 'ref_expired');
     assert.equal(kit.calls.length, 1);
   });
 }
@@ -204,11 +206,11 @@ for (const name of ['GetPerson', 'GetMultiplePersons']) {
   test(`${name}: расхождение ID даёт предупреждение без данных в тексте, карточка сохраняется`, async () => {
     const args = name === 'GetPerson' ? { personID: OTHER } : { personIDs: [OTHER] };
     const { frame, value } = await invoke(name, { args });
-    assert.deepEqual([frame.isError, value.data, value.mcp.warnings.map(({ code }) => code)],
+    assert.deepEqual([frame.isError, value.data, value.mcp!.warnings.map(({ code }) => code)],
       [undefined, dataAndXml(name, TEXT)[0], ['unrequested_person']]);
-    for (const id of [ID, OTHER]) assert.ok(!JSON.stringify(value.mcp.warnings).includes(id));
+    for (const id of [ID, OTHER]) assert.ok(!JSON.stringify(value.mcp!.warnings).includes(id));
     const matching = name === 'GetPerson' ? { personID: ID.toLowerCase() } : { personIDs: [ID.toLowerCase()] };
-    assert.equal((await invoke(name, { args: matching })).value.mcp.warnings, undefined);
+    assert.equal((await invoke(name, { args: matching })).value.mcp!.warnings, undefined);
   });
 }
 
@@ -225,9 +227,9 @@ test('GetPersonExtraFieldValue: отказ с негодным или слишк
   for (const [valueXml, warning] of [[nilElement('Value'), 'service_result_omitted'], [tag('Value', 'x'.repeat(12_000)), 'frame_limit']] as const) {
     const contents = wrap(`${GET}Result`, tag('Result', -7) + tag('ErrorMessage', 'Отказ') + valueXml);
     const { frame, value, run } = await invoke(GET, { responseBudgetTest: true, contents, argv: ['--max-frame-bytes=4096'] });
-    assert.deepEqual([frame.isError, value.data, value.mcp.outcome, value.mcp.warnings.map(({ code }) => code), run.posts.length],
+    assert.deepEqual([frame.isError, value.data, value.mcp!.outcome, value.mcp!.warnings.map(({ code }) => code), run.posts.length],
       [true, { Result: -7, ErrorMessage: 'Отказ' }, 'rejected', [warning], 3]);
-    assert.equal(value.mcp.page, undefined);
+    assert.equal(value.mcp!.page, undefined);
   }
 });
 
@@ -245,18 +247,18 @@ test('ObjectResult: крупный успешный результат соби�
       assert.ok(response.bytes <= maxBytes);
       const { operation, data, mcp } = payload<string>(response.result as CycleFrame);   // `as`: result ответа tools/call имеет форму кадра результата
       assert.equal(operation, GET);
-      assert.equal(mcp.outcome, undefined);
-      assert.deepEqual([mcp.page.mode, mcp.page.start], ['json-bytes', start]);
-      const part = Buffer.from(data, 'base64');
+      assert.equal(mcp!.outcome, undefined);
+      assert.deepEqual([mcp!.page.mode, mcp!.page.start], ['json-bytes', start]);
+      const part = Buffer.from(data!, 'base64');
       fragments.push(part);
       start += part.length;
-      assert.equal(mcp.page.end, start);
-      if (mcp.page.complete) {
-        assert.deepEqual([mcp.page.cursor, mcp.page.total], [undefined, start]);
+      assert.equal(mcp!.page.end, start);
+      if (mcp!.page.complete) {
+        assert.deepEqual([mcp!.page.cursor, mcp!.page.total], [undefined, start]);
         assert.ok(fragments.length > 1);
         return JSON.parse(Buffer.concat(fragments).toString('utf8'));
       }
-      const cursorArgs = { mcpCursor: mcp.page.cursor };
+      const cursorArgs = { mcpCursor: mcp!.page.cursor };
       response = await call(GET, cursorArgs);
       assert.deepEqual((await call(GET, cursorArgs)).result, response.result);
     }
@@ -321,7 +323,7 @@ test('GetPersonExtraFieldValues: ключ во вложенном двоично
   assertValueAbsent(refused.run.stderr, LIST, lexical);
   const safe = await invoke(LIST, { contents: wrap(`${LIST}Result`, safeRow.repeat(503) + last.replace(lexical, 'AQID')),
     responseBudgetTest: true, argv: ['--max-frame-bytes=8192'] });
-  assert.deepEqual([safe.frame.isError, safe.value.mcp.page.mode, safe.value.mcp.page.total, safe.run.posts.length], [undefined, 'items', 504, 3]);
+  assert.deepEqual([safe.frame.isError, safe.value.mcp!.page.mode, safe.value.mcp!.page.total, safe.run.posts.length], [undefined, 'items', 504, 3]);
 });
 
 test('Дополнительные поля: пустая лексика и отсутствие различаются; whitespace у производного типа', async () => {
@@ -355,9 +357,9 @@ for (const [name, [args, type]] of Object.entries(CASES)) {
     assert.deepEqual(whole.value.data, data);
     const exact = frameBytesOf(whole.run);
     const fit = await invoke(name, { responseBudgetTest: true, contents, argv: [`--max-frame-bytes=${exact}`] });
-    assert.deepEqual([frameBytesOf(fit.run), fit.value.data, fit.value.mcp.page], [exact, data, undefined]);
+    assert.deepEqual([frameBytesOf(fit.run), fit.value.data, fit.value.mcp!.page], [exact, data, undefined]);
     const under = await invoke(name, { responseBudgetTest: true, contents, argv: [`--max-frame-bytes=${exact - 1}`] });
-    assert.equal(under.value.mcp.page.mode, single ? 'json-bytes' : 'items');
+    assert.equal(under.value.mcp!.page.mode, single ? 'json-bytes' : 'items');
     const maxBytes = 8192;
     const run = await withServer({ responseBudgetTest: true, argv: [...S1_ARGV, `--allow-rule=name:${name}`, `--max-frame-bytes=${maxBytes}`],
       replies: s1Replies('1.1', name, contents, KEY) }, async ({ call }) => {
@@ -365,12 +367,12 @@ for (const [name, [args, type]] of Object.entries(CASES)) {
       const fragments = [];
       let start = 0;
       for (;;) {
-        const { data: fragment, mcp: { page } } = payload<Fragment>(response.result as CycleFrame);
+        const { data: fragment, mcp: { page } } = payload<Fragment>(response.result as CycleFrame) as Paged<Fragment>;
         assert.deepEqual([response.result!.isError, page.mode, page.start], [undefined, single ? 'json-bytes' : 'items', start]);
         assert.ok(response.bytes <= maxBytes);
         const part = single ? Buffer.from(fragment as string, 'base64') : fragment;   // `as`: у single страница — строка base64
         fragments.push(part);
-        start += part.length;
+        start += part!.length;
         assert.equal(page.end, start);
         if (page.complete) {
           assert.deepEqual([page.cursor, page.total], [undefined, start]);
@@ -397,7 +399,7 @@ test('GetMultiplePersons: крупная отдельная карточка п�
     let response = await call(name);
     const parts = [];
     for (let count = 0; count < 32; count += 1) {
-      const { data, mcp: { page } } = payload<string>(response.result as CycleFrame);
+      const { data, mcp: { page } } = payload<string>(response.result as CycleFrame) as Paged<string>;
       assert.equal(page.mode, 'json-bytes');
       assert.ok(response.bytes <= 8192);
       parts.push(Buffer.from(data, 'base64'));

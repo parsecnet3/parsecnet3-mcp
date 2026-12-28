@@ -5,7 +5,7 @@
 // У ошибки инструмента `data` входит в поиск. Справочники называют: значения «могут сохраниться в истории чата и журналах хоста — зависит от хоста».
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, openReply, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, openReply, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import { escapeText, fault } from './helpers/expected-xml.ts';
 import { assertDiagnosticsAbsent, assertExact, assertValueAbsent, inProcess } from './helpers/leak-needles.ts';
@@ -87,7 +87,7 @@ test('GUID запроса: у КАЖДОГО из 17 сценариев и ка�
     ];
     for (const [label, extra, expect] of scenarios) {
       const { args = op.args, ...rest } = extra;
-      const result = await callOnce({ name: op.name, args, ...rest });
+      const result = await callOnceRaw({ name: op.name, args, ...rest });
       const text = `${op.name} ${label}`;
       assertExact(text, result, expect);
       for (const secret of op.secrets) assertDiagnosticsAbsent(result, text, secret);
@@ -178,7 +178,7 @@ test('GetAnyData: у КАЖДОГО из 17 сценариев сначала т
   ];
   for (const [label, extra, expect, secrets] of scenarios) {
     const { args = { data: DATA_SECRET }, ...rest } = extra;
-    const result = await callOnce({ name, args, ...rest });
+    const result = await callOnceRaw({ name, args, ...rest });
     const text = `${name} ${label}`;
     assertExact(text, result, expect);
     for (const secret of secrets) assertDiagnosticsAbsent(result, text, secret);

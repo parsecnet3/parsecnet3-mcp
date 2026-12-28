@@ -7,7 +7,7 @@
 // Ожидаемые данные строятся из исходных лексических значений независимо от кода; службы нет, макет на loopback.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { S1_ARGV, callOnceFrame as callOnce, frameBytesOf, identifierFields, nilElement, plainIdentifierFields, recordXml, s1Replies, stringResult, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnce as callOnceRaw, callOnceFrame as callOnce, frameBytesOf, identifierFields, nilElement, plainIdentifierFields, recordXml, s1Replies, stringResult, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import type { RpcMessage } from './helpers/integ-run.ts';
 import type { ServerApi, XmlField } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
@@ -286,7 +286,7 @@ test('--max-input-bytes — строка запроса ровно в преде
   const contents = stringResult('GetCardCodeFromUID', { result: 0, value: 'x' });
   const exact = await callOnce({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
 });

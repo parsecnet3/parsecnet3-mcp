@@ -13,8 +13,8 @@ import { REGISTRY } from '../src/registry.ts';
 const REFLECTED_KEY = KEY.toUpperCase();
 const WARNING = { code: 'response_id_mismatch', message: 'Идентификатор в ответе службы отличается от запрошенного.' };
 
-/** Поля ветвей выдачи вместе: успех читает `operation`/`data`/`mcp`, отказ — `error`; какая ветвь, задаёт сценарий теста. */
-type Out = Present & Failure;
+/** Ветви выдачи взаимоисключающи (успех — `operation`/`data`/`mcp`, отказ — `error`), поэтому все поля необязательны и читаются через `!` в ожидаемой ветви. */
+type Out = Partial<Present> & Partial<Failure>;
 /** Запись позиции словаря и запись с идентификатором. */
 type Row = Exclude<Extract<(typeof CASES)[CaseName], { element: string }>['data'][number], string | null>;
 type Identified = { readonly ID: string };
@@ -56,7 +56,7 @@ for (const name of METHODS) {
       ['soap_fault', { reply: { status: 500, body: faultBody } }],
     ] as const) {
       const { frame, value, posts } = await invoke(name, options);
-      assert.deepEqual([frame.isError, value.error.code, value.error.phase, value.error.outcome, value.error.closeState, 'data' in value, posts.length],
+      assert.deepEqual([frame.isError, value.error!.code, value.error!.phase, value.error!.outcome, value.error!.closeState, 'data' in value, posts.length],
         [true, code, 'method', null, 'closed', false, 3]);
     }
   });
@@ -91,17 +91,17 @@ for (const name of METHODS) {
     for (const [bad, code] of [[{ ...args, sessionRef: alien }, 'ref_invalid'], [{ ...args, sessionID: KEY }, 'invalid_arguments']] as const) {
       const frame = await kit.run(opOf(name), bad);
       // `as`: отказ исполнителя — ветвь Failure (общая форма: Out; так же для всех `.error`/`.data` через payload ниже).
-      assert.deepEqual([frame.isError, (payload(frame) as Out).error.code, kit.calls.length], [true, code, 0]);
+      assert.deepEqual([frame.isError, (payload(frame) as Out).error!.code, kit.calls.length], [true, code, 0]);
       assertClean(JSON.stringify(frame), name);
     }
     const frame = await kit.run(opOf(name), { ...args, sessionRef });
     assert.deepEqual([frame.isError, payload(frame)], [undefined, { operation: name, data, mcp: {} }]);
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
-    assert.equal((payload(await kit.run(opOf(name), { ...args, sessionRef })) as Out).error.code, 'ref_expired');
+    assert.equal((payload(await kit.run(opOf(name), { ...args, sessionRef })) as Out).error!.code, 'ref_expired');
     assert.deepEqual(kit.calls.map(({ request: post }) => new TextDecoder().decode(post.body)),
       [GOLDEN[name].bodies['1.1'].replace(GOLDEN[name].typedInput.sessionID, KEY)]);
     const denied = rig({ internalSession: 'deny', replies: [] });
-    assert.equal((payload(await denied.run(opOf(name), args)) as Out).error.code, 'internal_session_denied');
+    assert.equal((payload(await denied.run(opOf(name), args)) as Out).error!.code, 'internal_session_denied');
     assert.equal(denied.calls.length, 0);
   });
 
@@ -116,7 +116,7 @@ for (const name of METHODS) {
       const contents = contentsOf(name, reflected);
       assert.ok(contents.includes(marker));
       const reply = await invoke(name, { contents });
-      assert.deepEqual([reply.frame.isError, reply.value.error.code, reply.value.error.phase, 'data' in reply.value, reply.posts.length],
+      assert.deepEqual([reply.frame.isError, reply.value.error!.code, reply.value.error!.phase, 'data' in reply.value, reply.posts.length],
         [true, 'unsafe_output', 'deliver', false, 3]);
     }
   });
@@ -135,7 +135,7 @@ for (const name of METHODS) {
     const refused = await callOnce({ name, args, replies: [xmlReply('OpenSession', source)] });
     assert.equal(refused.run.code, 0, refused.run.stderr);
     const { error } = payload(refused.frame as ToolResult) as Out;
-    assert.deepEqual([refused.frame.isError, error.code, error.phase, error.outcome, error.closeState, refused.run.posts.length],
+    assert.deepEqual([refused.frame.isError, error!.code, error!.phase, error!.outcome, error!.closeState, refused.run.posts.length],
       [true, 'internal_session_denied', 'open', null, 'not_attempted', 1]);
     assertClean(refused.run.stdout, name);
     assertClean(refused.run.stderr, name);
@@ -152,7 +152,7 @@ test('GetPersonsDeletedAfter: GUID выдаётся в data; из SOAP Fault н�
   assert.equal(body.split(DELETED_GUID).length - 1, 2, 'GUID присутствует в причине и деталях исходного Fault');
   const refused = await invoke(name, { reply: { status: 500, body } });
   const { error } = refused.value;
-  assert.deepEqual([refused.frame.isError, error.code, error.phase, error.outcome, error.closeState, 'data' in refused.value, refused.posts.length],
+  assert.deepEqual([refused.frame.isError, error!.code, error!.phase, error!.outcome, error!.closeState, 'data' in refused.value, refused.posts.length],
     [true, 'soap_fault', 'method', null, 'closed', false, 3]);
   assertKeyAbsent(JSON.stringify(refused.frame), 'обе копии ответа на Fault', DELETED_GUID);
   assertKeyDiagnosticsAbsent(refused, 'диагностика после Fault', DELETED_GUID);
@@ -161,12 +161,12 @@ test('GetPersonsDeletedAfter: GUID выдаётся в data; из SOAP Fault н�
 for (const [name, arg] of [['GetTerritory', 'territoryID'], ['GetOrgUnit', 'orgUnitID']] as const) {
   test(`${name}: несовпадение ID предупреждает без подмены ответа; регистр GUID не считается расхождением`, async () => {
     const changed = await invoke(name, { args: { [arg]: ZERO } });
-    assert.deepEqual([changed.frame.isError, changed.value.data, changed.value.mcp.warnings, changed.posts.length],
+    assert.deepEqual([changed.frame.isError, changed.value.data, changed.value.mcp!.warnings, changed.posts.length],
       [undefined, CASES[name].data, [WARNING], 3]);
     const lower = '00000000-0000-4000-8000-0000000000ab';
     const actual = { ...(CASES[name].data as Row), ID: lower.toUpperCase() };   // `as`: у GetTerritory/GetOrgUnit data — одиночная запись
     const same = await invoke(name, { args: { [arg]: lower }, contents: contentsOf(name, actual) });
-    assert.deepEqual([same.frame.isError, same.value.data, same.value.mcp.warnings, same.posts.length], [undefined, actual, undefined, 3]);
+    assert.deepEqual([same.frame.isError, same.value.data, same.value.mcp!.warnings, same.posts.length], [undefined, actual, undefined, 3]);
   });
 }
 
@@ -192,7 +192,7 @@ for (const name of ['GetPersonExtraFieldTemplates', 'GetVisitorExtraFieldTemplat
     const out = await invoke(name, { contents });
     assert.deepEqual([out.frame.isError, out.value.data, out.posts.length], [undefined, expected, 3]);
     const invalid = await invoke(name, { contents: contents.replace(withEmpty.TYPE, 'dayTimeDuration') });
-    assert.deepEqual([invalid.frame.isError, invalid.value.error.code, invalid.posts.length], [true, 'xml_invalid', 3]);
+    assert.deepEqual([invalid.frame.isError, invalid.value.error!.code, invalid.posts.length], [true, 'xml_invalid', 3]);
   });
 }
 
@@ -215,7 +215,7 @@ for (const [name, bad] of [
     const kit = rig({ replies: [] });
     for (const args of [bad, {}]) {
       const frame = await kit.run(opOf(name), args);
-      assert.deepEqual([frame.isError, (payload(frame) as Out).error.code, kit.calls.length], [true, 'invalid_arguments', 0]);
+      assert.deepEqual([frame.isError, (payload(frame) as Out).error!.code, kit.calls.length], [true, 'invalid_arguments', 0]);
     }
   });
 }

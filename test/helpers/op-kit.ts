@@ -94,10 +94,11 @@ export async function callOnce({ name, args = {}, contents = '', replies, versio
   // `as`: `result` ответа `tools/call` по форме — CycleFrame (RpcResult описывает и `tools/list`); кадра нет, если запрос отвергнут ошибкой JSON-RPC до вызова.
   return { run, frame: resultOf(run) as CycleFrame | undefined };
 }
-/** `callOnce` для сценариев, которые читают кадр результата сразу: без кадра (ошибка JSON-RPC) чтение полей падало TypeError и раньше. Сценарии, проверяющие отсутствие кадра, берут `callOnce`. */
+/** `callOnce` для сценариев, которые читают кадр результата сразу: без кадра (ошибка JSON-RPC) это явный TypeError. Сценарии, проверяющие отсутствие кадра, берут `callOnce` (в тестах — `callOnce as callOnceRaw`). */
 export async function callOnceFrame(options: CallOnceOptions): Promise<{ run: FixtureRun; frame: CycleFrame }> {
   const { run, frame } = await callOnce(options);
-  return { run, frame: frame! };   // `!`: кадр обязателен для читающих его сценариев; иначе TypeError при чтении, как и раньше
+  if (frame === undefined) throw new TypeError('callOnceFrame: frame is absent (the request got no tools/call result); use callOnce when the scenario expects no frame');
+  return { run, frame };
 }
 
 /**

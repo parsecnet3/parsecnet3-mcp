@@ -18,8 +18,8 @@ const CASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 };
 const row = (type: string, xml = '') => `<BaseObject ${XSI} i:type="${type}">${xml}</BaseObject>`;
 const empty = '<BaseObject/>';
-/** Выдача вызова: ветви (успех, ошибка) читаются поимённо там, где тест их ожидает. */
-type Content = { readonly data: unknown; readonly error: Failure['error'] };
+/** Выдача вызова: ветви (успех, отказ, ошибка) взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны и читаются через `!` там, где тест ожидает ветвь. */
+type Content = { readonly data?: unknown; readonly error?: Failure['error'] };
 const valueOf = (frame: Pick<CycleFrame, 'content'> & { readonly structuredContent: object }) => {
   assert.deepEqual(frame.content.map(({ type }) => type), ['text']);
   assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
@@ -70,7 +70,7 @@ for (const [name, args] of Object.entries(CASES)) {
       [{ ...args, sessionID: ID }, 'invalid_arguments'], [{ ...wrongOrg, sessionRef }, 'invalid_arguments'],
     ] as const) {
       const frame = await kit.run(op, input);
-      assert.deepEqual([frame.isError, valueOf(frame).error.code, kit.calls.length], [true, code, 0]);
+      assert.deepEqual([frame.isError, valueOf(frame).error!.code, kit.calls.length], [true, code, 0]);
     }
   });
 
@@ -95,7 +95,7 @@ for (const [name, args] of Object.entries(CASES)) {
       [{ status: 500, body: fault({ text: CREDENTIALS.password }) }, 'soap_fault']] as const) {
       const { frame, run } = await callOnce({ name, args, replies: [open, reply, close] });
       const { error } = valueOf(frame);
-      assert.deepEqual([frame.isError, error.code, error.phase, error.closeState, error.outcome, run.posts.length],
+      assert.deepEqual([frame.isError, error!.code, error!.phase, error!.closeState, error!.outcome, run.posts.length],
         [true, code, 'method', 'closed', null, 3]);
       assert.ok(!run.stdout.includes(CREDENTIALS.password) && !run.stderr.includes(CREDENTIALS.password));
     }

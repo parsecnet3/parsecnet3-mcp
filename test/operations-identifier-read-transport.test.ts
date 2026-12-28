@@ -123,7 +123,7 @@ test('--service-messages=hide: у StringResult-операций ErrorMessage н�
 // ───────────── ссылка сеанса: один POST ─────────────
 
 // `as`: ветвь выдачи известна по сценарию — mcp у успеха, error у отказа ядра; поле чужой ветви тест не читает
-const frameOf = (result: ToolResult) => result.structuredContent as { readonly mcp: Mcp; readonly error: Failure['error'] };
+const frameOf = (result: ToolResult) => result.structuredContent as { readonly mcp?: Mcp; readonly error?: Failure['error'] };
 for (const version of ['1.1', '1.2'] as const) {
   test(`SOAP ${version}: sessionRef — ровно один POST метода с ключом сеанса на месте sessionID, внутренний вход и закрытие не вызываются, ключ в выдаче нет; шесть операций`, async () => {
     for (const { name, args, fields, ok } of OPS) {
@@ -134,7 +134,7 @@ for (const version of ['1.1', '1.2'] as const) {
       assert.equal(kit.calls.length, 1, `${name}: один POST`);
       assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), xmlRequest({ version, method: name, fields: [['sessionID', EXPLICIT_SESSION], ...fields] }), `${name}: тело`);
       assert.deepEqual(kit.calls.map((call) => call.options.phase), ['method']);
-      assert.equal(frameOf(result).mcp.close, undefined, 'внутреннего цикла не было — поля close нет');
+      assert.equal(frameOf(result).mcp!.close, undefined, 'внутреннего цикла не было — поля close нет');
       assert.ok(!JSON.stringify(result).includes(EXPLICIT_SESSION), 'ключ сеанса не выдаётся');
     }
   });
@@ -145,14 +145,14 @@ test('sessionRef: чужая (никогда не выдававшаяся) и �
     const op = REGISTRY.find((entry) => entry.name === name)!.operation!;
     const kit = rig({ replies: [xmlReply(name, '')] });
     const foreign = await kit.run(op, { ...args, sessionRef: 'ref_чужая' });
-    assert.deepEqual([foreign.isError, frameOf(foreign).error.code, frameOf(foreign).error.closeState], [true, 'ref_invalid', 'not_attempted'], name);
+    assert.deepEqual([foreign.isError, frameOf(foreign).error!.code, frameOf(foreign).error!.closeState], [true, 'ref_invalid', 'not_attempted'], name);
     const live = kit.openRef();
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
     const expired = await kit.run(op, { ...args, sessionRef: live });
-    assert.equal(frameOf(expired).error.code, 'ref_expired', name);
+    assert.equal(frameOf(expired).error!.code, 'ref_expired', name);
     assert.equal(kit.calls.length, 0, `${name}: ни одного POST (в том числе внутреннего входа)`);
     const denied = rig({ internalSession: 'deny', replies: [] });
-    assert.equal(frameOf(await denied.run(op, args)).error.code, 'internal_session_denied', name);
+    assert.equal(frameOf(await denied.run(op, args)).error!.code, 'internal_session_denied', name);
     assert.equal(denied.calls.length, 0);
   }
 });

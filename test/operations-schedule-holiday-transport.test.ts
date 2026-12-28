@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AbsentReceiptBranch, Failure, JsonObject, Present, SoapVersion, Warning } from '../contracts/kernel.d.mts';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { FixtureRun, KernelRun } from './helpers/integ-run.ts';
@@ -275,7 +275,7 @@ test('--max-input-bytes — строка запроса записи ровно 
   const contents = receipt('SetHolidays', { result: 0 });
   const exact = await callOnce({ name: 'SetHolidays', args, contents, argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'SetHolidays', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'SetHolidays', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
 });

@@ -7,7 +7,7 @@
 //  • --service-messages=hide на массивах ничего не меняет (поля ErrorMessage у результата нет).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
@@ -291,7 +291,7 @@ test('GetHardwareState: длинный territoryIDs выше пределов �
   const limit = await callOnce({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-soap-request=1024'] });
   const error = errorOf(limit.frame);
   assert.deepEqual([limit.frame.isError, error.code, error.phase, error.outcome, limit.run.posts.length, limit.run.counters.tcp], [true, 'soap_request_limit', 'validate', null, 0, 0], 'граница запроса пересечена по-настоящему');
-  const input = await callOnce({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-input-bytes=1024'] });
+  const input = await callOnceRaw({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-input-bytes=1024'] });
   assert.equal(input.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true, 'ошибка JSON-RPC -32600');
   assert.deepEqual([input.frame, input.run.posts.length, input.run.counters.tcp], [undefined, 0, 0], 'результата инструмента нет, сети нет');
   for (const result of [limit, input]) for (const id of [ids[0]!, ids.at(-1)!]) {   // `!`: во входе 100 идентификаторов

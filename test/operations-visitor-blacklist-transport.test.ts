@@ -7,7 +7,7 @@
 //  • ссылка сеанса `sessionRef` (настоящие модули ядра с Post-двойником): один POST с ключом на месте sessionID, чужая и просроченная ссылка — отказ до сети с исходом not_sent.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import type { Json, JsonObject, SoapVersion } from '../contracts/kernel.d.mts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
@@ -261,7 +261,7 @@ test('--max-input-bytes — строка запроса записи ровно 
   const contents = receipt('SaveVisitorRequest', { result: 0 });
   const exact = await callOnce({ name: 'SaveVisitorRequest', args, contents, argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'SaveVisitorRequest', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'SaveVisitorRequest', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
 });

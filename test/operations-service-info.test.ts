@@ -29,8 +29,8 @@ const opOf = (name: string) => {
   return op;
 };
 
-/** Общая форма выдачи: данные или отказ; тесты читают только поля, которые есть в проверяемой ветви (иначе TypeError, как и раньше). */
-type Out = { readonly operation: string; readonly data: Json; readonly mcp: { readonly close?: string; readonly outcome?: string; readonly dataState?: string; readonly warnings: readonly { readonly code: string }[]; readonly page?: Page }; readonly error: Failure['error'] };
+/** Общая форма выдачи: данные, отказ и ошибка взаимоисключающи, поэтому `data`, `mcp` и `error` необязательны; тесты читают их через `!` только в проверяемой ветви (иначе TypeError, как и раньше). */
+type Out = CycleFrame['structuredContent'] & { readonly operation?: string };
 /** Страница локальной пагинации: `data` — массив (items) или строка (json-bytes, base64). */
 type Paged = { readonly data: readonly Json[] | string; readonly mcp: { readonly page: Page } };
 function payload(frame: { readonly content: readonly { readonly type: string; readonly text: string }[]; readonly structuredContent: object }): Out {
@@ -74,16 +74,16 @@ for (const [name, { data, args, s1 }] of Object.entries(CASES) as [CaseName, Cas
   test(`${name}: пропуск результата, недопустимый nil, SOAP Fault и неверный вход`, async () => {
     const count = s1 ? 3 : 1;
     const absent = await invoke(name, { contents: '' });
-    assert.deepEqual([absent.frame.isError, absent.value.mcp.dataState, 'data' in absent.value, absent.posts.length], [undefined, 'absent', false, count]);
+    assert.deepEqual([absent.frame.isError, absent.value.mcp!.dataState, 'data' in absent.value, absent.posts.length], [undefined, 'absent', false, count]);
     const nil = await invoke(name, { contents: nilElement(`${name}Result`) });
-    assert.deepEqual([nil.frame.isError, nil.value.error.code, nil.value.error.outcome, nil.posts.length], [true, 'bad_receipt', null, count]);
+    assert.deepEqual([nil.frame.isError, nil.value.error!.code, nil.value.error!.outcome, nil.posts.length], [true, 'bad_receipt', null, count]);
     const failed = await invoke(name, { reply: { status: 500, body: fault({ text: KEYS.internal, detail: CREDENTIALS.password }) } });
-    assert.deepEqual([failed.frame.isError, failed.value.error.code, failed.value.error.outcome, failed.posts.length], [true, 'soap_fault', null, count]);
+    assert.deepEqual([failed.frame.isError, failed.value.error!.code, failed.value.error!.outcome, failed.posts.length], [true, 'soap_fault', null, count]);
     const lost = await invoke(name, { reply: { destroy: true } });
-    assert.deepEqual([lost.frame.isError, lost.value.error.code, lost.value.error.outcome, lost.value.error.closeState, lost.posts.length],
+    assert.deepEqual([lost.frame.isError, lost.value.error!.code, lost.value.error!.outcome, lost.value.error!.closeState, lost.posts.length],
       [true, 'transport_failed', null, s1 ? 'closed' : 'not_attempted', count]);
     const invalid = await invoke(name, { args: { ...args, [s1 ? 'sessionID' : 'sessionRef']: KEYS.internal } });
-    assert.deepEqual([invalid.frame.isError, invalid.value.error.code, invalid.value.error.outcome, invalid.posts.length], [true, 'invalid_arguments', null, 0]);
+    assert.deepEqual([invalid.frame.isError, invalid.value.error!.code, invalid.value.error!.outcome, invalid.posts.length], [true, 'invalid_arguments', null, 0]);
   });
 }
 
@@ -107,7 +107,7 @@ for (const name of ['CheckRole', 'EventsSubscribeCheck'] as const) {
     const inner = tag('Result', ' -007 ') + tag('ErrorMessage', escapeText(expected.ErrorMessage)) + tag('Value', SUBSCRIPTION);
     const contents = `<${name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="GuidResult">${inner}</${name}Result>`;
     const refused = await invoke(name, { contents });
-    assert.deepEqual([refused.frame.isError, refused.value.mcp.outcome, refused.value.data, refused.posts.length], [true, 'rejected', expected, 3]);
+    assert.deepEqual([refused.frame.isError, refused.value.mcp!.outcome, refused.value.data, refused.posts.length], [true, 'rejected', expected, 3]);
   });
 
   test(`${name}: ссылка сеанса — один целевой POST, недействительная ссылка не запускает вход`, async () => {
@@ -116,7 +116,7 @@ for (const name of ['CheckRole', 'EventsSubscribeCheck'] as const) {
     const sessionRef = kit.openRef(KEYS.internal);
     const otherProcessRef = rig({ replies: [] }).openRef();
     const bad = payload(await kit.run(op, { ...CASES[name].args, sessionRef: otherProcessRef }));
-    assert.equal(bad.error.code, 'ref_invalid');
+    assert.equal(bad.error!.code, 'ref_invalid');
     assert.equal(kit.calls.length, 0);
     const ok = payload(await kit.run(op, { ...CASES[name].args, sessionRef }));
     assert.deepEqual(ok.data, CASES[name].data);
@@ -124,32 +124,32 @@ for (const name of ['CheckRole', 'EventsSubscribeCheck'] as const) {
     const expected = request({ method: name, fields: [['sessionID', KEYS.internal], ...Object.entries(CASES[name].args)] });
     assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), expected);   // `!`: был один POST
     const denied = rig({ internalSession: 'deny', replies: [] });
-    assert.equal(payload(await denied.run(op, CASES[name].args)).error.code, 'internal_session_denied');
+    assert.equal(payload(await denied.run(op, CASES[name].args)).error!.code, 'internal_session_denied');
     assert.equal(denied.calls.length, 0);
   });
 
   test(`${name}: эхо ключа/реквизитов в ErrorMessage удаляется, отказ службы сохраняется`, async () => {
     for (const secret of [KEYS.internal, CREDENTIALS.username, CREDENTIALS.password]) {
       const { frame, value, posts } = await invoke(name, { contents: dataXml(name, tag('Result', -1) + tag('ErrorMessage', secret)) });
-      assert.deepEqual([frame.isError, value.mcp.outcome, value.data, posts.length], [true, 'rejected', { Result: -1 }, 3]);
-      assert.ok(value.mcp.warnings.some(({ code }) => code === 'service_message_omitted'));
+      assert.deepEqual([frame.isError, value.mcp!.outcome, value.data, posts.length], [true, 'rejected', { Result: -1 }, 3]);
+      assert.ok(value.mcp!.warnings!.some(({ code }) => code === 'service_message_omitted'));
     }
   });
 
   test(`${name}: поле наследника, не читаемое после положительного Result; ошибка внутреннего входа не отправляет метод`, async () => {
     const contents = `<${name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="GuidResult"><Result>0</Result><Value>не GUID</Value></${name}Result>`;
     const result = await invoke(name, { contents });
-    assert.deepEqual([result.frame.isError, result.value.error.code, result.value.error.outcome, result.value.error.closeState, result.posts.length],
+    assert.deepEqual([result.frame.isError, result.value.error!.code, result.value.error!.outcome, result.value.error!.closeState, result.posts.length],
       [true, 'xml_invalid', null, 'closed', 3]);
     const opened = await callOnce({ name, args: CASES[name].args, replies: [xmlReply('OpenSession', '<OpenSessionResult><Result>-1</Result></OpenSessionResult>')] });
     assertClean(opened.run.stdout + opened.run.stderr, name);
     const rejected = payload(opened.frame).error;
-    assert.deepEqual([rejected.code, rejected.phase, rejected.outcome, rejected.closeState, opened.run.posts.length],
+    assert.deepEqual([rejected!.code, rejected!.phase, rejected!.outcome, rejected!.closeState, opened.run.posts.length],
       ['internal_session_denied', 'open', null, 'not_attempted', 1]);
     const unclosed = await callOnce({ name, args: CASES[name].args, replies: [openReply('1.1'), xmlReply(name, dataXml(name, CASES[name].xml)), { destroy: true }] });
     assertClean(unclosed.run.stdout + unclosed.run.stderr, name);
     const value = payload(unclosed.frame);
-    assert.deepEqual([unclosed.frame.isError, value.data, value.mcp.close, unclosed.run.posts.length],
+    assert.deepEqual([unclosed.frame.isError, value.data, value.mcp!.close, unclosed.run.posts.length],
       [undefined, CASES[name].data, 'unconfirmed', 3]);
   });
 }
@@ -161,7 +161,7 @@ test('CheckRole: пропуск, пустая строка и nil различа
     assert.equal(result.posts[1]!.text, s1Posts('1.1', 'CheckRole', Object.entries(args))[1]);
   }
   const nil = await invoke('CheckRole', { args: { roleName: null } });
-  assert.deepEqual([nil.value.error.code, nil.posts.length], ['invalid_arguments', 0]);
+  assert.deepEqual([nil.value.error!.code, nil.posts.length], ['invalid_arguments', 0]);
   const roleName = 'R'.repeat(257);
   const kit = rig({ internalSession: 'deny', replies: [xmlReply('CheckRole', dataXml('CheckRole', '<Result>0</Result>'))] });
   assert.deepEqual(payload(await kit.run(opOf('CheckRole'), { roleName, sessionRef: kit.openRef(KEYS.internal) })).data, { Result: 0 });
@@ -173,7 +173,7 @@ test('CheckRole: пропуск, пустая строка и nil различа
 test('EventsSubscribeCheck: пропуск, пустая строка и nil обязательного GUID отклоняются до сети', async () => {
   for (const args of [{}, { subscriptionID: '' }, { subscriptionID: null }]) {
     const result = await invoke('EventsSubscribeCheck', { args });
-    assert.deepEqual([result.value.error.code, result.posts.length], ['invalid_arguments', 0]);
+    assert.deepEqual([result.value.error!.code, result.posts.length], ['invalid_arguments', 0]);
   }
 });
 
@@ -215,10 +215,10 @@ test('GetDomains: точная граница кадра, запасной json-
   const complete = await invoke(name, { contents });
   const exact = frameBytesOf(complete.run);
   const atLimit = await invoke(name, { responseBudgetTest: true, contents, flags: [`--max-frame-bytes=${exact}`] });
-  assert.deepEqual([frameBytesOf(atLimit.run), atLimit.value.data, atLimit.value.mcp.page], [exact, records, undefined]);
+  assert.deepEqual([frameBytesOf(atLimit.run), atLimit.value.data, atLimit.value.mcp!.page], [exact, records, undefined]);
   const underLimit = await invoke(name, { responseBudgetTest: true, contents, flags: [`--max-frame-bytes=${exact - 1}`] });
   assert.ok(frameBytesOf(underLimit.run) < exact);
-  assert.ok(underLimit.value.mcp.page, 'одного байта не хватило для полного результата');
+  assert.ok(underLimit.value.mcp!.page, 'одного байта не хватило для полного результата');
 
   const maxBytes = 8192;
   const result = await withServer({ responseBudgetTest: true, argv: [...S0, `--allow-rule=name:${name}`, `--max-frame-bytes=${maxBytes}`], replies: [xmlReply(name, contents)] }, async ({ call }) => {
@@ -244,5 +244,5 @@ test('GetDomains: ошибка в поздней записи не выдаёт 
   const name = 'GetDomains';
   const records = domainXml(DOMAIN).repeat(502) + '<Domain><IS_SYSTEM>true</IS_SYSTEM></Domain>';
   const { frame, value, posts } = await invoke(name, { responseBudgetTest: true, contents: dataXml(name, records), flags: ['--max-frame-bytes=8192'] });
-  assert.deepEqual([frame.isError, value.error.code, value.error.outcome, 'data' in value, value.mcp, posts.length], [true, 'xml_invalid', null, false, undefined, 1]);
+  assert.deepEqual([frame.isError, value.error!.code, value.error!.outcome, 'data' in value, value.mcp, posts.length], [true, 'xml_invalid', null, false, undefined, 1]);
 });
