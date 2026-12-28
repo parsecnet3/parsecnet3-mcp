@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetHardwareState and GetHardwareStateResponse, types BaseObject, ArrayOfGuid, ArrayOfHardwareState, HardwareState, guid; reference docs/en/reference/GetHardwareState.md and docs/ru/reference/GetHardwareState.md.
 // territoryIDs — ArrayOfGuid (порядок и повторы сохраняются; пропуск ≠ []), массив не усекается и не дробится; результат — массив БЕЗ поля Result (resultPolicy value). Состояние не подтверждает выполнение команды. Значения не логируются.
 
-import { S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetHardwareState',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetHardwareState', [SESSION_ID, field('territoryIDs', q('ArrayOfGuid'), { min: 0 })], q('ArrayOfHardwareState')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

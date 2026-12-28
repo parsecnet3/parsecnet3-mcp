@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GenerateAdvancedParsecQRCode and GenerateAdvancedParsecQRCodeResponse, types BaseObject, BaseResult, StringResult, QRAdvancedData, ArrayOfShort, guid; reference docs/en/reference/GenerateAdvancedParsecQRCode.md and docs/ru/reference/GenerateAdvancedParsecQRCode.md.
 // qrData необязателен (minOccurs=0); внутри TimeFrom и TimeTo обязательны, но nillable (null → xsi:nil), Groups необязателен (пропуск ≠ []), CardID — xs:unsignedInt. Value — реквизит доступа: MCP не пишет его в stderr, журналы и ошибки. changesData:null.
 
-import { S1_CREDENTIAL, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_CREDENTIAL, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GenerateAdvancedParsecQRCode',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GenerateAdvancedParsecQRCode', [SESSION_ID, field('qrData', q('QRAdvancedData'), { min: 0 })], q('StringResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

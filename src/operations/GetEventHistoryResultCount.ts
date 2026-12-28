@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetEventHistoryResultCount and GetEventHistoryResultCountResponse, types guid; reference docs/en/reference/GetEventHistoryResultCount.md and docs/ru/reference/GetEventHistoryResultCount.md.
 // Ссылка отчёта `reportRef` — дочерняя к `sessionRef`; пропуск результата — ошибка разбора (xml_invalid), xsi:nil — bad_receipt (результат обязателен), отказ службы приходит только SOAP Fault.
 
-import { INT, REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, field, record } from './declare.ts';
+import { type Declaration, INT, REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, field, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetEventHistoryResultCount',
@@ -18,4 +18,4 @@ export const declaration = Object.freeze({
   projection: Object.freeze({ result: 'GetEventHistoryResultCountResult', replace: Object.freeze([]) }),
   resultPolicy: 'value',
   paging: 'none',
-});
+} satisfies Declaration);

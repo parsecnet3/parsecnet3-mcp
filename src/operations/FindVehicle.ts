@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements FindVehicle and FindVehicleResponse, types BaseObject, BasePerson, Person, ArrayOfPerson, guid; reference docs/en/reference/FindVehicle.md and docs/ru/reference/FindVehicle.md.
 // Несмотря на имя метода, WSDL объявляет ArrayOfPerson.
 
-import { S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'FindVehicle',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
     field('color', STRING, { min: 0 })], q('ArrayOfPerson')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetBlackList and GetBlackListResponse, types BaseObject, BasePerson, Person, ArrayOfPerson, guid; reference docs/en/reference/GetBlackList.md and docs/ru/reference/GetBlackList.md.
 
-import { S1_READ, SESSION_ID, q, wire } from './declare.ts';
+import { type Declaration, S1_READ, SESSION_ID, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetBlackList',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetBlackList', [SESSION_ID], q('ArrayOfPerson')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

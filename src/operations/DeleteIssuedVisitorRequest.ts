@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteIssuedVisitorRequest and DeleteIssuedVisitorRequestResponse, types BaseResult, guid; reference docs/en/reference/DeleteIssuedVisitorRequest.md and docs/ru/reference/DeleteIssuedVisitorRequest.md.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteIssuedVisitorRequest',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteIssuedVisitorRequest', [SESSION_ID, field('requestID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

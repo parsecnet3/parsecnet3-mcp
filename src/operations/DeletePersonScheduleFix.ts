@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements DeletePersonScheduleFix and DeletePersonScheduleFixResponse, types BaseResult, guid; reference docs/en/reference/DeletePersonScheduleFix.md and docs/ru/reference/DeletePersonScheduleFix.md.
 
-import { GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_DESTRUCTIVE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeletePersonScheduleFix',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('DeletePersonScheduleFix', [SESSION_ID, field('personID', GUID), field('fixID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

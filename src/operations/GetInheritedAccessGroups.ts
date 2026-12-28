@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements GetInheritedAccessGroups and GetInheritedAccessGroupsResponse, types ArrayOfGuid, guid; reference docs/en/reference/GetInheritedAccessGroups.md and docs/ru/reference/GetInheritedAccessGroups.md.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetInheritedAccessGroups',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('GetInheritedAccessGroups', [SESSION_ID, field('accessGroupID', GUID)], q('ArrayOfGuid')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

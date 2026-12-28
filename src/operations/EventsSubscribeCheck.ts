@@ -2,7 +2,7 @@
 // Exports: declaration (frozen declaration data; the registry binds it through operations/bind.ts).
 // Consumes: operations/declare.ts. Contract: WSDL elements EventsSubscribeCheck and EventsSubscribeCheckResponse, types BaseResult, guid; reference docs/en/reference/EventsSubscribeCheck.md and docs/ru/reference/EventsSubscribeCheck.md.
 
-import { GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_READ, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'EventsSubscribeCheck',
@@ -14,4 +14,4 @@ export const declaration = Object.freeze({
   ...wire('EventsSubscribeCheck', [SESSION_ID, field('subscriptionID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

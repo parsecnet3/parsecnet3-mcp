@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetHardwareEventsResolved and GetHardwareEventsResolvedResponse, types ArrayOfString, guid; reference docs/en/reference/GetHardwareEventsResolved.md and docs/ru/reference/GetHardwareEventsResolved.md.
 // Индекс относится к входу оператора; расшифровку выполняет служба, а не MCP.
 
-import { INT, SESSION_ID, S2_READ, field, q, wire } from './declare.ts';
+import { type Declaration, INT, SESSION_ID, S2_READ, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetHardwareEventsResolved',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('GetHardwareEventsResolved', [SESSION_ID, field('fromIndex', INT)], q('ArrayOfString')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);

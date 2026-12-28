@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateVehicleAccessGroup and CreateVehicleAccessGroupResponse, types GuidResult, BaseResult, ArrayOfGuid, guid; reference docs/en/reference/CreateVehicleAccessGroup.md and docs/ru/reference/CreateVehicleAccessGroup.md.
 // Поля — как у CreateAccessGroup (тип группы определяется именем операции, не параметром). Value обязателен по WSDL и выдаётся как данные; Result≠0 — отказ службы; без квитанции исход неизвестен.
 
-import { GUID, S1_WRITE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_WRITE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateVehicleAccessGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreateVehicleAccessGroup', [SESSION_ID, field('groupName', STRING, { min: 0 }), field('scheduleID', GUID), field('territories', q('ArrayOfGuid'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

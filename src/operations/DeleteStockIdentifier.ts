@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements DeleteStockIdentifier and DeleteStockIdentifierResponse, types BaseResult, guid; reference docs/en/reference/DeleteStockIdentifier.md and docs/ru/reference/DeleteStockIdentifier.md.
 // cardCode необязателен (minOccurs=0): пропуск, "" и пробелы различаются. MCP не читает пул до и после вызова и не откатывает удаление. Результат объявлен BaseResult.
 
-import { S1_DESTRUCTIVE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_DESTRUCTIVE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'DeleteStockIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('DeleteStockIdentifier', [SESSION_ID, field('cardCode', STRING, { min: 0 })], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

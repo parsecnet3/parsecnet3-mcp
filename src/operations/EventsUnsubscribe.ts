@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements EventsUnsubscribe and EventsUnsubscribeResponse, types BaseResult, guid; reference docs/en/reference/EventsUnsubscribe.md and docs/ru/reference/EventsUnsubscribe.md.
 // Удаление выполняет служба; MCP не перечисляет подписки и не делает снимок перед вызовом.
 
-import { GUID, SESSION_ID, S2_DESTRUCTIVE, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, SESSION_ID, S2_DESTRUCTIVE, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'EventsUnsubscribe',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('EventsUnsubscribe', [SESSION_ID, field('subscriptionID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

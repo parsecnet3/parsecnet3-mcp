@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements GetAnyData and GetAnyDataResponse, types ArrayOfString, guid; reference docs/en/reference/GetAnyData.md and docs/ru/reference/GetAnyData.md.
 // data — необязательная xs:string (пропуск, "" и пробелы различаются); результат — массив строк БЕЗ поля Result (resultPolicy value), элементы могут быть nil. Назначение, формат и побочные эффекты производитель не описал; изменение данных службы документацией не установлено, поэтому отсутствие результата — исход неизвестен.
 
-import { S1_WRITE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, STRING, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'GetAnyData',
@@ -16,4 +16,4 @@ export const declaration = Object.freeze({
   ...wire('GetAnyData', [SESSION_ID, field('data', STRING, { min: 0 })], q('ArrayOfString')),
   resultPolicy: 'value',
   paging: 'local',
-});
+} satisfies Declaration);
