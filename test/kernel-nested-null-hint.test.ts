@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ExecutorDeps, Failure, Json, JsonObject, JsonSchema, Operation, RawBudgets } from '../contracts/kernel.d.mts';
+import type { ExecutorDeps, Failure, FrameContext, Json, JsonObject, JsonSchema, Operation, RawBudgets, RefStore } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { resolveBudgets } from '../src/kernel/limits.ts';
-import { createRefStore } from '../src/kernel/refs.ts';
 import { makeExecutor } from '../src/kernel/operation-exec.ts';
 import { validateJson } from '../src/kernel/schema.ts';
-import { fakeFrame } from './helpers/contract-doubles.ts';
 import { SYN_S1_BASE } from './helpers/synthetic-ops.ts';
 
 const string = { type: 'string' };
@@ -44,9 +42,14 @@ async function validateInput(inputSchema: JsonSchema, args: unknown, { local = f
   let observed: unknown;
   let afterValidation = 0;
   const forbidden = () => { afterValidation += 1; throw new Error('left synthetic validation boundary'); };
-  // Полные двойники зависимостей: всё, что за границей сценария, бросает и считается в `afterValidation` (проверяется равенство нулю).
+  // Полные двойники зависимостей, хранилища ссылок и кадра: каждый метод за границей сценария бросает и считается в `afterValidation` (проверяется равенство нулю).
+  const refs = {
+    reserve: forbidden, prepare: forbidden, publish: forbidden, quarantine: forbidden, resolve: forbidden, knownKeyProofs: forbidden, protectedKeyProofs: forbidden,
+    holdKeySlot: forbidden, retainKey: forbidden, releaseKeySlot: forbidden, keyForWire: forbidden, finish: forbidden, invalidate: forbidden, touch: forbidden,
+  } satisfies RefStore;
+  const frame = { measure: forbidden, fits: forbidden, fitsWorstCase: forbidden } satisfies FrameContext;
   const execute = makeExecutor({
-    session: { prepare: forbidden, execute: forbidden }, refs: createRefStore({ maxRefs: 16, ttlMs: 1000, now: () => 0, random: (n) => new Uint8Array(n) }), pager: { first: forbidden, next: forbidden, retained: forbidden }, admission: { enter: forbidden },
+    session: { prepare: forbidden, execute: forbidden }, refs, pager: { first: forbidden, next: forbidden, retained: forbidden }, admission: { enter: forbidden },
     budgets: resolveBudgets(limits), serviceMessages: 'hide', credentialReflection: 'exact', credentials: { username: 'SYNTH-OPERATOR', password: 'SYNTH-PASSWORD-9' },
   } satisfies ExecutorDeps);
   // Настоящая синтетическая операция: меняются только поля, которые читает проверка входа; остальное — из образца и до проверки не читается.
@@ -56,7 +59,7 @@ async function validateInput(inputSchema: JsonSchema, args: unknown, { local = f
     buildRequest: forbidden,
   };
   const before = structuredClone(args);
-  const result = await execute(op, args, fakeFrame({ maxBytes: 1 << 20 }));
+  const result = await execute(op, args, frame);
   assert.equal(afterValidation, 0);
   assert.deepEqual(args, before);
   assert.equal(result.isError, true);
