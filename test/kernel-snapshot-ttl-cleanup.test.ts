@@ -2,6 +2,7 @@
 // процесс (unref в штатных таймерах) и внедряется в тест управляемым планировщиком; часы — управляемые (clock.advance), настоящее время не используется.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import type { Fragment, Operation } from '../contracts/kernel.d.mts';
 import type { KernelError } from '../src/kernel/errors.ts';
 import { createPager } from '../src/kernel/pagination.ts';
@@ -100,14 +101,9 @@ test('штатный планировщик — настоящий таймер 
   assert.equal(pager.retained().snapshots, 1);
   // дочерний процесс: создание страничного снимка со сроком в минуту НЕ должно удерживать процесс (unref); выход — сразу
   const { spawnSync } = await import('node:child_process');
-  const script = `import { createPager } from ${JSON.stringify(new URL('../src/kernel/pagination.ts', import.meta.url).href)};
-const pager = createPager({ maxBytes: 1 << 20, ttlMs: 60000, now: () => performance.now(), random: (n) => crypto.getRandomValues(new Uint8Array(n)) });
-const items = Array.from({ length: 40 }, (_, i) => ({ ID: String(i).padStart(36, '0'), NAME: 'Позиция ' + i }));
-const frame = { measure: (r) => ({ actual: Buffer.byteLength(JSON.stringify(r)) + 40, max: 1500 }), fits: (r) => Buffer.byteLength(JSON.stringify(r)) + 40 <= 1500, fitsWorstCase: (r) => Buffer.byteLength(JSON.stringify(r)) + 40 + 770 <= 1500 };
-pager.first({ name: 'X', paging: 'local' }, items, { rootEncoding: 'items' }, frame);
-console.log(pager.retained().snapshots);`;
+  const script = fileURLToPath(new URL('./helpers/pager-unref-child.ts', import.meta.url));   // дочерний процесс — файл `.ts` (test/helpers/pager-unref-child.ts), типы стирает Node
   const started = Date.now();
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
+  const run = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
   assert.deepEqual([run.status, run.stdout.trim()], [0, '1'], run.stderr);
   assert.ok(Date.now() - started < 15_000, 'процесс не ждал срока снимка (60 с)');
 });

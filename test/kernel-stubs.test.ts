@@ -3,14 +3,13 @@
 // Заглушек нет: проверяются шапка модуля (описание, экспорты, потребляемые интерфейсы), наличие всех ожидаемых имён и их объявление в контракте.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { runObserved } from '../acceptance/helpers/observed-child.ts';
 import * as kernel from '../src/kernel/index.ts';
 import { blankComments, glueComments } from './helpers/module-syntax.ts';
 import { referenceProblems } from './helpers/source-gates.ts';
-import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
+import { makeTempDir, removeTempDir } from './helpers/temp-tree.ts';
 import type { Effect, LimitInfo, ToolResult } from '../contracts/kernel.d.mts';
 import { ABSENT, createFrameContext, isAbsent, isManagedSlot, managedSlot } from '../src/kernel/shared.ts';
 
@@ -133,8 +132,7 @@ test('контракт: contracts/kernel.d.mts объявляет каждый �
 test('модули ядра и индекс не имеют побочных эффектов при импорте: ни соединений, ни вывода (процесс под --permission без записи)', async () => {
   const work = makeTempDir('pn3-kernel-import-');
   try {
-    const script = join(work, 'import-kernel.mjs');
-    writeInside(work, 'import-kernel.mjs', `import * as kernel from ${JSON.stringify(pathToFileURL(join(SRC, 'kernel', 'index.ts')).href)};\nif (Object.keys(kernel).length < 30) throw new Error('мало экспортов');\n`);
+    const script = fileURLToPath(dir('./helpers/kernel-import-child.ts'));   // дочерний процесс — файл `.ts` (test/helpers/kernel-import-child.ts), типы стирает Node
     const env = Object.fromEntries(['TEMP', 'TMP', 'SystemRoot', 'WINDIR'].filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
     const run = await runObserved({ flags: [`--allow-fs-read=${SRC}`, `--allow-fs-read=${script}`], script, cwd: work, env });
     assert.deepEqual([run.code, run.stdout, run.stderr, run.observer.attempts], [0, '', '', 0]);
