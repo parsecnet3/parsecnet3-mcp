@@ -46,10 +46,10 @@ for (const op of OPS) {
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, op.contents) },
           expectedPosts: s1Posts(version, op.name, op.fields),
           expectedFrames: [(frame) => {
-            assert.equal(frame.isError, undefined, `SOAP ${version}`);
-            assert.equal(frame.structuredContent.operation, op.name);
-            assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
-            assert.deepEqual(frame.structuredContent.data, dataFor(op.name as OperationName, op.specs));   // `as`: `op` взят из OPERATIONS — имя одно из OperationName
+            assert.equal(frame!.isError, undefined, `SOAP ${version}`);
+            assert.equal(frame!.structuredContent.operation, op.name);
+            assert.equal(frame!.content[0].text, JSON.stringify(frame!.structuredContent));
+            assert.deepEqual(frame!.structuredContent.data, dataFor(op.name as OperationName, op.specs));   // `as`: `op` взят из OPERATIONS — имя одно из OperationName
           }],
         });
         assert.deepEqual(run.list.map((tool) => tool.name), [op.name], `SOAP ${version}: в списке только выбранное имя`);
@@ -68,19 +68,19 @@ for (const op of OPS) {
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: [openReply('1.1'), { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' }, closeReply('1.1')] },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.deepEqual([frame.isError, frame.structuredContent.error!.code, frame.structuredContent.error!.outcome, frame.structuredContent.error!.closeState, 'data' in frame.structuredContent], [true, 'soap_fault', null, 'closed', false]); }],   // `!`: отказ ядра — `error` есть
+        expectedFrames: [(frame) => { assert.deepEqual([frame!.isError, frame!.structuredContent.error!.code, frame!.structuredContent.error!.outcome, frame!.structuredContent.error!.closeState, 'data' in frame!.structuredContent], [true, 'soap_fault', null, 'closed', false]); }],   // `!`: отказ ядра — `error` есть
       });
       await exerciseOperation({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, '') },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.deepEqual([frame.isError, frame.structuredContent.mcp!.dataState, 'data' in frame.structuredContent], [undefined, 'absent', false]); }],   // `!`: у ответа без данных есть служебные сведения `mcp`
+        expectedFrames: [(frame) => { assert.deepEqual([frame!.isError, frame!.structuredContent.mcp!.dataState, 'data' in frame!.structuredContent], [undefined, 'absent', false]); }],   // `!`: у ответа без данных есть служебные сведения `mcp`
       });
       await exerciseOperation({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, op.contents.replace('</', '<ЛИШНИЙ>1</ЛИШНИЙ></')) },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.deepEqual([frame.isError, frame.structuredContent.error!.code, frame.structuredContent.error!.outcome, 'data' in frame.structuredContent], [true, 'xml_invalid', null, false]); }],   // `!`: отказ ядра — `error` есть
+        expectedFrames: [(frame) => { assert.deepEqual([frame!.isError, frame!.structuredContent.error!.code, frame!.structuredContent.error!.outcome, 'data' in frame!.structuredContent], [true, 'xml_invalid', null, false]); }],   // `!`: отказ ядра — `error` есть
       });
     });
   });

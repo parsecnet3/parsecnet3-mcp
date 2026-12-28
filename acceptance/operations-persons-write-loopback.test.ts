@@ -32,15 +32,15 @@ for (const [name, card] of CASES) for (const version of ['1.1', '1.2'] as const)
       openReply(version, sessionID), sensitiveReply, closeReply(version),
       openReply(version, sessionID), safeReply, closeReply(version),
     ];
-    const expectRefusal = (keepText: boolean) => (result: CycleFrame) => {
-      const { structuredContent: value } = result;
-      assert.deepEqual([result.isError, value.operation, value.data, value.mcp!.outcome, value.mcp!.close,
+    const expectRefusal = (keepText: boolean) => (result: CycleFrame | undefined) => {
+      const { structuredContent: value } = result!;   // `!`: отказ службы приходит кадром результата ядра
+      assert.deepEqual([result!.isError, value.operation, value.data, value.mcp!.outcome, value.mcp!.close,
         (value.mcp!.warnings ?? []).map(({ code }) => code)],
         [true, name, { Result: -1, Value: VALUE, ...(keepText ? { ErrorMessage: safeText } : {}) },
           'rejected', 'closed', keepText ? [] : ['service_message_omitted']]);   // `!`: у отказа службы есть `mcp`
-      assert.deepEqual(JSON.parse(result.content[0].text), value);
+      assert.deepEqual(JSON.parse(result!.content[0].text), value);
       assert.ok(!JSON.stringify(value).includes(marker), 'маркер не должен быть в structuredContent');
-      assert.ok(!JSON.stringify(result.content).includes(marker), 'маркер не должен быть в content');
+      assert.ok(!JSON.stringify(result!.content).includes(marker), 'маркер не должен быть в content');
     };
     let run: Awaited<ReturnType<typeof exerciseOperation>>;
     try {
@@ -53,12 +53,12 @@ for (const [name, card] of CASES) for (const version of ['1.1', '1.2'] as const)
         fixture: { protocol: 'https', version, replies },
         forbidden: [sessionID, ...Object.values(CREDENTIALS)],
         expectedFrames: [
-          (result) => assert.deepEqual([result.isError, result.structuredContent.error!.code, result.structuredContent.error!.outcome],
+          (result) => assert.deepEqual([result!.isError, result!.structuredContent.error!.code, result!.structuredContent.error!.outcome],
             [true, 'invalid_arguments', 'not_sent']),   // `!`: отказ ядра — `error` есть
           (result) => {
-            assert.deepEqual([result.isError, result.structuredContent],
+            assert.deepEqual([result!.isError, result!.structuredContent],
               [undefined, { operation: name, data: { Result: 0, Value: VALUE }, mcp: { close: 'unconfirmed' } }]);
-            assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+            assert.deepEqual(JSON.parse(result!.content[0].text), result!.structuredContent);
           },
           expectRefusal(false),
           expectRefusal(true),

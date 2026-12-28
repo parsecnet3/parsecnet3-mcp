@@ -15,13 +15,15 @@ import assert from 'node:assert/strict';
 import { withSoapFixture } from '../../test/helpers/soap-fixture.ts';
 import type { FixtureOptions, FixturePost } from '../../test/helpers/soap-fixture.ts';
 import { assertNoAttemptsBeforeCall, call, listAllTools, runKernelStdio, SERVER_FILE } from './kernel-stdio.ts';
-import type { ParsedResult, WireTool } from './kernel-stdio.ts';
+import type { ParsedFrame, WireTool } from './kernel-stdio.ts';
 import type { CycleFrame } from '../../test/helpers/op-cycles.ts';
 
 /** Вызов инструмента: `arguments` передаются как есть (null — тоже), без `id` берётся 100 + номер. */
 export type ExerciseCall = { arguments?: unknown; id?: number };
-/** Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция. */
-export type FrameExpectation = ((result: CycleFrame) => void) | { readonly [key: string]: unknown };
+/** Ответ на `tools/call`: `result` — кадр результата ядра; его нет у ответа с ошибкой JSON-RPC (например, `arguments: null` → -32602). */
+type ToolCallReply = ParsedFrame & { result?: CycleFrame };
+/** Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция; кадра может не быть, сценарий, ожидающий результат ядра, сужает его (`frame!`). */
+export type FrameExpectation = ((result: CycleFrame | undefined) => void) | { readonly [key: string]: unknown };
 /** Параметры сквозного прогона (см. шапку файла). */
 export type ExerciseOptions = {
   op: { name: string }; argv?: readonly string[]; calls: readonly ExerciseCall[]; expectedPosts?: readonly (Buffer | string)[] | ((posts: FixturePost[]) => void) | undefined;
@@ -37,7 +39,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
     const barrier = await assertNoAttemptsBeforeCall({ args, cert: fx.caFile, script: entry, flags, forbidden });
     const afterBarrier = fx.counters();
     // (2) вызовы
-    const frames: (ParsedResult | undefined)[] = [], ids: number[] = [];
+    const frames: (CycleFrame | undefined)[] = [], ids: number[] = [];
     const seen: { list?: WireTool[] } = {};
     const exit = await runKernelStdio({
       args, cert: fx.caFile, script: entry, forbidden, flags, barrier: barrier.barrier,
@@ -48,7 +50,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
           const id = entryCall.id ?? 100 + i;                       // явно заданный id используется как есть, без прибавления
           ids.push(id);
           io.send(call(id, op.name, entryCall.arguments === undefined ? {} : entryCall.arguments));   // default — только для пропуска; null передаётся как есть
-          frames.push((await io.read(id)).result);
+          frames.push((await io.read(id) as ToolCallReply).result);   // `as`: ответ на `tools/call` — `result` необязателен
         }
       },
     });
@@ -66,7 +68,7 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
   if (expectedFrames !== undefined) {
     assert.equal(result.frames.length, expectedFrames.length, 'число кадров');
     for (const [i, want] of expectedFrames.entries()) {
-      if (typeof want === 'function') want(result.frames[i] as CycleFrame);   // `as`: проверочная функция читает кадр успешного `tools/call` (форма результата ядра); `result` в кадре есть
+      if (typeof want === 'function') want(result.frames[i]);
       else assert.deepEqual(result.frames[i], want);
     }
   }

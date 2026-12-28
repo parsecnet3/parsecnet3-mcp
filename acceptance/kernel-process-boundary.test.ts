@@ -238,15 +238,15 @@ test('версия SOAP на процессе (exerciseOperation): 1.1 и 1.2 �
       fixture: { protocol: 'http', version, replies: [reply(version), { status: 500, body: faultText }] },
       calls: [{ arguments: {} }, { arguments: {} }],
       expectedPosts: [soapRequest({ version, method: 'GetVersion' }), soapRequest({ version, method: 'GetVersion' })],
-      expectedFrames: [(frame) => assert.deepEqual([frame.isError, (frame.structuredContent.data as Pong).status, decoded(frame.structuredContent.data)], [undefined, 200, reply(version)]),
-        (frame) => assert.deepEqual([frame.isError, (frame.structuredContent.data as Pong).status, decoded(frame.structuredContent.data)], [undefined, 500, faultText])],   // `as`: data BenchPing — { status, base64 }
+      expectedFrames: [(frame) => assert.deepEqual([frame!.isError, (frame!.structuredContent.data as Pong).status, decoded(frame!.structuredContent.data)], [undefined, 200, reply(version)]),
+        (frame) => assert.deepEqual([frame!.isError, (frame!.structuredContent.data as Pong).status, decoded(frame!.structuredContent.data)], [undefined, 500, faultText])],   // `as`: data BenchPing — { status, base64 }
     });
     const [post] = run.posts as [FixturePost, ...FixturePost[]];   // `as`: у прогона два POST
     if (version === '1.1') assert.deepEqual([post.headers['content-type'], post.headers.soapaction], ['text/xml; charset=utf-8', `"${NS}/GetVersion"`]);
     else assert.deepEqual([post.headers['content-type'], 'soapaction' in post.headers], [`application/soap+xml; charset=utf-8; action="${NS}/GetVersion"`, false]);
     assert.equal(run.exit.stderr.trim(), 'HTTP не шифрует запросы и не проверяет подлинность службы.');
   }
-  const explicit = await exerciseOperation({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal((frame.structuredContent.data as Pong).status, 200)] });   // `as`: data BenchPing — { status, base64 }
+  const explicit = await exerciseOperation({ op: { name: 'BenchPing' }, argv: [CATALOG_FLAG, '--allow-insecure-http'], entry: KERNEL_ENTRY, flags: KERNEL_FLAGS, fixture: { replies: [reply()] }, calls: [{ id: 5, arguments: {} }], expectedFrames: [(frame) => assert.equal((frame!.structuredContent.data as Pong).status, 200)] });   // `as`: data BenchPing — { status, base64 }
   assert.equal(explicit.frames.length, 1);
 });
 

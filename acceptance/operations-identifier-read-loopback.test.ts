@@ -58,10 +58,10 @@ for (const op of OPS) {
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, op.contents) },
           expectedPosts: s1Posts(version, op.name, op.fields),
           expectedFrames: [(frame) => {
-            assert.equal(frame.isError, undefined, `SOAP ${version}`);
-            assert.equal(frame.structuredContent.operation, op.name);
-            assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
-            op.check(frame.structuredContent.data);
+            assert.equal(frame!.isError, undefined, `SOAP ${version}`);
+            assert.equal(frame!.structuredContent.operation, op.name);
+            assert.equal(frame!.content[0].text, JSON.stringify(frame!.structuredContent));
+            op.check(frame!.structuredContent.data);
           }],
         });
         assert.deepEqual(run.list.map((tool) => tool.name), [op.name], `SOAP ${version}: в списке только выбранное имя`);
@@ -80,7 +80,7 @@ for (const name of ['GetFreeStockIdentifier', 'GetUnique4bCardCode', 'GetCardCod
         op: { name }, argv: argvFor(name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', name, stringResult(name, { result: -1, message: 'нет доступа' })) },
         expectedPosts: s1Posts('1.1', name, op.fields),
-        expectedFrames: [(frame) => { assert.equal(frame.isError, true); assert.equal(frame.structuredContent.mcp!.outcome, 'rejected'); assert.deepEqual(frame.structuredContent.data, { Result: -1, ErrorMessage: 'нет доступа' }); }],   // `!`: у прикладного отказа есть `mcp`
+        expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); assert.deepEqual(frame!.structuredContent.data, { Result: -1, ErrorMessage: 'нет доступа' }); }],   // `!`: у прикладного отказа есть `mcp`
       });
     });
   });

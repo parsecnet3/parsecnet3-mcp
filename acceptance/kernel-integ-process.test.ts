@@ -59,7 +59,7 @@ test('S1-чтение по HTTPS: ноль попыток до вызова, т�
         fixture: { version, protocol: 'https', replies: [openReply(version), holidaysReply(version, ['Новый год', 'Весна']), closeReply(version)] },
         calls: [{ arguments: {} }],
         expectedPosts: posts(version, 'GetHolidays', [['sessionID', KEYS.internal]]),
-        expectedFrames: [(frame) => { assert.equal(frame.isError, undefined); assert.deepEqual(frame.structuredContent.data, [{ NAME: 'Новый год', MONTH: 1, DAY: 1 }, { NAME: 'Весна', MONTH: 2, DAY: 2 }]); }],
+        expectedFrames: [(frame) => { assert.equal(frame!.isError, undefined); assert.deepEqual(frame!.structuredContent.data, [{ NAME: 'Новый год', MONTH: 1, DAY: 1 }, { NAME: 'Весна', MONTH: 2, DAY: 2 }]); }],
       });
       assert.deepEqual(run.list.map((tool) => tool.name), ['GetHolidays'], `SOAP ${version}: в списке только выбранное`);
       assert.deepEqual([run.counters.posts, run.counters.unexpected, run.counters.oversize], [3, 0, 0]);
@@ -72,9 +72,9 @@ test('S1-запись с квитанцией по HTTPS: DeleteOrgUnit — то
     const args = { op: { name: 'DeleteOrgUnit' }, argv: [...S1, '--allow-rule=name:DeleteOrgUnit'], entry: ENTRY, flags: [...FLAGS], forbidden: FORBIDDEN, calls: [{ arguments: { orgUnitID: KEYS.unit } }],
       expectedPosts: posts('1.1', 'DeleteOrgUnit', [['sessionID', KEYS.internal], ['orgUnitID', KEYS.unit]]) };
     await exerciseOperation({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', 0), closeReply('1.1')] },
-      expectedFrames: [(frame) => { assert.equal(frame.isError, undefined); assert.deepEqual(frame.structuredContent.data, { Result: 0 }); }] });
+      expectedFrames: [(frame) => { assert.equal(frame!.isError, undefined); assert.deepEqual(frame!.structuredContent.data, { Result: 0 }); }] });
     await exerciseOperation({ ...args, fixture: { protocol: 'https', replies: [openReply('1.1'), baseReply('1.1', 'DeleteOrgUnit', -3, 'нет доступа'), closeReply('1.1')] },
-      expectedFrames: [(frame) => { assert.equal(frame.isError, true); assert.equal(frame.structuredContent.mcp!.outcome, 'rejected'); }] });   // `!`: у прикладного отказа есть `mcp`
+      expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); }] });   // `!`: у прикладного отказа есть `mcp`
   });
 });
 

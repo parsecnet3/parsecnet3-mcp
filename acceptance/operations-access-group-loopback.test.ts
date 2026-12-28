@@ -57,10 +57,10 @@ for (const op of OPS) {
           fixture: { version, protocol: 'https', replies: s1Replies(version, op.name, contentsOf(op, { message: 'ок' })) },
           expectedPosts: s1Posts(version, op.name, op.fields),
           expectedFrames: [(frame) => {
-            assert.equal(frame.isError, undefined, `SOAP ${version}`);
-            assert.equal(frame.structuredContent.operation, op.name);
-            assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
-            assert.deepEqual(frame.structuredContent.data, expectedData(op));
+            assert.equal(frame!.isError, undefined, `SOAP ${version}`);
+            assert.equal(frame!.structuredContent.operation, op.name);
+            assert.equal(frame!.content[0].text, JSON.stringify(frame!.structuredContent));
+            assert.deepEqual(frame!.structuredContent.data, expectedData(op));
           }],
         });
         assert.deepEqual(run.list.map((tool) => tool.name), [op.name], `SOAP ${version}: в списке только выбранное имя`);
@@ -81,19 +81,19 @@ for (const op of OPS) {
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, stringResult(op.name, { result: -1, message: 'нет доступа', ...guid })) },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.equal(frame.isError, true); assert.equal(frame.structuredContent.mcp!.outcome, 'rejected'); assert.equal((frame.structuredContent.data as { Result: number }).Result, -1); assert.equal((frame.structuredContent.data as { ErrorMessage: string }).ErrorMessage, 'нет доступа'); }],   // `!`: у отказа службы есть `mcp`; `as`: data ответа S1 — { Result, ErrorMessage }
+        expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'rejected'); assert.equal((frame!.structuredContent.data as { Result: number }).Result, -1); assert.equal((frame!.structuredContent.data as { ErrorMessage: string }).ErrorMessage, 'нет доступа'); }],   // `!`: у отказа службы есть `mcp`; `as`: data ответа S1 — { Result, ErrorMessage }
       });
       await exerciseOperation({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: FORBIDDEN, calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: s1Replies('1.1', op.name, '') },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.equal(frame.isError, true); assert.equal(frame.structuredContent.mcp!.outcome, 'unknown'); assert.equal(frame.structuredContent.mcp!.dataState, 'absent'); assert.equal(frame.structuredContent.mcp!.warnings![0]!.code, 'receipt_absent'); assert.equal('data' in frame.structuredContent, false); }],   // `!`: у ответа без результата есть `mcp` с предупреждением
+        expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.equal(frame!.structuredContent.mcp!.outcome, 'unknown'); assert.equal(frame!.structuredContent.mcp!.dataState, 'absent'); assert.equal(frame!.structuredContent.mcp!.warnings![0]!.code, 'receipt_absent'); assert.equal('data' in frame!.structuredContent, false); }],   // `!`: у ответа без результата есть `mcp` с предупреждением
       });
       await exerciseOperation({
         op: { name: op.name }, argv: argvFor(op.name, '1.1'), forbidden: [...FORBIDDEN, 'SYNTH-FAULT-TEXT'], calls: [{ arguments: op.args }],
         fixture: { protocol: 'https', replies: [openReply('1.1'), { status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' }, closeReply('1.1')] },
         expectedPosts: s1Posts('1.1', op.name, op.fields),
-        expectedFrames: [(frame) => { assert.equal(frame.isError, true); assert.deepEqual([frame.structuredContent.error!.code, frame.structuredContent.error!.outcome, frame.structuredContent.error!.closeState], ['soap_fault', 'unknown', 'closed']); }],   // `!`: отказ ядра — `error` есть
+        expectedFrames: [(frame) => { assert.equal(frame!.isError, true); assert.deepEqual([frame!.structuredContent.error!.code, frame!.structuredContent.error!.outcome, frame!.structuredContent.error!.closeState], ['soap_fault', 'unknown', 'closed']); }],   // `!`: отказ ядра — `error` есть
       });
     });
   });
