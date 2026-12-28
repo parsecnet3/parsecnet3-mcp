@@ -531,3 +531,42 @@ test('the transitional cast: the one cast with its marker is accepted while modu
     assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'no problem'}`);
   }
 });
+
+// ───────────────── the form of the list of declarations ─────────────────
+
+/**
+ * `IndexConforms` compares the type of `DECLARATIONS` with the contract, and that type is inferred from the list. Written as `Object.freeze([A, B, …])` the array is an array of the UNION of the
+ * types of its members, and the compiler reduces a union of 156 object types to a few variants that hold the optional fields (`check`, `warnings`) of only part of them: a wrong callback of an
+ * operation without a local `satisfies` passed. The tuple `Object.freeze([A, B, …] as const)` keeps every member apart, so every one is compared with the contract (checked by mutating a copy:
+ * a wrong `risk`, `check` or `warnings` fails on `IndexConforms`). The problems of the form of the list, read as a syntax tree.
+ */
+function declarationsFormProblems(indexSource: string): string[] {
+  const file = ts.createSourceFile('index.ts', indexSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const lists = file.statements.flatMap((statement) => ts.isVariableStatement(statement) ? statement.declarationList.declarations.filter((declared) => ts.isIdentifier(declared.name) && declared.name.text === 'DECLARATIONS') : []);
+  const [list] = lists;
+  if (lists.length !== 1 || list === undefined) return [`${lists.length} declarations of DECLARATIONS instead of one`];
+  const call = list.initializer;
+  if (call === undefined || !ts.isCallExpression(call) || call.expression.getText(file) !== 'Object.freeze' || call.arguments.length !== 1) return ['DECLARATIONS is not `Object.freeze(<one argument>)`'];
+  const [argument] = call.arguments;
+  if (argument === undefined || !ts.isAsExpression(argument) || !ts.isTypeReferenceNode(argument.type) || argument.type.typeName.getText(file) !== 'const') return ['the list is not a tuple `[ … ] as const` (a plain array loses the optional fields of the declarations in the type)'];
+  if (!ts.isArrayLiteralExpression(argument.expression)) return ['`as const` is not applied to an array literal'];
+  return argument.expression.elements.some((element) => !ts.isIdentifier(element)) ? ['a member of the list is not a plain imported declaration'] : [];
+}
+
+test('the list of the declarations in index.ts is a tuple `as const`, so IndexConforms compares every declaration, not a reduced union', () => {
+  assert.deepEqual(declarationsFormProblems(readFileSync(join(OPERATIONS, 'index.ts'), 'utf8')), []);
+  const list = (tail: string): string => `import { declaration as A } from './A.ts';\nimport { declaration as B } from './B.ts';\nexport const DECLARATIONS = ${tail};\n`;
+  assert.deepEqual(declarationsFormProblems(list('Object.freeze([A, B] as const)')), []);
+  const refused: Record<string, [string, RegExp]> = {
+    'a plain array': [list('Object.freeze([A, B])'), /not a tuple/],
+    'a wide annotation': [list('Object.freeze([A, B] as readonly Declaration[])'), /not a tuple/],
+    'satisfies instead of as const': [list('Object.freeze([A, B] satisfies readonly Declaration[])'), /not a tuple/],
+    'without freeze': [list('[A, B] as const'), /not `Object\.freeze/],
+    'a cast of a variable, not a literal': [list('Object.freeze(ALL as const)'), /not applied to an array literal/],
+    'a computed member': [list('Object.freeze([A, ...B] as const)'), /not a plain imported/],
+  };
+  for (const [name, [text, expected]] of Object.entries(refused)) {
+    const problems = declarationsFormProblems(text);
+    assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'no problem'}`);
+  }
+});
