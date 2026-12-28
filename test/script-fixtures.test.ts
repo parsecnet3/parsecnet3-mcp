@@ -24,7 +24,6 @@ const INLINE_FLAG = /^(?:-e|-p|-pe|-ep|--eval|--print|--input-type)(?:=.*)?$/;
 const INLINE_ANYWHERE = /^(?:--eval|--input-type)(?:=.*)?$/;
 const NODE_COMMAND_TEXT = /^(?:process\.(?:execPath|argv0)|process\.argv\[0\]|execPath)$/;
 const NODE_COMMAND_LITERAL = /^node(?:\.exe)?$/i;
-const NODE_SHELL_LINE = /\bnode(?:\.exe)?\s+(?:-e|-p|-pe|-ep|--eval|--print|--input-type)\b/;
 const DATA_SCRIPT = /^data:(?:text|application)\/(?:x-)?(?:java|ecma)script/i;
 const VM = /^(?:node:)?vm$/;
 const GLOBALS = new Set(['globalThis', 'global', 'self', 'window']);
@@ -60,47 +59,102 @@ function fold(node: ts.Expression): string | undefined {
   return undefined;
 }
 
+/** Имена, которые связывает имя или шаблон деструктуризации. */
+function boundNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : boundNames(element.name)));
+}
+
+/**
+ * Объявление, которое видно с места `from`: ближайшая лексическая область (блок, файл, функция, цикл, `catch`), где объявлено это имя. Для единственного `const name = …` возвращает инициализатор;
+ * имя, объявленное иначе (`let`/`var`, параметр, функция, класс, деструктуризация, переменная цикла, несколько раз в одной области) — неизвестно (`undefined`) и выше не ищется.
+ * Одноимённая переменная из другой функции не видна и не учитывается.
+ */
+function constInitializer(name: string, from: ts.Node): ts.Expression | undefined {
+  const declares = (scope: ts.Node): { count: number; initializer: ts.Expression | undefined } => {
+    let count = 0, initializer: ts.Expression | undefined;
+    const statements: readonly ts.Node[] = ts.isBlock(scope) || ts.isSourceFile(scope) || ts.isModuleBlock(scope) ? scope.statements : ts.isCaseBlock(scope) ? scope.clauses.flatMap((clause) => [...clause.statements]) : [];
+    const declare = (list: ts.VariableDeclarationList): void => {
+      for (const declaration of list.declarations) {
+        if (ts.isIdentifier(declaration.name)) {
+          if (declaration.name.text !== name) continue;
+          count += 1;
+          if ((list.flags & ts.NodeFlags.Const) !== 0 && declaration.initializer !== undefined) initializer = declaration.initializer;
+        } else if (boundNames(declaration.name).includes(name)) count += 2;   // деструктуризация: имя среди связываемых — неизвестно
+      }
+    };
+    for (const statement of statements) {
+      if (ts.isVariableStatement(statement)) declare(statement.declarationList);
+      else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) && statement.name?.text === name) count += 2;
+    }
+    if (ts.isFunctionLike(scope)) for (const parameter of scope.parameters) if (boundNames(parameter.name).includes(name)) count += 2;
+    if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer !== undefined && ts.isVariableDeclarationList(scope.initializer)) declare(scope.initializer);
+    if (ts.isCatchClause(scope) && scope.variableDeclaration !== undefined && boundNames(scope.variableDeclaration.name).includes(name)) count += 2;
+    return { count, initializer };
+  };
+  for (let scope: ts.Node | undefined = from.parent; scope !== undefined; scope = scope.parent) {
+    const { count, initializer } = declares(scope);
+    if (count === 0) continue;
+    return count === 1 ? initializer : undefined;   // единственное `const` с инициализатором; всё прочее — неизвестно
+  }
+  return undefined;
+}
+
+type Argument = { readonly kind: 'flag'; readonly text: string } | { readonly kind: 'stop' } | { readonly kind: 'unknown' };
+/**
+ * Аргументы запуска одним плоским списком слева направо: литерал-массив разворачивается, `...имя` и `имя` — по видимому `const`-массиву (рекурсивно), неизвестное даёт один `unknown`;
+ * строка (или начало шаблона) с `-` — флаг, всё остальное известное — `stop` (первый не-флаг, дальше идут аргументы скрипта).
+ */
+function flatArguments(expression: ts.Expression, depth = 0): Argument[] {
+  const inner = unwrap(expression);
+  if (depth > 6) return [{ kind: 'unknown' }];
+  if (ts.isIdentifier(inner)) {
+    const initializer = constInitializer(inner.text, inner);
+    return initializer === undefined ? [{ kind: 'unknown' }] : flatArguments(initializer, depth + 1);
+  }
+  if (!ts.isArrayLiteralExpression(inner)) return [{ kind: 'unknown' }];
+  return inner.elements.flatMap((element): Argument[] => {
+    if (ts.isSpreadElement(element)) return flatArguments(element.expression, depth + 1);
+    const text = flagText(element);
+    return text !== undefined && text.startsWith('-') ? [{ kind: 'flag', text }] : [{ kind: 'stop' }];
+  });
+}
+
+/** Флаг встроенного кода в строке команды после `node` и других его опций: `node --no-warnings -e "1"`; разбор идёт до первого слова без `-` (имя скрипта). */
+function shellInline(text: string): string | undefined {
+  for (const match of text.matchAll(/\bnode(?:\.exe)?(?=\s)/g)) {
+    for (const token of text.slice(match.index + match[0].length).trim().split(/\s+/)) {
+      if (!token.startsWith('-')) break;
+      const flag = token.split(/["'`]/)[0] ?? '';
+      if (INLINE_FLAG.test(flag)) return flag;
+    }
+  }
+  return undefined;
+}
+
 /** Что делает текст `.ts`: имена скриптовых файлов, встроенный и динамический код (по узлам дерева, без комментариев). */
 function scriptUses(text: string): Use[] {
   const file = ts.createSourceFile('probe.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const uses: Use[] = [];
   const add = (kind: Kind, what: string): void => { uses.push({ kind, text: what }); };
 
-  // Массивы, объявленные в этом же файле литералом: `const args = ['-e', code]` — их элементы проверяются там, где массив передан запуску.
-  const declared = new Map<string, ts.ArrayLiteralExpression[]>();
-  const collect = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
-      const initial = unwrap(node.initializer);
-      if (ts.isArrayLiteralExpression(initial)) declared.set(node.name.text, [...(declared.get(node.name.text) ?? []), initial]);
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(file);
-  const arraysOf = (expression: ts.Expression): ts.ArrayLiteralExpression[] => {
-    const inner = unwrap(expression);
-    if (ts.isArrayLiteralExpression(inner)) return [inner];
-    return ts.isIdentifier(inner) ? declared.get(inner.text) ?? [] : [];
-  };
-  /** Флаги встроенного кода в массиве аргументов Node. Без `all` разбор идёт до первого аргумента, не являющегося флагом (дальше — аргументы скрипта); неизвестный `...` не прерывает разбор. */
-  const inlineFlags = (expression: ts.Expression, all: boolean, depth = 0): string[] => {
+  /** Флаги встроенного кода в аргументах Node: `...`-расширения известных массивов разворачиваются в ОДИН плоский список. Без `all` разбор идёт слева направо до первого аргумента, не являющегося флагом (дальше — аргументы скрипта); неизвестный `...` не прерывает разбор. */
+  const inlineFlags = (expression: ts.Expression, all: boolean): string[] => {
     const found: string[] = [];
-    if (depth > 4) return found;
-    for (const array of arraysOf(expression)) {
-      for (const element of array.elements) {
-        if (ts.isSpreadElement(element)) {
-          if (arraysOf(element.expression).length > 0) found.push(...inlineFlags(element.expression, all, depth + 1));
-          continue;
-        }
-        const flag = flagText(element);
-        if (flag === undefined || !flag.startsWith('-')) { if (all) continue; break; }
-        if (INLINE_FLAG.test(flag)) found.push(flag);
-      }
+    for (const argument of flatArguments(expression)) {
+      if (argument.kind === 'unknown') continue;
+      if (argument.kind === 'stop') { if (all) continue; break; }
+      if (INLINE_FLAG.test(argument.text)) found.push(argument.text);
     }
     return found;
   };
-  const isNodeCommand = (expression: ts.Expression): boolean => {
+  /** Путь Node: `process.execPath`, `process.argv[0]`, `process.argv0`, `execPath`, `'node'` и локальный `const`-псевдоним любого из них в видимой области. */
+  const isNodeCommand = (expression: ts.Expression, depth = 0): boolean => {
     const inner = unwrap(expression);
-    return NODE_COMMAND_TEXT.test(inner.getText(file).replace(/\s+/g, '')) || (isStringPiece(inner) && NODE_COMMAND_LITERAL.test(inner.text));
+    if (NODE_COMMAND_TEXT.test(inner.getText(file).replace(/\s+/g, '')) || (isStringPiece(inner) && NODE_COMMAND_LITERAL.test(inner.text))) return true;
+    if (!ts.isIdentifier(inner) || depth > 4) return false;
+    const initializer = constInitializer(inner.text, inner);
+    return initializer !== undefined && isNodeCommand(initializer, depth + 1);
   };
   const isGlobalName = (expression: ts.Expression): boolean => { const inner = unwrap(expression); return ts.isIdentifier(inner) && GLOBALS.has(inner.text); };
   const calleeName = (expression: ts.Expression): string | undefined => {
@@ -118,7 +172,9 @@ function scriptUses(text: string): Use[] {
     // Имена скриптовых файлов и адреса `data:` в литералах.
     if (isStringPiece(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       if (SCRIPT_NAME.test(node.text)) add('script-name', node.text);
-      if (INLINE_ANYWHERE.test(node.text) || NODE_SHELL_LINE.test(node.text)) add('inline-flag', node.text);
+      if (INLINE_ANYWHERE.test(node.text)) add('inline-flag', node.text);
+      const shellFlag = shellInline(node.text);
+      if (shellFlag !== undefined) add('inline-flag', `${shellFlag} (строка команды)`);
       const loadsData = ts.isCallExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.ImportKeyword;
       if (DATA_SCRIPT.test(node.text) && !loadsData) add('data-url', node.text);
     }
@@ -342,6 +398,19 @@ test('ворота узнают прямые формы встроенного �
     'import(data:) в шаблоне': ['await import(`data:text/javascript,${code}`);', 'data-url'],
     'new URL(data:)': ["const url = new URL('data:text/javascript,1');", 'data-url'],
     'адрес data:text/javascript в литерале': ["const url = 'data:text/javascript,1';", 'data-url'],
+    '...-расширение известного массива перед -e': ["const prefix = ['--permission'];\nspawnSync(process.execPath, [...prefix, '-e', code]);", 'inline-flag'],
+    'массив из массивов слева направо': ["const a = ['--permission'];\nconst b = [...a, '-p'];\nspawnSync(process.execPath, [...b, code]);", 'inline-flag'],
+    'переменная видна из вложенной функции': ["const args = ['-e', code];\nfunction run() { spawnSync(process.execPath, args); }", 'inline-flag'],
+    'переменная своей функции при одноимённой чужой': ["function other() { const args = [script]; use(args); }\nfunction mine() { const args = ['-e', code]; spawnSync(process.execPath, args); }", 'inline-flag'],
+    'переменная блока затеняет внешнюю не в пользу кода': ["const args = [script];\n{ const args = ['-e', code]; spawnSync(process.execPath, args); }", 'inline-flag'],
+    'псевдоним process.execPath': ["const exe = process.execPath;\nspawn(exe, ['-e', '1']);", 'inline-flag'],
+    'псевдоним process.argv[0]': ["const exe = process.argv[0];\nspawnSync(exe, ['--eval=1']);", 'inline-flag'],
+    'псевдоним строки node': ["const exe = 'node';\nexecFileSync(exe, ['-p', '1']);", 'inline-flag'],
+    'псевдоним псевдонима': ["const a = process.execPath;\nconst b = a;\nspawn(b, ['-e', '1']);", 'inline-flag'],
+    'псевдоним в области функции': ["function run() { const exe = process.execPath; spawnSync(exe, ['-e', '1']); }", 'inline-flag'],
+    'строка команды с другими опциями до флага': ["execSync('node --no-warnings " + '-e "1"\');', 'inline-flag'],
+    'строка команды с опцией со значением через =': ["execSync('node --max-old-space-size=100 " + "-p 1');", 'inline-flag'],
+    'строка команды с node.exe': ["execSync('node.exe --no-warnings --ev" + "al=1');", 'inline-flag'],
   };
   for (const [what, [text, kind]] of Object.entries(caught)) assert.ok(kindsOf(text).includes(kind), `должно срабатывать как «${kind}»: ${what} (найдено: ${kindsOf(text).join(', ') || 'ничего'})`);
   const harmless: Readonly<Record<string, string>> = {
@@ -368,6 +437,21 @@ test('ворота узнают прямые формы встроенного �
     'new URL с файлом': "const url = new URL('./x.ts', base);",
     'require другого модуля': "const fs = require('node:fs');",
     'строка команды без кода': "execSync('node " + "-v');",
+    '...-расширение известного массива с первым не-флагом': "const prefix = [TSC];\nspawn(process.execPath, [...prefix, '-p', project]);",
+    'массив из массивов: не-флаг в первом': "const a = [TSC];\nconst b = [...a, '-p'];\nspawnSync(process.execPath, [...b, project]);",
+    'массив из массивов: не-флаг между': "const a = ['--permission'];\nspawnSync(process.execPath, [...a, script, '-e', code]);",
+    'одноимённая переменная другой функции не видна': "function other() { const args = ['-e', code]; use(args); }\nfunction mine() { spawnSync(process.execPath, args); }",
+    'одноимённая переменная с аргументами скрипта': "function other() { const args = ['-e', code]; use(args); }\nfunction mine() { const args = [script, '-p']; spawnSync(process.execPath, args); }",
+    'параметр затеняет внешний массив': "const args = ['-e', code];\nfunction mine(args: string[]) { spawnSync(process.execPath, args); }",
+    'переменная блока затеняет внешнюю массивом скрипта': "const args = ['-e', code];\n{ const args = [script]; spawnSync(process.execPath, args); }",
+    'let — значение неизвестно': "let args = ['-e', code];\nspawnSync(process.execPath, args);",
+    'массив объявлен дважды в одной области': "var args = ['-e', code];\nvar args = [script];\nspawnSync(process.execPath, args);",
+    'псевдоним не Node': "const runner = 'tsc';\nspawnSync(runner, ['-e', code]);",
+    'псевдоним из другой функции не виден': "function other() { const exe = process.execPath; use(exe); }\nfunction mine() { spawnSync(exe, ['-e', code]); }",
+    'псевдоним Node, но скрипт и его -e': "const exe = process.execPath;\nspawnSync(exe, [script, '-e', code]);",
+    'строка команды: скрипт после node': "execSync('node ./tsc " + "-p project');",
+    'строка команды: опции и скрипт': "execSync('node --no-warnings ./x.ts " + "-e 1');",
+    'слово node в тексте': "const title = 'use node for the task " + "-e';",
   };
   for (const [what, text] of Object.entries(harmless)) assert.deepEqual(scriptUses(text), [], `не должно срабатывать: ${what}`);
 });
