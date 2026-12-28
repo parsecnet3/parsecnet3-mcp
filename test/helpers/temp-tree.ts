@@ -109,6 +109,15 @@ export function removeInside(temp: string, path: string): void {
 }
 
 /**
+ * Removes one existing file inside `temp` and refuses everything else: a missing path (ENOENT) and a folder (ERR_FS_EISDIR) are errors, not skipped. It is the strict form of `removeInside` (no `force`,
+ * no `recursive`) for a test whose removal is also an assertion that the file was still there, for instance after a command that must not change files. A path that leaves `temp` is refused as there.
+ */
+export function removeInsideStrict(temp: string, path: string): void {
+  if (path.split('/').every((segment) => segment === '')) throw new Error('the temporary directory itself is removed with removeTempDir');
+  rmSync(insideTemp(temp, path));
+}
+
+/**
  * A link (a junction on Windows, which needs no rights; a symbolic link elsewhere) named `path` inside `temp`, pointing to `target`. Only the place of the link is checked: a link
  * writes nothing to its target. Returns false (and reports why) when the file system does not allow the link, so that the caller can skip its check with a clear message.
  */

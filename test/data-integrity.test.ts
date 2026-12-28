@@ -4,13 +4,25 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import type { Risk } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS, SDK_RELEASE } from '../src/v2/inventory.ts';
 
 const FUNCTION_RISK_SHA256 = '6ae1470b876145151e37b90786268290503de7e8fac89d98c70036cd668f8565';
-const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url));
-const risk = JSON.parse(read('data/function-risk.json'));
-const release = JSON.parse(read('data/sdk-release.json'));
+/** The shapes of the two data files as the tests below assert them (the assertions, not these declarations, prove the files). */
+interface FunctionRiskFile {
+  readonly release: string;
+  readonly wsdlSha256: string;
+  readonly operationCount: number;
+  readonly operations: Readonly<Record<string, { readonly class: string; readonly classBasis: string }>>;
+  readonly classes: object;
+  readonly classBasis: object;
+}
+interface SdkReleaseFile { readonly release: string; readonly wsdlSha256: string; readonly operationCount: number }
+
+const read = (path: string): Buffer => readFileSync(new URL(`../${path}`, import.meta.url));
+const risk: FunctionRiskFile = JSON.parse(read('data/function-risk.json').toString('utf8'));
+const release: SdkReleaseFile = JSON.parse(read('data/sdk-release.json').toString('utf8'));
 
 test('data/function-risk.json: хеш совпадает с закреплённым в тесте и в data/README.md; LF без CR и без BOM', () => {
   const bytes = read('data/function-risk.json');
@@ -26,10 +38,10 @@ test('data/function-risk.json: ровно 156 операций реестра, �
   assert.equal(risk.operationCount, release.operationCount);
   assert.deepEqual(Object.keys(risk.operations).sort(), REGISTRY.map((entry) => entry.name).sort());
   assert.equal(Object.keys(risk.operations).length, risk.operationCount);
-  const counts = {};
+  const counts: Partial<Record<Risk, number>> = {};
   for (const { name, risk: actual } of SDK_OPERATIONS) {
-    assert.equal(risk.operations[name].class, actual, name);
-    assert.ok(Object.hasOwn(risk.classes, actual) && Object.hasOwn(risk.classBasis, risk.operations[name].classBasis), name);
+    assert.equal(risk.operations[name]!.class, actual, name);
+    assert.ok(Object.hasOwn(risk.classes, actual) && Object.hasOwn(risk.classBasis, risk.operations[name]!.classBasis), name);
     counts[actual] = (counts[actual] ?? 0) + 1;
   }
   assert.deepEqual(counts, { destructive: 15, hardware: 2, read: 79, security: 16, session: 4, write: 40 });

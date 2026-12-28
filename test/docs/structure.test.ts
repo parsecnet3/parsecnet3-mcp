@@ -6,7 +6,7 @@ import { join, relative } from 'node:path';
 import test from 'node:test';
 import { LANGS, ROOT, absolutePath, anchorsOf, isExternal, linksOf, markdownFiles, readText } from './_lib.ts';
 
-const pagesOf = async (lang) => (await readdir(join(ROOT, 'docs', lang))).filter((name) => name.endsWith('.md')).sort();
+const pagesOf = async (lang: string) => (await readdir(join(ROOT, 'docs', lang))).filter((name) => name.endsWith('.md')).sort();
 
 test('docs/en and docs/ru contain the same pages', async () => {
   assert.deepEqual(await pagesOf('en'), await pagesOf('ru'));
@@ -26,19 +26,19 @@ test('every page of one language links to its twin in the other language', async
 test('relative links and heading anchors resolve in every Markdown file', async () => {
   const files = await markdownFiles();
   assert.ok(files.length > 30);
-  const anchors = new Map();
-  const problems = [];
+  const anchors = new Map<string, Set<string>>();
+  const problems: string[] = [];
   for (const file of files) {
     const text = await readText(file);
     for (const { line, target } of linksOf(text)) {
       if (isExternal(target)) continue;
       const [path, fragment] = target.split('#');
-      const targetPath = path === '' ? join(ROOT, file) : absolutePath(file, path);
+      const targetPath = path === '' ? join(ROOT, file) : absolutePath(file, path as string);   // as: split returns at least one element
       try { await access(targetPath); } catch { problems.push(`${file}:${line}: missing ${target}`); continue; }
       if (fragment !== undefined && fragment !== '' && targetPath.endsWith('.md')) {
         const rel = relative(ROOT, targetPath).split('\\').join('/');
         if (!anchors.has(rel)) anchors.set(rel, anchorsOf(await readText(rel)));
-        if (!anchors.get(rel).has(decodeURIComponent(fragment).toLowerCase())) problems.push(`${file}:${line}: no anchor #${fragment} in ${rel}`);
+        if (!(anchors.get(rel) as Set<string>).has(decodeURIComponent(fragment).toLowerCase())) problems.push(`${file}:${line}: no anchor #${fragment} in ${rel}`);   // as: the entry was set just above
       }
     }
   }

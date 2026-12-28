@@ -40,17 +40,18 @@ test('запись не дублирует селекторы: нет matrix/dom
 });
 
 /** Имена типов запроса и ответа по снимку фактов: транзитивно типы полей и базы (`tns:`, а также `s1:guid`); примитивы `s:` — не именованные. */
-function typeClosure(name) {
+function typeClosure(name: string): string[] {
   const complex = new Map(FACTS.complexTypes.map((type) => [type.name, type]));
   const simple = new Set(FACTS.simpleTypes.map((type) => type.name));
-  const seen = new Set(), queue = [];
-  const visit = (type) => { const [prefix, local] = type === null ? [] : type.split(':'); if (prefix === 'tns' || prefix === 's1') queue.push(local); };
-  for (const element of [name, `${name}Response`]) for (const field of FACTS.elements[element]) visit(field.type);
+  const seen = new Set<string>(), queue: string[] = [];
+  // `!` below: a name with a prefix `tns`/`s1` has a local part, every element of a registry name is in the facts snapshot, and the queue is read only while it is not empty.
+  const visit = (type: string | null): void => { const [prefix, local] = type === null ? [] : type.split(':'); if (prefix === 'tns' || prefix === 's1') queue.push(local!); };
+  for (const element of [name, `${name}Response`]) for (const field of FACTS.elements[element]!) visit(field.type);
   while (queue.length > 0) {
-    const type = queue.shift();
+    const type = queue.shift()!;
     if (seen.has(type)) continue;
     seen.add(type);
-    if (complex.has(type)) { const declaration = complex.get(type); if (declaration.base != null) visit(`tns:${declaration.base}`); for (const field of declaration.fields) visit(field.type); }
+    if (complex.has(type)) { const declaration = complex.get(type)!; if (declaration.base != null) visit(`tns:${declaration.base}`); for (const field of declaration.fields) visit(field.type); }
     else assert.ok(simple.has(type) || type === 'guid', `${name}: type ${type} is not in the facts snapshot`);
   }
   return [...seen];

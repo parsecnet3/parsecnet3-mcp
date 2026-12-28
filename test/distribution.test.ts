@@ -1,27 +1,49 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, join, relative } from 'node:path';
 import test from 'node:test';
 import { SERVER_VERSION } from '../src/meta.ts';
 import { moduleReferences } from './helpers/module-syntax.ts';
 import { loadSourceTree, localImports } from './helpers/source-gates.ts';
+import { copyRegularFiles, linkInside, listWorkTreeFiles, makeTempDir, mkdirInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { dependencyProblems } from '../scripts/lib/dependency-policy.ts';
 import { CONTOUR_MASKS, listSourceFiles, resolveSourceModule } from '../scripts/lib/source-files.ts';
 import { ALLOWED_BINARY, auditFiles, auditPaths, auditTree, isTextPath, LABEL_EXCEPTIONS, labelFindings, labelHits, NAME_EXCEPTIONS, PROCESS_EXCEPTIONS, PROCESS_MARKERS, PRIVATE_MARKERS, walkTree } from '../scripts/lib/public-audit.ts';
 
 const root = new URL('../', import.meta.url);
-const read = p => readFile(new URL(p, root), 'utf8');
+const read = (p: string) => readFile(new URL(p, root), 'utf8');
+/** What this test uses of two scripts that it loads by `import()` (their own types are not relied on): the test declares the shapes it reads. */
+interface SdkLaunch {
+  parseArguments(argv: readonly string[]): { readonly wsdl?: string; readonly hash?: string | null; readonly error?: string };
+  childEnv(parentEnv: Readonly<Record<string, string | undefined>>, launch: { readonly wsdl?: string; readonly hash?: string | null }): Record<string, string | undefined>;
+}
+interface PublicationLinks {
+  readonly BUGS_URL: string;
+  readonly HOMEPAGE_URL: string;
+  readonly REPOSITORY_URL: string;
+  readonly ADVISORY_URL: string;
+  readonly DISCUSSIONS_URL: string;
+  readonly CI_BADGE: string;
+  readonly APPROVED_URLS: readonly string[];
+  packageLinkProblems(pkg: unknown): string[];
+  publicationLinkProblems(files: readonly string[], read: (path: string) => Promise<string | undefined>): Promise<string[]>;
+  linkTargets(text: string): { readonly target: string; readonly line: number }[];
+  parseIssueConfig(text: string): { readonly blank: string | null; readonly contacts: readonly { readonly url?: string }[]; readonly errors: readonly string[] };
+}
+// The exception tables of the audit have the type their untyped source gives them (rows of string[], an empty frozen list): the tests read them by these row shapes.
+type ProcessException = string[] & [where: string, anchor: string, label: string, reason: string];
+type LabelException = string[] & [where: string, anchor: string, reason: string];
+type LabelHitsWithExceptions = (text: string, exceptions: readonly string[]) => string[];
 
 test('в поставке нет альтернативных входов, все модули src достижимы из штатного входа', async () => {
   // Модули src/ — `.mjs` и `.ts` (одно логическое имя — один файл); штатный вход — тот из двух файлов `src/server`, который существует.
   const files = listSourceFiles(root, { area: 'src' }).map(name => pathToFileURL(join(fileURLToPath(new URL('src/', root)),...name.split('/'))).href);
   assert.ok(files.length > 0);
-  const visited = new Set();
+  const visited = new Set<string>();
   const srcDir = fileURLToPath(new URL('src/', root));
   const tree = loadSourceTree(fileURLToPath(root), 'src');
-  async function visit(url) {
+  async function visit(url: URL) {
     if (visited.has(url.href)) return;
     visited.add(url.href);
     const path = relative(srcDir, fileURLToPath(url));
@@ -97,7 +119,7 @@ test('сценарий test:sdk без входов: код 2 с понятны�
 });
 
 test('test:sdk: ожидаемый хеш — флаг, иначе релизный пин; PARSECNET_SDK_WSDL_SHA256 вызывающего окружения до тестов не доходит', async () => {
-  const { childEnv, parseArguments } = await import(new URL('scripts/lib/sdk-launch.ts',root));
+  const { childEnv, parseArguments }: SdkLaunch = await import(new URL('scripts/lib/sdk-launch.ts',root).href);
   const stray = 'f'.repeat(64);
   const flagHash = () => 'b'.repeat(64);
   const pinned = parseArguments(['--wsdl','some.wsdl']);
@@ -114,12 +136,10 @@ test('test:sdk: ожидаемый хеш — флаг, иначе релизн�
   assert.equal(childEnv({PARSECNET_SDK_WSDL_SHA256:stray},parseArguments(['--wsdl-sha256',flag,'--wsdl','x'])).PARSECNET_SDK_WSDL_SHA256,flag,'флаг сильнее окружения');
   // The launcher itself, run with a stray hash in its environment and no flag, reaches the pin check: a wrong WSDL file is refused with the pin message.
   const { spawnSync } = await import('node:child_process');
-  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const dir = await mkdtemp(join(tmpdir(),'pn3-sdk-'));
+  const dir = makeTempDir('pn3-sdk-');
   try {
     const bogus = join(dir,'x.wsdl');
-    await writeFile(bogus,'not a wsdl');
+    writeInside(dir,'x.wsdl','not a wsdl');
     const { createHash } = await import('node:crypto');
     // The marker of a parent test run is dropped: with it the nested `node --test` of the launcher would not run the files as a normal run does.
     const { NODE_TEST_CONTEXT, ...inherited } = process.env;
@@ -128,7 +148,7 @@ test('test:sdk: ожидаемый хеш — флаг, иначе релизн�
     const result = spawnSync(process.execPath,[fileURLToPath(new URL('scripts/test-sdk.ts',root)),'--wsdl',bogus],{encoding:'utf8',env:strayEnv,timeout:120000});
     assert.notEqual(result.status,0,'файл с хешем из окружения вызывающего не принят вместо пина');
     assert.match(result.stdout + result.stderr,/SHA-256 of the WSDL differs from the expected value/);
-  } finally { await rm(dir,{recursive:true,force:true}); }
+  } finally { removeTempDir(dir); }
 });
 
 test('аудит публичного дерева: нет следов частного рабочего места, внутренних меток в коде, BOM и CR', async () => {
@@ -137,7 +157,7 @@ test('аудит публичного дерева: нет следов част
 });
 
 test('аудит имён путей: этапные коды, слова review/slice в именах тестов и частные маркеры в имени отвергаются, поведенческие имена проходят', () => {
-  const join = (...parts) => parts.join('');
+  const join = (...parts: string[]) => parts.join('');
   const bad = {
     [join('test/kernel-', 'k', '2-re', 'view-10.test.mjs')]: 'review',
     [join('test/operations-sessions-re', 'view-fixes.test.mjs')]: 'review',
@@ -155,7 +175,7 @@ test('аудит имён путей: этапные коды, слова review
     [join('src/', 'standard', '-v2', '.mjs')]: 'work tag',
   };
   const found = auditPaths(Object.keys(bad));
-  for (const [path, what] of Object.entries(bad)) assert.ok(found.some((line) => line.startsWith(`${path}:`) && line.includes(what.split(' ')[0])), `${path}: ${what}`);
+  for (const [path, what] of Object.entries(bad)) assert.ok(found.some((line) => line.startsWith(`${path}:`) && line.includes(what.split(' ')[0]!)), `${path}: ${what}`);
   const good = ['test/xml-parser.test.mjs', 'test/event-history-read.test.mjs', 'test/helpers/event-history-kit.mjs', 'test/preview-selection.test.mjs', 'test/overview-table.test.mjs',
     'acceptance/helpers/stdio-child.mjs', 'src/operations/GetEvents.mjs', 'src/registry.mjs', 'data/notes/part-1.json', 'docs/en/reference/GetPerson.md', 'docs/ru/catalog.md',
     'scripts/lib/public-audit.mjs', 'test/sha256-digest.test.mjs', 'test/fixtures/wsdl-golden-requests.json', '.gitignore', 'package.json', 'DCO'];
@@ -170,8 +190,8 @@ test('аудит имён путей: этапные коды, слова review
 
 // Process traces (names of reviewers and models, stage codes, edit labels, words about the history of checks, package labels) are rejected; behavioural wording passes.
 async function assertProcessTraces() {
-  const join = (...parts) => parts.join('');
-  const bad = {
+  const join = (...parts: string[]) => parts.join('');
+  const bad: Readonly<Record<string, string>> = {
     'a.mjs': join('// Regressions by the independent ', 'So', 'l and ', 'Astr', 'a.\n'),
     'b.mjs': join('// ', 'G', 'PT found it; ', 'Clau', 'de fixed it; ', 'Op', 'us, ', 'Sonn', 'et, ', 'Cod', 'ex, ', 'Gemi', 'ni.\n'),
     'c.mjs': join('// ', 'K', '2 executor.\n'),
@@ -207,9 +227,9 @@ async function assertProcessTraces() {
     'ee.mjs': join('// the project ', 'решение ', 'C', '2 about the receipt\n'),
     'ff.mjs': join('// see the ', 'finding ', 'AB', '12 of the second pass\n'),
   };
-  const found = await auditFiles(Object.keys(bad), async (path) => bad[path]);
+  const found = await auditFiles(Object.keys(bad), async (path: string) => bad[path]);
   for (const path of Object.keys(bad)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: process trace`)), path);
-  const good = {
+  const good: Readonly<Record<string, string>> = {
     'ok1.mjs': '// Session classes S0…S3; the SHA-256 of the file; U+2028; HTTP 400; K is a key, L is a length.\n',
     'ok2.mjs': "test('the preview lists names; a revision of the selection; rounds up to the byte', () => {});\n",
     'ok3.mjs': join('// Версия R1234 и колонка L1234 в данных не метки; пре', 'вью страницы; кандидат; ревизия выбора.\n'),
@@ -222,20 +242,20 @@ async function assertProcessTraces() {
     'ok9.mjs': "/** the codes of Windows-1251 and CP437 are encodings; (C0 and C1) are control characters */\ntest('S0: no ready session', () => {});\n",
     'docs/ok5.md': 'The package of the release and a package manager. Package a: lowercase prose.\n',
   };
-  const clean = await auditFiles(Object.keys(good), async (path) => good[path]);
+  const clean = await auditFiles(Object.keys(good), async (path: string) => good[path]);
   assert.deepEqual(clean.violations, []);
 }
 
 // Exceptions are narrow and explained: the path exists, the anchor is literally in the file, every exception has a reason.
 async function assertNarrowExceptions() {
-  for (const [where, anchor, label, reason] of PROCESS_EXCEPTIONS) {
+  for (const [where, anchor, label, reason] of PROCESS_EXCEPTIONS as readonly ProcessException[]) {
     assert.ok(PROCESS_MARKERS.some(([name]) => name === label), `${where}: неизвестный вид метки ${label}`);
     assert.ok(typeof reason === 'string' && reason.length >= 40, `${where}: причина`);
     assert.ok(anchor.length >= 10, `${where}: якорь слишком короткий`);
     assert.ok((await read(where)).includes(anchor), `${where}: якорь исключения не найден в файле`);
   }
   // Исключение действует только на своей строке: тот же маркер вне якоря в том же файле отвергается.
-  const [where, anchor] = PROCESS_EXCEPTIONS[0];
+  const [where, anchor] = (PROCESS_EXCEPTIONS as readonly ProcessException[])[0]!;   // !: the rule has exceptions (the loop above checks each)
   const sample = `// ${anchor}\n// the ${['L', '0'].join('')} set\n`;
   const result = await auditFiles([where], async () => sample);
   assert.deepEqual(result.violations.map((line) => line.split(':')[1]), ['2']);
@@ -247,8 +267,8 @@ async function assertNarrowExceptions() {
 test('аудит чувствителен: каждое правило срабатывает на синтетическом файле и не срабатывает на чистом; следы процесса отвергаются, исключения узкие', async () => {
   await assertProcessTraces();
   await assertNarrowExceptions();
-  const join = (...parts) => parts.join('');
-  const dirty = {
+  const join = (...parts: string[]) => parts.join('');
+  const dirty: Readonly<Record<string, string>> = {
     'docs/a.md': join('see ', 'SDK', '_PN3', ' folder\n'),
     'docs/b.md': join('C:', '\\', 'Users', '\\x\n'),
     'docs/c.md': join('/', 'Users', '/x/y\n'),
@@ -260,19 +280,19 @@ test('аудит чувствителен: каждое правило сраб�
     'test/i.mjs': join('// ', 'R', '2', ' tag\n'),
     'scripts/j.mjs': join('// ', 'standard', '-v2', '\n'),
   };
-  const clean = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.mjs': '// Round 2 of the pager. Version 20.\n' };
-  const found = await auditFiles(Object.keys(dirty), async (path) => dirty[path]);
+  const clean: Readonly<Record<string, string>> = { 'docs/ok.md': 'Plain text with /usr/local/bin and C:\\Program Files.\n', 'src/ok.mjs': '// Round 2 of the pager. Version 20.\n' };
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(path)), path);
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path) => clean[path])).violations, []);
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
   // The ignore rule against a review dump is the only place where the name may appear.
   const rule = join('review', '_', 'dump', '*\n');
-  const named = { '.gitignore': rule, 'docs/k.md': rule, 'README.md': rule };
-  const result = await auditFiles(Object.keys(named), async (path) => named[path]);
+  const named: Readonly<Record<string, string>> = { '.gitignore': rule, 'docs/k.md': rule, 'README.md': rule };
+  const result = await auditFiles(Object.keys(named), async (path: string) => named[path]);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['README.md', 'docs/k.md']);
 });
 test('аудит бинарных файлов: допустимы ровно два PNG без чтения; PDF, WSDL, архивы и неизвестные расширения отклоняются по пути без чтения; нечитаемый текст отвергается; .gitignore закрывает те же типы', async () => {
-  const reads = [];
-  const spy = async (path) => { reads.push(path); return 'plain\n'; };
+  const reads: string[] = [];
+  const spy = async (path: string) => { reads.push(path); return 'plain\n'; };
   // The two images of the repository page pass by exact path and are never read.
   assert.deepEqual((await auditFiles(['assets/logo-512.png', 'assets/social-preview.png'], spy)).violations, []);
   assert.deepEqual(reads, []);
@@ -284,10 +304,10 @@ test('аудит бинарных файлов: допустимы ровно д
   // The allow-list is by exact path: the same file name elsewhere is not allowed.
   assert.ok((await auditFiles(['docs/logo-512.png'], spy)).violations.some((line) => line.includes('unexpected binary')));
   // Text files of the tree pass; a text file with a NUL or a replacement character is refused.
-  const texts = { 'a.mjs': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
-  assert.deepEqual((await auditFiles(Object.keys(texts), async (path) => texts[path])).violations, []);
-  const broken = { 'a.mjs': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
-  const result = await auditFiles(Object.keys(broken), async (path) => broken[path]);
+  const texts: Readonly<Record<string, string>> = { 'a.mjs': '// x\n', 'b.md': 'x\n', 'c.json': '{}\n', 'd.svg': '<svg/>\n', 'e.yml': 'a: 1\n', 'f.mts': 'export {};\n', '.gitignore': 'x\n', 'LICENSE': 'x\n', 'DCO': 'x\n', 'NOTICE': 'x\n' };
+  assert.deepEqual((await auditFiles(Object.keys(texts), async (path: string) => texts[path])).violations, []);
+  const broken: Readonly<Record<string, string>> = { 'a.mjs': 'x\u0000y\n', 'b.md': 'bad \ufffd byte\n' };
+  const result = await auditFiles(Object.keys(broken), async (path: string) => broken[path]);
   assert.deepEqual(result.violations.map((line) => line.split(':')[0]).sort(), ['a.mjs', 'b.md']);
   // The ignore rules keep such files out of the repository in the first place.
   const rules = (await read('.gitignore')).split('\n');
@@ -298,8 +318,8 @@ test('аудит бинарных файлов: допустимы ровно д
 });
 
 test('аудит: частный путь находится при любой записи разделителя (\\, \\\\, /, \\/, %2F, %5C, \\u005c, \\u002f) с обеих сторон имени; имя — целый сегмент; соседние допустимые строки не срабатывают', async () => {
-  const join = (...parts) => parts.join('');
-  const hit = (text) => PRIVATE_MARKERS.some((pattern) => pattern.test(text));
+  const join = (...parts: string[]) => parts.join('');
+  const hit = (text: string) => PRIVATE_MARKERS.some((pattern) => pattern.test(text));
   const drive = join('C', ':');
   const name = join('Us', 'ers');
   // Every spelling of the separator, on both sides of the folder name, for a drive path and for the Unix form (the latter needs a name after the second separator when the slash is escaped).
@@ -341,18 +361,18 @@ test('аудит: частный путь находится при любой �
     join('[A-Za-z]:\\\\|\\/', name, '\\/|AppData'),
   ];
   for (const text of clean) assert.equal(hit(text), false, text);
-  const files = Object.fromEntries(clean.map((text, index) => [`docs/clean-${index}.md`, `${text}\n`]));
-  assert.deepEqual((await auditFiles(Object.keys(files), async (path) => files[path])).violations, []);
-  const dirty = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.mjs': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
-  const found = await auditFiles(Object.keys(dirty), async (path) => dirty[path]);
+  const files = Object.fromEntries(clean.map((text, index): [string, string] => [`docs/clean-${index}.md`, `${text}\n`]));
+  assert.deepEqual((await auditFiles(Object.keys(files), async (path: string) => files[path])).violations, []);
+  const dirty: Readonly<Record<string, string>> = { 'data/a.json': `${JSON.stringify({ path: join(drive, '\\', name, '\\x') })}\n`, 'src/d.mjs': `const p = '${join(drive, '\\\\', name, '\\\\x')}';\n`, 'docs/e.md': `${join('%2F', name, '%2FSynthetic')}\n` };
+  const found = await auditFiles(Object.keys(dirty), async (path: string) => dirty[path]);
   for (const path of Object.keys(dirty)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:1: private marker`)), path);
 });
 
 test('аудит меток требований и тестов: метка в комментарии, заголовке теста и начале сообщения отвергается в любом алфавите; технические названия и обычные значения проходят; исключения узкие', async () => {
-  const join = (...parts) => parts.join('');
+  const join = (...parts: string[]) => parts.join('');
   // Labels are built from fragments so that this file holds none: two Latin ones, a three-letter one, one with digits only, a Cyrillic one.
-  const labels = [join('T', '-LEAK'), join('R', '-', 'DER'), join('AB', '-12'), join('ABC', '-X'), join('Я', '-5'), join('ТЗ', '-7'), join('AB', '-CDE', '-FGH'), join('Q', '-ZZ', '-YY', '-X1'), join('Я', '-АБВ', '-ГД')];
-  const bad = [];
+  const labels: readonly [string, string, string, string, string, string, string, string, string] = [join('T', '-LEAK'), join('R', '-', 'DER'), join('AB', '-12'), join('ABC', '-X'), join('Я', '-5'), join('ТЗ', '-7'), join('AB', '-CDE', '-FGH'), join('Q', '-ZZ', '-YY', '-X1'), join('Я', '-АБВ', '-ГД')];
+  const bad: string[] = [];
   for (const [index, label] of labels.entries()) {
     bad.push(`// ${label}: the key is not shown\n`, `  // ${label} the key is not shown\n`, `/**\n * ${label}: the key is not shown\n */\n`, `/* ${label} */ const a = 1;\n`,
       `const a = 1; // ${label}: trailing\n`, `test('${label}: the key is not shown', () => {});\n`, `  test(\`${label} the key is not shown\`, () => {});\n`,
@@ -360,8 +380,8 @@ test('аудит меток требований и тестов: метка в 
       `throw new Error(\`\${x} ${label}: wrong\`);\n`);
     if (index === 0) bad.push(`// (see ${label})\n`, `// codes: UTF-16 and ${label}\n`);
   }
-  const files = Object.fromEntries(bad.map((text, index) => [`test/bad-${index}.mjs`, text]));
-  const found = await auditFiles(Object.keys(files), async (path) => files[path]);
+  const files = Object.fromEntries(bad.map((text, index): [string, string] => [`test/bad-${index}.mjs`, text]));
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
   for (const path of Object.keys(files)) assert.ok(found.violations.some((line) => line.startsWith(`${path}:`) && line.includes(': requirement or test label in a')), `${path}: ${files[path]}`);
   // Documentation prose is not code: the rule is for code, tests and scripts.
   assert.deepEqual((await auditFiles(['docs/x.md'], async () => `${labels[2]} in prose\n`)).violations, []);
@@ -381,29 +401,30 @@ test('аудит меток требований и тестов: метка в 
     '// the dates follow ISO-8601 and the text is ISO-8859-1; see RFC-2616, IEEE-754 and ECMA-262; the class is A-Z0-9\n',
     "test('ISO-8601 dates and RFC-2616 headers are parsed', () => {});\n",
   ];
-  const clean = Object.fromEntries(good.map((text, index) => [`test/ok-${index}.mjs`, text]));
-  assert.deepEqual((await auditFiles(Object.keys(clean), async (path) => clean[path])).violations, []);
+  const clean = Object.fromEntries(good.map((text, index): [string, string] => [`test/ok-${index}.mjs`, text]));
+  assert.deepEqual((await auditFiles(Object.keys(clean), async (path: string) => clean[path])).violations, []);
   // A word that merely starts like a standard is still a label; the allowed names match whole tokens only.
   for (const text of [join('// UTF', '-1X: x\n'), join('// SHA', '-2FA text\n'), join('// JSON', '-RPC2 text\n'), join('// SOAP', '-ENVX text\n'), join('// UTF', '-16LEX text\n')]) {
     assert.ok((await auditFiles(['test/p.mjs'], async () => text)).violations.some((line) => line.includes('requirement or test label')), text);
   }
   // The tokens are checked one by one: an allowed name next to a label does not hide it (checked above with the comment that lists an encoding and a label).
   // Exceptions are narrow and explained: the path exists, the anchor is literally in a line of it, there is a reason.
-  for (const [where, anchor, reason] of LABEL_EXCEPTIONS) {
+  for (const [where, anchor, reason] of LABEL_EXCEPTIONS as readonly LabelException[]) {
     assert.match(where, /^(?:src|test|acceptance|scripts)\//, where);
     assert.ok(typeof reason === 'string' && reason.length >= 40, `${where}: причина`);
     assert.ok(anchor.length >= 6, `${where}: якорь слишком короткий`);
     assert.ok((await read(where)).includes(anchor), `${where}: якорь исключения не найден в файле`);
   }
   // An exception cuts out its anchor only: a label elsewhere on the line is still reported.
-  assert.deepEqual(labelHits(join('// ', labels[0], ' anchor text'), ['anchor text']), ['comment']);
-  assert.deepEqual(labelHits(join('// ', labels[0], ' anchor text'), [join(labels[0], ' anchor text')]), []);
+  // `labelHits` still has the type its untyped source gives it (the exceptions default `[]` is inferred as `never[]`): the call is typed by what the test passes.
+  assert.deepEqual((labelHits as LabelHitsWithExceptions)(join('// ', labels[0], ' anchor text'), ['anchor text']), ['comment']);
+  assert.deepEqual((labelHits as LabelHitsWithExceptions)(join('// ', labels[0], ' anchor text'), [join(labels[0], ' anchor text')]), []);
 });
 
 test('аудит меток, сканер по токенам: заголовок теста на следующей строке, многострочный блочный комментарий без звёздочек, литерал после закрытого комментария и знаки комментария внутри литерала; сообщение аудита не содержит метки', async () => {
-  const join = (...parts) => parts.join('');
+  const join = (...parts: string[]) => parts.join('');
   const label = join('AB', '-CDE', '-FGH'), other = join('Я', '-5');
-  const kinds = (text) => labelFindings(text).map(({ line, kind }) => `${line}:${kind}`);
+  const kinds = (text: string) => labelFindings(text).map(({ line, kind }) => `${line}:${kind}`);
   // A title on a line of its own, after the call, after a comment, with a modifier, for the three callees and a template literal.
   assert.deepEqual(kinds(`test(\n  '${label}: the key is not shown',\n  async () => {});\n`), ['2:test title']);
   assert.deepEqual(kinds(`describe(\n\n  \`group ${label} text\`, () => {});\n`), ['3:test title']);
@@ -424,32 +445,32 @@ test('аудит меток, сканер по токенам: заголово�
   // The first argument of the call is the title; a label in another argument or in an ordinary string in the body is not.
   assert.deepEqual(kinds(`test('plain title', () => { run('inside ${label} text'); });\n`), []);
   // The audit names the place and never the label, on every line.
-  const files = { 'test/a.mjs': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.mjs': `/*\n ${other} a\n*/\n` };
-  const found = await auditFiles(Object.keys(files), async (path) => files[path]);
+  const files: Readonly<Record<string, string>> = { 'test/a.mjs': `test(\n  '${label}: shown',\n  () => {});\n`, 'test/b.mjs': `/*\n ${other} a\n*/\n` };
+  const found = await auditFiles(Object.keys(files), async (path: string) => files[path]);
   assert.deepEqual(found.violations.map((line) => line.split(':').slice(0, 2).join(':')), ['test/a.mjs:2', 'test/b.mjs:2']);
   assert.ok(found.violations.every((line) => !line.includes(label) && !line.includes(other)));
 });
 
 test('аудит дерева: ссылка и junction отклоняются по имени и не открываются; содержимое за ссылкой не читается; обычные файлы и папки проходят', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-audit-links-'));
+  const dir = makeTempDir('pn3-audit-links-');
   try {
     const tree = join(dir, 'tree'), outside = join(dir, 'outside');
-    await mkdir(join(tree, 'docs'), { recursive: true });
-    await mkdir(join(tree, 'real'), { recursive: true });
-    await mkdir(outside, { recursive: true });
-    await writeFile(join(tree, 'docs', 'a.md'), 'plain\n', 'utf8');
-    await writeFile(join(tree, 'real', 'b.md'), 'plain\n', 'utf8');
+    mkdirInside(dir, 'tree/docs');
+    mkdirInside(dir, 'tree/real');
+    mkdirInside(dir, 'outside');
+    writeInside(dir, 'tree/docs/a.md', 'plain\n');
+    writeInside(dir, 'tree/real/b.md', 'plain\n');
     // What lies behind a link would be a violation if the audit followed it.
-    await writeFile(join(outside, 'leak.md'), `${['SDK', '_PN3'].join('')} private\n`, 'utf8');
-    await writeFile(join(outside, 'one.md'), 'plain\n', 'utf8');
+    writeInside(dir, 'outside/leak.md', `${['SDK', '_PN3'].join('')} private\n`);
+    writeInside(dir, 'outside/one.md', 'plain\n');
     const clean = await walkTree(tree);
     assert.deepEqual(clean, { files: ['docs/a.md', 'real/b.md'], links: [], other: [] });
     assert.deepEqual((await auditTree(tree)).violations, []);
     // A directory link (a junction on Windows needs no privilege; a symbolic link elsewhere).
-    await symlink(outside, join(tree, 'linked'), 'junction');
-    const skipped = [];
+    if (!linkInside(dir, 'tree/linked', outside, 'dir', t)) throw new Error('the directory link was not created');
+    const skipped: string[] = [];
     // A file symbolic link may need a privilege on Windows: when it cannot be created the case is reported as skipped, never as passed.
-    try { await symlink(join(outside, 'one.md'), join(tree, 'docs', 'file-link.md'), 'file'); } catch (error) { skipped.push(`file symbolic link not created (${error.code})`); }
+    linkInside(dir, 'tree/docs/file-link.md', join(outside, 'one.md'), 'file', { diagnostic: (message) => { skipped.push(message); } });
     const walked = await walkTree(tree);
     assert.deepEqual(walked.files, ['docs/a.md', 'real/b.md'], 'за ссылкой ничего не перечислено');
     assert.deepEqual(walked.links, skipped.length === 0 ? ['docs/file-link.md', 'linked'] : ['linked']);
@@ -459,11 +480,11 @@ test('аудит дерева: ссылка и junction отклоняются �
     assert.ok(!audit.violations.some((line) => line.includes('leak.md') || line.includes('private marker')), 'содержимое за ссылкой не прочитано');
     assert.equal(audit.violations.length, skipped.length === 0 ? 2 : 1);
     for (const note of skipped) t.diagnostic(`пропущено: ${note}`);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('package.json: repository, bugs и homepage — ровно утверждённые значения; неверный URL, лишний ключ, другой тип и пропуск отвергаются', async () => {
-  const { BUGS_URL, HOMEPAGE_URL, REPOSITORY_URL, packageLinkProblems } = await import(new URL('scripts/lib/publication-links.ts', root));
+  const { BUGS_URL, HOMEPAGE_URL, REPOSITORY_URL, packageLinkProblems }: PublicationLinks = await import(new URL('scripts/lib/publication-links.ts', root).href);
   const pkg = JSON.parse(await read('package.json'));
   assert.equal(REPOSITORY_URL, 'git+https://github.com/parsecnet3/parsecnet3-mcp.git');
   assert.deepEqual(pkg.repository, { type: 'git', url: REPOSITORY_URL });
@@ -493,7 +514,7 @@ test('package.json: repository, bugs и homepage — ровно утверждё
   for (const [label, patch] of Object.entries(variants)) {
     const problems = packageLinkProblems({ ...good, ...patch });
     assert.equal(problems.length, 1, `${label}: ${problems.join('; ')}`);
-    assert.match(problems[0], /^package\.json: "(repository|bugs|homepage)" must be exactly/, label);
+    assert.match(problems[0]!, /^package\.json: "(repository|bugs|homepage)" must be exactly/, label);
   }
   assert.equal(packageLinkProblems({}).length, 3);
   // The release check runs this very rule: a wrong URL in a copy of the package fails it, the real package does not.
@@ -557,11 +578,11 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   const jobs = text.slice(text.indexOf('\njobs:\n') + 1);
   const names = [...jobs.matchAll(/^ {2}([a-z][\w-]*):\s*$/gm)].map((match) => match[1]);
   assert.deepEqual(names, ['hygiene', 'checks']);
-  const section = (name) => { const start = jobs.search(new RegExp(`^ {2}${name}:\\s*$`, 'm')); const next = names[names.indexOf(name) + 1]; const end = next ? jobs.search(new RegExp(`^ {2}${next}:\\s*$`, 'm')) : jobs.length; return jobs.slice(start, end); };
-  const pins = { 'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce' };
+  const section = (name: string) => { const start = jobs.search(new RegExp(`^ {2}${name}:\\s*$`, 'm')); const next = names[names.indexOf(name) + 1]; const end = next ? jobs.search(new RegExp(`^ {2}${next}:\\s*$`, 'm')) : jobs.length; return jobs.slice(start, end); };
+  const pins: Readonly<Record<string, string>> = { 'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce' };
   const uses = [...text.matchAll(/^\s*(?:- )?uses: (\S+)@(\S+)/gm)];
   assert.equal(uses.length, 4, 'два действия в каждой из двух задач');
-  for (const [, action, ref] of uses) assert.equal(pins[action], ref, `${action}: закрепление по SHA`);
+  for (const [, action, ref] of uses) assert.equal(pins[action!], ref, `${action}: закрепление по SHA`);
   const hygiene = section('hygiene');
   assert.match(hygiene, /^ {4}runs-on: ubuntu-latest$/m);
   assert.match(hygiene, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
@@ -592,38 +613,39 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
 });
 
 test('адреса репозитория: приватный канал в английской и русской частях, config.yml, SUPPORT, бейджи README и чужой адрес — по отрицательному примеру на каждый случай; реальное дерево проходит', async () => {
-  const { ADVISORY_URL, APPROVED_URLS, CI_BADGE, DISCUSSIONS_URL, publicationLinkProblems } = await import(new URL('scripts/lib/publication-links.ts', root));
+  const { ADVISORY_URL, APPROVED_URLS, CI_BADGE, DISCUSSIONS_URL, publicationLinkProblems }: PublicationLinks = await import(new URL('scripts/lib/publication-links.ts', root).href);
   const { files } = await walkTree(fileURLToPath(root));
-  const originals = Object.fromEntries(await Promise.all(files.filter(isTextPath).map(async (path) => [path, await read(path)])));
-  const run = (patch) => { const map = { ...originals, ...patch }; for (const key of Object.keys(map)) if (map[key] === undefined) delete map[key]; return publicationLinkProblems(Object.keys(map), async (path) => map[path]); };
+  // `!` on `originals[...]` below: every path read is a file of the real tree (read just above); a missing one would be a TypeError, as before.
+  const originals: Readonly<Record<string, string>> = Object.fromEntries(await Promise.all(files.filter(isTextPath).map(async (path: string): Promise<[string, string]> => [path, await read(path)])));
+  const run = (patch: Readonly<Record<string, string | undefined>>) => { const map: Record<string, string | undefined> = { ...originals, ...patch }; for (const key of Object.keys(map)) if (map[key] === undefined) delete map[key]; return publicationLinkProblems(Object.keys(map), async (path) => map[path]); };
   assert.deepEqual(await run({}), []);
   assert.equal(APPROVED_URLS.includes(ADVISORY_URL) && APPROVED_URLS.includes(DISCUSSIONS_URL), true);
-  const split = (text) => text.indexOf('\n## Русский');
-  const inPart = (path, part, transform) => { const text = originals[path]; const at = split(text); assert.ok(at > 0, path); return { [path]: part === 'ru' ? text.slice(0, at) + transform(text.slice(at)) : transform(text.slice(0, at)) + text.slice(at) }; };
-  const swapAll = (from, to) => (text) => { assert.ok(text.includes(from), `в части нет ${from}`); return text.split(from).join(to); };
+  const split = (text: string) => text.indexOf('\n## Русский');
+  const inPart = (path: string, part: string, transform: (text: string) => string) => { const text = originals[path]!; const at = split(text); assert.ok(at > 0, path); return { [path]: part === 'ru' ? text.slice(0, at) + transform(text.slice(at)) : transform(text.slice(0, at)) + text.slice(at) }; };
+  const swapAll = (from: string, to: string) => (text: string) => { assert.ok(text.includes(from), `в части нет ${from}`); return text.split(from).join(to); };
   const wrong = 'https://github.com/parsecnet3/parsecnet3-mcp/security/advisories';
-  const cases = [
+  const cases: readonly (readonly [string, Readonly<Record<string, string | undefined>>, RegExp, RegExp?])[] = [
     ['SECURITY.md, подменена только русская ссылка', inPart('SECURITY.md', 'ru', swapAll(ADVISORY_URL, wrong)), /SECURITY\.md: the Russian part must hold the address .*advisories\/new/, /SECURITY\.md: the English part/],
     ['SECURITY.md, подменена только английская ссылка', inPart('SECURITY.md', 'en', swapAll(ADVISORY_URL, wrong)), /SECURITY\.md: the English part must hold/, /SECURITY\.md: the Russian part/],
     ['CONTRIBUTING.md, русская ссылка на приватный приём', inPart('CONTRIBUTING.md', 'ru', swapAll(ADVISORY_URL, `${ADVISORY_URL}/`)), /CONTRIBUTING\.md: the Russian part must hold the address .*advisories\/new/, /CONTRIBUTING\.md: the English part/],
     ['CONTRIBUTING.md, английская ссылка на Discussions', inPart('CONTRIBUTING.md', 'en', swapAll(DISCUSSIONS_URL, 'https://github.com/parsecnet3/parsecnet3-mcp/discussion')), /CONTRIBUTING\.md: the English part must hold the address .*discussions/, /CONTRIBUTING\.md: the Russian part/],
     ['SUPPORT.md, русская ссылка заменена', inPart('.github/SUPPORT.md', 'ru', swapAll(ADVISORY_URL, 'https://github.com/parsecnet3/parsecnet3-mcp/security/policy')), /SUPPORT\.md: the Russian part must hold the address .*advisories\/new/, /SUPPORT\.md: the English part/],
-    ['config.yml, подменён адрес приватного приёма', { '.github/ISSUE_TEMPLATE/config.yml': swapAll(ADVISORY_URL, 'https://example.com/report')(originals['.github/ISSUE_TEMPLATE/config.yml']) }, /config\.yml: the contact links must be exactly/],
-    ['config.yml, подменён адрес обсуждений на другой адрес организации', { '.github/ISSUE_TEMPLATE/config.yml': swapAll(DISCUSSIONS_URL, 'https://github.com/parsecnet3/other/discussions')(originals['.github/ISSUE_TEMPLATE/config.yml']) }, /config\.yml: the contact links must be exactly/],
+    ['config.yml, подменён адрес приватного приёма', { '.github/ISSUE_TEMPLATE/config.yml': swapAll(ADVISORY_URL, 'https://example.com/report')(originals['.github/ISSUE_TEMPLATE/config.yml']!) }, /config\.yml: the contact links must be exactly/],
+    ['config.yml, подменён адрес обсуждений на другой адрес организации', { '.github/ISSUE_TEMPLATE/config.yml': swapAll(DISCUSSIONS_URL, 'https://github.com/parsecnet3/other/discussions')(originals['.github/ISSUE_TEMPLATE/config.yml']!) }, /config\.yml: the contact links must be exactly/],
     ['config.yml, третья ссылка', { '.github/ISSUE_TEMPLATE/config.yml': `${originals['.github/ISSUE_TEMPLATE/config.yml']}  - name: Extra\n    url: https://example.com/extra\n    about: x\n` }, /config\.yml: the contact links must be exactly/],
-    ['config.yml, пустые issue разрешены', { '.github/ISSUE_TEMPLATE/config.yml': originals['.github/ISSUE_TEMPLATE/config.yml'].replace('blank_issues_enabled: false', 'blank_issues_enabled: true') }, /config\.yml: blank_issues_enabled must be false/],
+    ['config.yml, пустые issue разрешены', { '.github/ISSUE_TEMPLATE/config.yml': originals['.github/ISSUE_TEMPLATE/config.yml']!.replace('blank_issues_enabled: false', 'blank_issues_enabled: true') }, /config\.yml: blank_issues_enabled must be false/],
     ['config.yml, файла нет', { '.github/ISSUE_TEMPLATE/config.yml': undefined }, /config\.yml: missing/],
     ['SUPPORT.md, файла нет', { '.github/SUPPORT.md': undefined }, /SUPPORT\.md: missing/],
-    ['README.ru.md, бейдж на другую ветку', { 'README.ru.md': swapAll('badge.svg?branch=main', 'badge.svg?branch=dev')(originals['README.ru.md']) }, /README\.ru\.md: the CI badge line must be exactly/],
-    ['README.md, бейдж убран', { 'README.md': originals['README.md'].replace(CI_BADGE, '') }, /README\.md: the CI badge line must be exactly/],
-    ['SECURITY.md, нет русской части', { 'SECURITY.md': originals['SECURITY.md'].replace('\n## Русский', '\n## Russian') }, /SECURITY\.md: no Russian part/],
+    ['README.ru.md, бейдж на другую ветку', { 'README.ru.md': swapAll('badge.svg?branch=main', 'badge.svg?branch=dev')(originals['README.ru.md']!) }, /README\.ru\.md: the CI badge line must be exactly/],
+    ['README.md, бейдж убран', { 'README.md': originals['README.md']!.replace(CI_BADGE, '') }, /README\.md: the CI badge line must be exactly/],
+    ['SECURITY.md, нет русской части', { 'SECURITY.md': originals['SECURITY.md']!.replace('\n## Русский', '\n## Russian') }, /SECURITY\.md: no Russian part/],
     ['чужой адрес организации в документации', { 'docs/en/index.md': `${originals['docs/en/index.md']}\nSee https://github.com/parsecnet3/other-repo for details.\n` }, /docs\/en\/index\.md:\d+: address https:\/\/github\.com\/parsecnet3\/other-repo is not one of/],
     ['похожая организация', { 'docs/ru/index.md': `${originals['docs/ru/index.md']}\nhttps://github.com/parsecnet3-evil/x\n` }, /docs\/ru\/index\.md:\d+: address https:\/\/github\.com\/parsecnet3-evil\/x is not/],
     ['адрес без схемы', { 'docs/en/index.md': `${originals['docs/en/index.md']}\ngithub.com/parsecnet3/parsecnet3-mcp/security/advisories/new\n` }, /docs\/en\/index\.md:\d+: address github\.com\/parsecnet3\/parsecnet3-mcp\/security\/advisories\/new is not/],
     ['схема http', { 'docs/en/index.md': `${originals['docs/en/index.md']}\nhttp://github.com/parsecnet3/parsecnet3-mcp/discussions\n` }, /address http:\/\/github\.com\/parsecnet3\/parsecnet3-mcp\/discussions is not/],
     ['другой регистр', { 'docs/en/index.md': `${originals['docs/en/index.md']}\nhttps://github.com/Parsecnet3/parsecnet3-mcp/discussions\n` }, /address https:\/\/github\.com\/Parsecnet3\/parsecnet3-mcp\/discussions is not/],
     ['хвостовая косая черта', { 'docs/en/index.md': `${originals['docs/en/index.md']}\n[x](https://github.com/parsecnet3/parsecnet3-mcp/discussions/)\n` }, /address https:\/\/github\.com\/parsecnet3\/parsecnet3-mcp\/discussions\/ is not/],
-    ['чужой адрес в package.json', { 'package.json': originals['package.json'].replace('/issues"', '/issues/1"') }, /package\.json:\d+: address .*issues\/1 is not/],
+    ['чужой адрес в package.json', { 'package.json': originals['package.json']!.replace('/issues"', '/issues/1"') }, /package\.json:\d+: address .*issues\/1 is not/],
   ];
   for (const [name, patch, expected, absent] of cases) {
     const problems = await run(patch);
@@ -637,7 +659,7 @@ test('адреса репозитория: приватный канал в ан
 
 test('release:check --skip-tests (задача hygiene) находит подмену русской ссылки на приватный приём и правку config.yml в копии дерева', async () => {
   const { spawnSync } = await import('node:child_process');
-  const { ADVISORY_URL } = await import(new URL('scripts/lib/publication-links.ts', root));
+  const { ADVISORY_URL }: PublicationLinks = await import(new URL('scripts/lib/publication-links.ts', root).href);
   const { copyRegularFiles, listWorkTreeFiles, makeTempDir, removeTempDir, writeInside } = await import('./helpers/temp-tree.ts');
   const dir = makeTempDir('pn3-links-');
   try {
@@ -666,16 +688,17 @@ test('release:check --skip-tests (задача hygiene) находит подм�
 });
 
 test('адреса репозитория: шлюз проверяет цели ссылок и структуру config.yml, а не наличие строки; по случаю на каждую форму ссылки и записи ключа', async () => {
-  const { ADVISORY_URL, DISCUSSIONS_URL, linkTargets, parseIssueConfig, publicationLinkProblems } = await import(new URL('scripts/lib/publication-links.ts', root));
+  const { ADVISORY_URL, DISCUSSIONS_URL, linkTargets, parseIssueConfig, publicationLinkProblems }: PublicationLinks = await import(new URL('scripts/lib/publication-links.ts', root).href);
   const { files } = await walkTree(fileURLToPath(root));
-  const originals = Object.fromEntries(await Promise.all(files.filter(isTextPath).map(async (path) => [path, await read(path)])));
-  const run = (patch) => { const map = { ...originals, ...patch }; return publicationLinkProblems(Object.keys(map), async (path) => map[path]); };
+  // `!` on `originals[...]` below: every path read is a file of the real tree (read just above); a missing one would be a TypeError, as before.
+  const originals: Readonly<Record<string, string>> = Object.fromEntries(await Promise.all(files.filter(isTextPath).map(async (path: string): Promise<[string, string]> => [path, await read(path)])));
+  const run = (patch: Readonly<Record<string, string | undefined>>) => { const map: Record<string, string | undefined> = { ...originals, ...patch }; return publicationLinkProblems(Object.keys(map), async (path) => map[path]); };
   const CONFIG = '.github/ISSUE_TEMPLATE/config.yml';
-  const config = originals[CONFIG];
-  const inRussian = (path, transform) => { const text = originals[path]; const at = text.indexOf('\n## Русский'); assert.ok(at > 0, path); return { [path]: text.slice(0, at) + transform(text.slice(at)) }; };
+  const config = originals[CONFIG]!;
+  const inRussian = (path: string, transform: (text: string) => string) => { const text = originals[path]!; const at = text.indexOf('\n## Русский'); assert.ok(at > 0, path); return { [path]: text.slice(0, at) + transform(text.slice(at)) }; };
   const SECURITY_LINK = new RegExp(`\\[[^\\]]*\\]\\(${ADVISORY_URL.replaceAll('.', '\\.')}\\)`);
   /** The Russian link to the private report is taken out of the text and replaced by `markup`; the approved address stays only as plain text. */
-  const replaced = (markup, tail = '') => inRussian('SECURITY.md', (part) => { assert.match(part, SECURITY_LINK); return `${part.replace(SECURITY_LINK, markup)}\nПлоский текст: ${ADVISORY_URL}\n${tail}`; });
+  const replaced = (markup: string, tail = '') => inRussian('SECURITY.md', (part) => { assert.match(part, SECURITY_LINK); return `${part.replace(SECURITY_LINK, markup)}\nПлоский текст: ${ADVISORY_URL}\n${tail}`; });
   const elsewhere = 'https://example.com/report';
 
   // The link targets of every form are read; code, comments and plain text are not links.
@@ -730,7 +753,7 @@ test('адреса репозитория: шлюз проверяет цели 
   const quoted = `"blank_issues_enabled": false\n'contact_links':\n  - "name": 'A'\n    'url': "${ADVISORY_URL}"\n    about: B # comment\n  - name: C\n    url: ${DISCUSSIONS_URL}\n    "about": 'D'\n`;
   assert.deepEqual(await run({ [CONFIG]: quoted }), []);
   assert.deepEqual(await run({ [CONFIG]: `# a comment\n\n${quoted}` }), []);
-  const bad = {
+  const bad: Readonly<Record<string, string>> = {
     'ключ url в одинарных кавычках, адрес чужой': quoted.replace(`url: ${DISCUSSIONS_URL}`, `'url': ${elsewhere}`),
     'поток вместо блока': `blank_issues_enabled: false\ncontact_links: [{name: a, url: ${ADVISORY_URL}, about: b}, {name: c, url: ${DISCUSSIONS_URL}, about: d}]\n`,
     'якорь': quoted.replace(`"${ADVISORY_URL}"`, `&u ${ADVISORY_URL}`),

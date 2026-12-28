@@ -75,8 +75,10 @@ export function cleanEnv(caFile: string | null | undefined): Record<string, stri
 // alone and hangs in a crowded run. Slices of SLICE_BYTES with a turn of the loop between them let the reader drain the socket.
 export const SLICE_BYTES = 64 * 1024;
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** What `writeInSlices` needs of its target: a server response, a client request (the test of the limit writes a request) or a test double. */
+export type SliceSink = { readonly destroyed: boolean; readonly socket?: { readonly destroyed: boolean } | null | undefined; write(chunk: Buffer, done?: () => void): boolean };
 /** Writes `payload` to `res` (without ending it); resolves true when everything was written, false when the response was torn down meanwhile. */
-export async function writeInSlices(res: ServerResponse, payload: Buffer): Promise<boolean> {
+export async function writeInSlices(res: SliceSink, payload: Buffer): Promise<boolean> {
   for (let offset = 0; offset < payload.length; offset += SLICE_BYTES) {
     if (res.destroyed || res.socket?.destroyed) return false;
     const last = offset + SLICE_BYTES >= payload.length;
