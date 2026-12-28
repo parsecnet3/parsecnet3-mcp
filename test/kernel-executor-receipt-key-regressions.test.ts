@@ -2,29 +2,37 @@
 // публикация ссылки, опускание по пути и типу, границы выдачи. Каждый тест закрепляет исправленное поведение; группы помечены в названиях тестов словами.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, Fragment, HttpReply, Json, JsonObject, LimitInfo, OpenInspection, Operation, OperationSpec, Pager, ToolResult, Warning, XmlNode } from '../contracts/kernel.d.mts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { bindingFor, bytes, faultReply, KEYS, kernel, OPS, phases, publish, R, rig, SPECS, sc, sessionRefFor, xmlReply } from './helpers/kernel-executor-kit.ts';
 
 const { typeLayer } = kernel;
 const { MS, NS } = typeLayer;
-const define = (spec) => kernel.operation.defineOperation(spec);
+type Rig = ReturnType<typeof rig>;
+/** Тело выдачи для проверок файла: `data`, `mcp.warnings`, `mcp.page` присутствуют там, где к ним обращаются (форму подтверждают соседние утверждения). */
+type Shown<Data extends Json = Json> = { readonly data: Data; readonly mcp: { readonly outcome: string; readonly warnings: readonly Warning[]; readonly page: { readonly mode: string; readonly cursor?: string } } };
+type Warned = { readonly mcp: { readonly warnings: readonly [Warning, ...Warning[]] } };
+type Paged = { readonly structuredContent: Fragment };
+type OutputSchema = { readonly oneOf: readonly { readonly $ref: string }[]; readonly $defs: { readonly [name: string]: JsonObject; readonly GuidResult: { readonly properties: JsonObject }; readonly AbsentReceipt: { readonly properties: { readonly mcp: { readonly required: readonly string[]; readonly properties: { readonly warnings: { readonly minItems: number } } } } } } };
+const define = (spec: OperationSpec) => kernel.operation.defineOperation(spec);
 const I = 'xmlns:i="http://www.w3.org/2001/XMLSchema-instance"';
 const XS_DECL = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"';
 const GUID = KEYS.other;
 const xmlBudget = { maxDepth: 64, maxNodes: 10_000 };
-const nodeOf = (op, reply) => typeLayer.decodeSoap(bindingFor()(op), reply, xmlBudget);
-const receipt = (op, reply) => op.inspectReceipt(nodeOf(op, reply));
-const err = (result) => { assert.equal(result.isError, true); return sc(result).error; };
-const failShape = (result) => { const e = err(result); return [e.code, e.phase, e.outcome, e.closeState]; };
-const explicit = (r, extra) => ({ sessionRef: sessionRefFor(r.store), ...extra });
-const shape = (error) => [error.code, error.phase, error.outcome, error.closeState];
-const rejects = async (promise) => { try { await promise; } catch (error) { return error; } throw new Error('ожидалось отклонение'); };
-const plan = (r, op, args) => r.engine.prepare(op, op.buildRequest(args), args);
+const nodeOf = (op: Operation, reply: HttpReply): XmlNode => typeLayer.decodeSoap(bindingFor()(op), reply, xmlBudget) as XmlNode;   // `as`: в этих тестах ответ — не Fault, `decodeSoap` возвращает узел
+const receipt = (op: Operation, reply: HttpReply) => op.inspectReceipt(nodeOf(op, reply));
+const err = (result: ToolResult) => { assert.equal(result.isError, true); return sc(result).error as Failure['error']; };   // `as`: при `isError: true` ошибка присутствует (проверено строкой выше)
+const failShape = (result: ToolResult) => { const e = err(result); return [e.code, e.phase, e.outcome, e.closeState]; };
+const explicit = (r: Rig, extra?: Readonly<Record<string, unknown>>) => ({ sessionRef: sessionRefFor(r.store), ...extra });
+const shape = (error: KernelError) => [error.code, error.phase, error.outcome, error.closeState];
+const rejects = async (promise: Promise<unknown>): Promise<KernelError> => { try { await promise; } catch (error) { return error as KernelError; } throw new Error('ожидалось отклонение'); };
+const plan = (r: Rig, op: Operation, args: Readonly<JsonObject>) => r.engine.prepare(op, op.buildRequest(args), args);
 const syntheticOnly = { skip: kernel.realTypeLayer ? 'синтетические типы вне WSDL_TYPES реального кодека типов' : false };
 
 // ───────── квитанция и KeyProof ─────────
 test('квитанция: Result и …Result проверяются по QName и XSD — атрибуты, nil, xsi:type, пробелы XSD (не JS trim); обязательный результат и xsi:nil → bad_receipt', () => {
   const op = OPS.DeleteOrgUnit;
-  const base = (result) => xmlReply('DeleteOrgUnit', `<DeleteOrgUnitResult>${result}</DeleteOrgUnitResult>`);
+  const base = (result: string) => xmlReply('DeleteOrgUnit', `<DeleteOrgUnitResult>${result}</DeleteOrgUnitResult>`);
   assert.equal(receipt(op, base('<Result>0</Result>')), 'confirmed');
   assert.equal(receipt(op, base('<Result> \n\t0 \r\n</Result>')), 'confirmed', 'пробелы XSD (collapse)');
   assert.equal(receipt(op, base('<Result>\u00a00</Result>')), 'unknown', 'NBSP — не XML-пробел');
@@ -46,7 +54,7 @@ test('квитанция: Result и …Result проверяются по QName 
 
 test('квитанция: void — корректная пустая обёртка (без атрибутов; XML-пробелы допустимы); значимый value — только пригодный результат', () => {
   const close = OPS.CloseSession;
-  const body = (attr, inner = '') => ({ status: 200, contentType: 'text/xml; charset=utf-8', body: bytes(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><CloseSessionResponse ${attr} xmlns="${NS}">${inner}</CloseSessionResponse></s:Body></s:Envelope>`) });
+  const body = (attr: string, inner = '') => ({ status: 200, contentType: 'text/xml; charset=utf-8', body: bytes(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><CloseSessionResponse ${attr} xmlns="${NS}">${inner}</CloseSessionResponse></s:Body></s:Envelope>`) });
   assert.equal(receipt(close, body('')), 'confirmed');
   assert.equal(receipt(close, body('', ' \n ')), 'confirmed');
   assert.equal(receipt(close, body('foo="1"')), 'unknown', 'атрибут на обёртке');
@@ -62,10 +70,10 @@ test('квитанция: void — корректная пустая обёрт�
 
 test('квитанция: KeyProof — единственный, не nil, без посторонних атрибутов, канонический xs:guid; повреждение самого ключа отличается от повреждения соседнего поля', () => {
   const { openKeyProof } = kernel.shared;
-  const open = (inner, attr = '') => OPS.OpenSession.inspectOpen(nodeOf(OPS.OpenSession, xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value ${attr}>${inner}</Value></OpenSessionResult>`)));
+  const open = (inner: string, attr = ''): OpenInspection => (OPS.OpenSession.inspectOpen as NonNullable<Operation['inspectOpen']>)(nodeOf(OPS.OpenSession, xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value ${attr}>${inner}</Value></OpenSessionResult>`)));
   const roots = `<RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID>`;
-  const key = (value, attr = '') => `<SessionID ${attr}>${value}</SessionID>`;
-  const proofOf = (inspection) => (inspection.keyProof === null ? null : openKeyProof(inspection.keyProof));
+  const key = (value: string, attr = '') => `<SessionID ${attr}>${value}</SessionID>`;
+  const proofOf = (inspection: OpenInspection) => (inspection.keyProof === null ? null : openKeyProof(inspection.keyProof));
   assert.equal(proofOf(open(key(KEYS.session) + roots)), KEYS.session);
   assert.equal(proofOf(open(key(`\n ${KEYS.session}\t`) + roots)), KEYS.session, 'XML-пробелы вокруг ключа');
   for (const [name, bad] of [['NBSP', key(`\u00a0${KEYS.session}`)], ['nil', key('', `${I} i:nil="true"`)], ['атрибут', key(KEYS.session, 'foo="1"')], ['чужой xsi:type', key(KEYS.session, `${I} ${XS_DECL} i:type="xs:string"`)],
@@ -82,9 +90,9 @@ test('квитанция: KeyProof — единственный, не nil, бе�
 });
 
 test('квитанция: внутренний Open без достоверного ключа — ни метода, ни Close; при достоверном ключе и неполном соседнем поле — одна попытка Close; отказ службы с ключом Close не вызывает', async () => {
-  const mk = (inner, code = 0) => xmlReply('OpenSession', `<OpenSessionResult><Result>${code}</Result><Value>${inner}</Value></OpenSessionResult>`);
+  const mk = (inner: string, code = 0) => xmlReply('OpenSession', `<OpenSessionResult><Result>${code}</Result><Value>${inner}</Value></OpenSessionResult>`);
   const roots = `<RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID>`;
-  const run = async (reply, extra = [R.close()]) => { const r = rig({ replies: [reply, ...extra] }); const error = await rejects(plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run()); return { r, error }; };
+  const run = async (reply: HttpReply, extra = [R.close()]) => { const r = rig({ replies: [reply, ...extra] }); const error = await rejects(plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run()); return { r, error }; };
   const nokey = await run(mk(`<SessionID foo="1">${KEYS.internal}</SessionID>${roots}`));
   assert.deepEqual([shape(nokey.error), phases(nokey.r.calls)], [['bad_receipt', 'open', 'not_sent', 'not_attempted'], ['open']]);
   const neighbour = await run(mk(`<SessionID>${KEYS.internal}</SessionID><RootOrgUnitID>x</RootOrgUnitID>`));
@@ -94,8 +102,8 @@ test('квитанция: внутренний Open без достоверно�
 });
 
 test('квитанция: внутренний Close подтверждается только корректным пустым ответом (атрибуты, лишние элементы, чужое содержимое — unconfirmed); результат метода не меняется', async () => {
-  const closeBody = (attr, inner = '') => ({ status: 200, contentType: 'text/xml; charset=utf-8', body: bytes(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><CloseSessionResponse ${attr} xmlns="${NS}">${inner}</CloseSessionResponse></s:Body></s:Envelope>`) });
-  for (const [reply, expected] of [[closeBody(''), 'closed'], [closeBody('', '\n'), 'closed'], [closeBody('foo="1"'), 'unconfirmed'], [closeBody('', '<x/>'), 'unconfirmed'], [closeBody('', 'мусор'), 'unconfirmed']]) {
+  const closeBody = (attr: string, inner = ''): HttpReply => ({ status: 200, contentType: 'text/xml; charset=utf-8', body: bytes(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><CloseSessionResponse ${attr} xmlns="${NS}">${inner}</CloseSessionResponse></s:Body></s:Envelope>`) });
+  for (const [reply, expected] of [[closeBody(''), 'closed'], [closeBody('', '\n'), 'closed'], [closeBody('foo="1"'), 'unconfirmed'], [closeBody('', '<x/>'), 'unconfirmed'], [closeBody('', 'мусор'), 'unconfirmed']] satisfies [HttpReply, string][]) {
     const r = rig({ replies: [R.open(KEYS.internal), R.base('DeleteOrgUnit'), reply] });
     const result = await plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run();
     assert.deepEqual([result.close, result.receipt, result.parsed.data], [expected, 'confirmed', { Result: 0 }]);
@@ -121,8 +129,8 @@ test('аренда: подтверждённый consume инвалидируе�
 });
 
 test('аренда: подтверждённое закрытие применяется к аренде, использованной для отправки: TTL истёк во время запроса — инвалидация всё равно выполнена; ссылка заново не разрешается', async () => {
-  const events = [];
-  let handle;
+  const events: string[] = [];
+  let handle: Rig;
   const r = rig({
     replies: [R.close()],
     wrapRefs: (store) => ({ ...store, resolve: (...args) => { events.push('resolve'); return store.resolve(...args); }, invalidate: (lease, reason) => { events.push(`invalidate:${reason}`); return store.invalidate(lease, reason); } }),
@@ -155,24 +163,24 @@ test('открыватель: отказ открывателя при прис�
   r.store.reserve('report', r.store.resolve(session, 'session'));   // ёмкость не заняла ни ссылка, ни карантин (сеанс + один резерв = 2)
   const open = rig({ replies: [xmlReply('OpenSession', `<OpenSessionResult><Result>-5</Result><ErrorMessage>вход запрещён</ErrorMessage><Value><SessionID>${KEYS.session}</SessionID><RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID></Value></OpenSessionResult>`)], maxRefs: 1 });
   const denied = await open.call(OPS.OpenSession, {});
-  assert.deepEqual([denied.isError, sc(denied).data, sc(denied).mcp.outcome, sc(denied).mcp.warnings.map((w) => w.code)], [true, { Result: -5, ErrorMessage: 'вход запрещён', Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory } }, 'rejected', ['service_key_omitted']]);
+  assert.deepEqual([denied.isError, sc(denied).data, (sc(denied) as Shown).mcp.outcome, (sc(denied) as Shown).mcp.warnings.map((w) => w.code)], [true, { Result: -5, ErrorMessage: 'вход запрещён', Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory } }, 'rejected', ['service_key_omitted']]);
   open.store.reserve('session');
 });
 
 test('открыватель: успешное открытие со ссылкой не даёт service_key_omitted; отказ GuidResult без Value сохраняет код и сообщение с service_result_omitted', async () => {
   const r = rig({ replies: [R.guid('OpenEventHistorySession', KEYS.report)] });
-  const ok = sc(await r.call(OPS.OpenEventHistorySession, explicit(r, {})));
+  const ok = sc(await r.call(OPS.OpenEventHistorySession, explicit(r, {}))) as Shown<{ readonly reportRef: string }>;   // `as`: успешное открытие несёт `data.reportRef`; `mcp.warnings` здесь как раз проверяется на отсутствие
   assert.equal(ok.mcp.warnings, undefined);
   assert.match(ok.data.reportRef, /^rpt_/);
   const bare = rig({ replies: [R.base('OpenEventHistorySession', -3, 'нет доступа')] });
   const frame = await bare.call(OPS.OpenEventHistorySession, explicit(bare, {}));
-  assert.deepEqual([frame.isError, sc(frame).data, sc(frame).mcp.outcome, sc(frame).mcp.warnings.map((w) => w.code)], [true, { Result: -3, ErrorMessage: 'нет доступа' }, 'rejected', ['service_result_omitted']]);
+  assert.deepEqual([frame.isError, sc(frame).data, (sc(frame) as Shown).mcp.outcome, (sc(frame) as Shown).mcp.warnings.map((w) => w.code)], [true, { Result: -3, ErrorMessage: 'нет доступа' }, 'rejected', ['service_result_omitted']]);
 });
 
 // ───────── известные ключи ─────────
 test('известные ключи: ключ родительского сеанса в S3 при credential-reflection=off отклоняется (хранилище знает его, хотя в вызове он не использовался)', async () => {
   const s3 = define({ ...SPECS.GetObjectName, sessionClass: 'S3', internalDeps: [], refs: [{ arg: 'orgUnitEditRef', wire: 'sessionID', kind: 'orgUnitEdit' }] });
-  const run = async (value) => {
+  const run = async (value: string) => {
     const r = rig({ replies: [xmlReply('GetObjectName', `<GetObjectNameResult><Result>0</Result><Value>${value}</Value></GetObjectNameResult>`)], credentialReflection: 'off' });
     const parent = r.store.resolve(sessionRefFor(r.store), 'session');
     const edit = publish(r.store, 'orgUnitEdit', KEYS.edit, parent);
@@ -183,7 +191,7 @@ test('известные ключи: ключ родительского сеа�
 });
 
 test('известные ключи: ключ ДРУГОГО живого ресурса и карантина отклоняется; ключ закрытого ресурса остаётся защищённым (набор защиты не зависит от жизни ссылки)', async () => {
-  const echo = (text) => R.holidays([text]);
+  const echo = (text: string) => R.holidays([text]);
   const other = rig({ replies: [echo(KEYS.other.toUpperCase())], credentialReflection: 'off' });
   sessionRefFor(other.store, KEYS.other);
   assert.equal(err(await other.call(OPS.GetHolidays, explicit(other, {}))).code, 'unsafe_output', 'другой живой сеанс');
@@ -198,7 +206,7 @@ test('известные ключи: ключ ДРУГОГО живого рес
 });
 
 test('известные ключи: бинарные поля — текстовое представление нормализуется как текст (регистр, скобки, дефисы), плюс оба порядка 16 байт', async () => {
-  const run = async (data) => {
+  const run = async (data: Uint8Array) => {
     const r = rig({ replies: [xmlReply('GetBlob', `<GetBlobResult><DATA>${Buffer.from(data).toString('base64')}</DATA></GetBlobResult>`)], credentialReflection: 'off', frameBytes: 100_000 });
     sessionRefFor(r.store, KEYS.other);
     return r.call(OPS.GetBlob, explicit(r, {}));
@@ -213,7 +221,7 @@ test('известные ключи: бинарные поля — тексто�
 
 // ───────── безопасность до последнего изменения ─────────
 test('безопасность: пара сравнивается и по каноническому скалярному значению (0123 в XML и 123 в JSON — один пароль); off не проверяет', async () => {
-  const setup = (mode) => {
+  const setup = (mode: 'exact' | 'substring' | 'off') => {
     const r = rig({ replies: [xmlReply('GetEventHistoryResultCount', '<GetEventHistoryResultCountResult>01234</GetEventHistoryResultCountResult>')], credentials: { username: 'u', password: '1234' }, credentialReflection: mode });
     const session = sessionRefFor(r.store);
     const report = publish(r.store, 'report', KEYS.report, r.store.resolve(session, 'session'));
@@ -226,16 +234,16 @@ test('безопасность: пара сравнивается и по кан
 
 test('безопасность: Failure.limit — только известные имена бюджетов и целые значения; чужое имя из ответа службы не выдаётся', () => {
   const { KernelError, toToolFailure } = kernel.errors;
-  const body = (limit) => toToolFailure(new KernelError({ code: 'frame_limit', phase: 'deliver', outcome: null, closeState: 'not_attempted', limit })).structuredContent.error.limit;
+  const body = (limit: LimitInfo) => toToolFailure(new KernelError({ code: 'frame_limit', phase: 'deliver', outcome: null, closeState: 'not_attempted', limit })).structuredContent.error.limit;
   assert.deepEqual(body({ name: 'max-frame-bytes', max: 10, actual: 11 }), { name: 'max-frame-bytes', max: 10, actual: 11 });
   assert.deepEqual(body({ name: 'max-frame-bytes', max: 10, actual: 11, atLeast: true }), { name: 'max-frame-bytes', max: 10, actual: 11, atLeast: true });
   for (const bad of [{ name: 'SYNTH-SECRET-NAME', max: 1, actual: 2 }, { name: 'max-frame-bytes', max: 1.5, actual: 2 }, { name: 'max-frame-bytes', max: 1, actual: 2.25 }, { name: 'max-frame-bytes', max: -1, actual: 2 },
-    { name: 'max-frame-bytes', max: 1, actual: Number.MAX_SAFE_INTEGER + 1 }, { name: 'max-frame-bytes', max: 1, actual: NaN }, { name: 'max-frame-bytes', max: '1', actual: 2 }]) assert.equal(body(bad), undefined, JSON.stringify(bad));
+    { name: 'max-frame-bytes', max: 1, actual: Number.MAX_SAFE_INTEGER + 1 }, { name: 'max-frame-bytes', max: 1, actual: NaN }, { name: 'max-frame-bytes', max: '1', actual: 2 }]) assert.equal(body(bad as LimitInfo), undefined, JSON.stringify(bad));   // `as`: имя, дробные, отрицательные и нечисловые значения предела нарочно недопустимы
 });
 
 // ───────── (в части исполнителя) публикация ссылки ─────────
 test('публикация ссылки: родитель истёк во время POST открытия — ссылка не публикуется: карантин и executed_unreadable (не успешная ссылка)', async () => {
-  let handle;
+  let handle: Rig;
   const r = rig({ replies: [R.guid('OpenEventHistorySession', KEYS.report)], maxRefs: 4, post: (double) => async (request, options) => { const reply = await double.post(request, options); handle.clock.advance(2_000_000); return reply; } });
   handle = r;
   const session = sessionRefFor(r.store);
@@ -248,21 +256,21 @@ test('публикация ссылки: родитель истёк во вре
 test('опускание: keyPaths локален по пути — два поля одного типа: /A/Value убран, /B/Value тот же тип сохранён; общие определения целы; схема и данные согласованы', syntheticOnly, async () => {
   const reply = xmlReply('GetPair', `<GetPairResult><A><Result>0</Result><Value>${KEYS.report}</Value></A><B><Result>0</Result><Value>${KEYS.territory}</Value></B></GetPairResult>`);
   const r = rig({ replies: [reply] });
-  const result = await r.call(OPS.GetPair, explicit(r, {}));
+  const result = await r.call(OPS.GetPair as Operation, explicit(r, {}));
   assert.equal(result.isError, undefined);
   assert.deepEqual(sc(result).data, { A: { Result: 0 }, B: { Result: 0, Value: KEYS.territory } });
-  assert.deepEqual(sc(result).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
+  assert.deepEqual((sc(result) as Shown).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
   assert.ok(!JSON.stringify(result).includes(KEYS.report));
-  assert.ok('Value' in OPS.GetPair.outputSchema.$defs.GuidResult.properties, 'общий GuidResult не тронут');
+  assert.ok('Value' in (OPS.GetPair as Operation & { readonly outputSchema: OutputSchema }).outputSchema.$defs.GuidResult.properties, 'общий GuidResult не тронут');
 });
 
 test('опускание: типовое правило проходит через массивы: Session.SessionID удалён у каждого элемента вложенного массива; корневые GUID остаются; предупреждение выдано', syntheticOnly, async () => {
-  const item = (key) => `<Session><SessionID>${key}</SessionID><RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID></Session>`;
+  const item = (key: string) => `<Session><SessionID>${key}</SessionID><RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID></Session>`;
   const r = rig({ replies: [xmlReply('GetSessions', `<GetSessionsResult><Sessions>${item(KEYS.session)}${item(KEYS.internal)}</Sessions></GetSessionsResult>`)] });
-  const result = await r.call(OPS.GetSessions, explicit(r, {}));
+  const result = await r.call(OPS.GetSessions as Operation, explicit(r, {}));
   assert.equal(result.isError, undefined);
   assert.deepEqual(sc(result).data, { Sessions: [{ RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory }, { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory }] });
-  assert.deepEqual(sc(result).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
+  assert.deepEqual((sc(result) as Shown).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
   assert.ok(!JSON.stringify(result).includes(KEYS.session) && !JSON.stringify(result).includes(KEYS.internal));
 });
 
@@ -273,20 +281,20 @@ test('опускание, производный тип: поле объявле
   const result = await r.call(op, explicit(r, {}));
   assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
   assert.deepEqual(sc(result).data, { $type: 'SessionResult', Result: 0, Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory } });
-  assert.deepEqual(sc(result).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
+  assert.deepEqual((sc(result) as Shown).mcp.warnings.map((w) => w.code), ['service_key_omitted']);
   assert.ok(!JSON.stringify(result).includes(KEYS.session));
   const plain = rig({ replies: [xmlReply('GetDerived', '<GetDerivedResult><Result>0</Result></GetDerivedResult>')] });
   assert.deepEqual(sc(await plain.call(op, explicit(plain, {}))).data, { Result: 0 }, 'без $type — базовый тип');
 });
 
 test('опускание: SessionID отсутствует и в снимке: локальные страницы записи с вложенным массивом сеансов не содержат ключа', syntheticOnly, async () => {
-  const item = (i) => `<Session><SessionID>${KEYS.session}</SessionID><RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID></Session>`.repeat(1).replace(KEYS.session, `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111`);
+  const item = (i: number) => `<Session><SessionID>${KEYS.session}</SessionID><RootOrgUnitID>${KEYS.root}</RootOrgUnitID><RootTerritoryID>${KEYS.territory}</RootTerritoryID></Session>`.repeat(1).replace(KEYS.session, `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111`);
   const paged = define({ ...SPECS.GetSessions, paging: 'local' });
   const r = rig({ replies: [xmlReply('GetSessions', `<GetSessionsResult><Sessions>${Array.from({ length: 40 }, (_, i) => item(i)).join('')}</Sessions></GetSessionsResult>`)], frameBytes: 1700 });
-  const first = sc(await r.call(paged, explicit(r, {})));
+  const first = sc(await r.call(paged, explicit(r, {}))) as Shown<string>;   // `as`: страница локальной пагинации несёт `data` строкой и `mcp.page`
   assert.equal(first.mcp.page.mode, 'json-bytes');
   const parts = [Buffer.from(first.data, 'base64')];
-  for (let cursor = first.mcp.page.cursor; cursor !== undefined;) { const next = sc(await r.call(paged, { mcpCursor: cursor })); parts.push(Buffer.from(next.data, 'base64')); cursor = next.mcp.page.cursor; }
+  for (let cursor = first.mcp.page.cursor; cursor !== undefined;) { const next = sc(await r.call(paged, { mcpCursor: cursor })) as Shown<string>; parts.push(Buffer.from(next.data, 'base64')); cursor = next.mcp.page.cursor; }
   const text = Buffer.concat(parts).toString('utf8');
   assert.ok(!text.includes('SessionID') && !text.includes('1111-4111-8111-111111111111'));
   assert.equal(JSON.parse(text).Sessions.length, 40);
@@ -294,8 +302,8 @@ test('опускание: SessionID отсутствует и в снимке: �
 
 // ───────── границы выдачи ─────────
 test('границы выдачи: схема items выводит тип элементов из публичной схемы данных; complete/cursor закреплены; фрагмент проверяется как результат', () => {
-  const match = (op, value) => op.outputSchema.oneOf.map((b) => b.$ref.replace('#/$defs/', '')).filter((n) => typeLayer.validateJson({ ...op.outputSchema.$defs[n], $defs: op.outputSchema.$defs }, value, { maxIssues: 20, maxDepth: 64, maxSteps: 100_000 }).length === 0);
-  const page = (extra) => ({ mode: 'items', start: 0, end: 1, total: 2, ...extra });
+  const match = (op: Operation, value: unknown) => (op.outputSchema as OutputSchema).oneOf.map((b) => b.$ref.replace('#/$defs/', '')).filter((n) => typeLayer.validateJson({ ...(op.outputSchema as OutputSchema).$defs[n], $defs: (op.outputSchema as OutputSchema).$defs }, value, { maxIssues: 20, maxDepth: 64, maxSteps: 100_000 }).length === 0);
+  const page = (extra: Readonly<Record<string, unknown>>) => ({ mode: 'items', start: 0, end: 1, total: 2, ...extra });
   const holiday = { MONTH: 1, DAY: 2 };
   assert.deepEqual(match(OPS.GetHolidays, { operation: 'GetHolidays', data: [17], mcp: { page: page({ complete: false, cursor: 'c' }) } }), [], 'items:[17] недопустимо');
   assert.deepEqual(match(OPS.GetHolidays, { operation: 'GetHolidays', data: [holiday, null], mcp: { page: page({ complete: false, cursor: 'c' }) } }), ['FragmentItems']);
@@ -306,7 +314,7 @@ test('границы выдачи: схема items выводит тип эле
 
 test('границы выдачи: результат пагинатора проверяется исполнителем: незавершённая страница без курсора и страница вне кадра — ошибка, а не выдача', async () => {
   const names = Array.from({ length: 30 }, (_, i) => `Праздник ${i} длинное имя для страницы`);
-  const broken = (mutate) => (real) => ({ first: (...a) => mutate(real.first(...a)), next: (...a) => mutate(real.next(...a)) });
+  const broken = (mutate: (result: Paged) => unknown) => (real: Pager): Pager => ({ first: (...a: Parameters<Pager['first']>) => mutate(real.first(...a) as Paged), next: (...a: Parameters<Pager['next']>) => mutate(real.next(...a) as Paged) } as Pager);   // `as`: двойник подменяет только first/next (`retained` исполнителем не вызывается); результат пагинатора — страница-фрагмент
   const stripCursor = broken((result) => { const { cursor, ...page } = result.structuredContent.mcp.page; const sc2 = { ...result.structuredContent, mcp: { ...result.structuredContent.mcp, page } }; return { content: [{ type: 'text', text: JSON.stringify(sc2) }], structuredContent: sc2 }; });
   const r = rig({ replies: [R.holidays(names)], frameBytes: 1600, wrapPager: stripCursor });
   assert.deepEqual(failShape(await r.call(OPS.GetHolidays, explicit(r, {}))), ['internal_error', 'deliver', null, 'not_attempted']);
@@ -318,8 +326,8 @@ test('границы выдачи: результат пагинатора пр�
 test('границы выдачи: AbsentReceipt — receipt_absent всегда первым предупреждением (по построению), схема требует непустой warnings', async () => {
   const r = rig({ replies: [R.noResult('DeleteOrgUnit')] });
   const result = await r.call(OPS.DeleteOrgUnit, explicit(r, { orgUnitID: GUID }));
-  assert.equal(sc(result).mcp.warnings[0].code, 'receipt_absent');
-  const absent = OPS.DeleteOrgUnit.outputSchema.$defs.AbsentReceipt.properties.mcp;
+  assert.equal((sc(result) as Warned).mcp.warnings[0].code, 'receipt_absent');
+  const absent = (OPS.DeleteOrgUnit.outputSchema as OutputSchema).$defs.AbsentReceipt.properties.mcp;
   assert.deepEqual(absent.required, ['dataState', 'outcome', 'warnings']);
   assert.equal(absent.properties.warnings.minItems, 1);
 });
@@ -327,7 +335,7 @@ test('границы выдачи: AbsentReceipt — receipt_absent всегда
 test('границы выдачи, курсор: cursor_expired — нейтральное сообщение: не советует повторить исходный вызов и говорит, что запрос к службе не отправлялся', async () => {
   const names = Array.from({ length: 30 }, (_, i) => `Праздник ${i} длинное имя для страницы`);
   const r = rig({ replies: [R.holidays(names)], frameBytes: 1600, budgets: { 'snapshot-ttl': 1 } });
-  const first = sc(await r.call(OPS.GetHolidays, explicit(r, {})));
+  const first = sc(await r.call(OPS.GetHolidays, explicit(r, {}))) as Shown;
   r.clock.advance(1000);
   const expired = err(await r.call(OPS.GetHolidays, { mcpCursor: first.mcp.page.cursor }));
   assert.equal(expired.code, 'cursor_expired');

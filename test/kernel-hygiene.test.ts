@@ -16,14 +16,14 @@ import { type CodeRule, KERNEL_DEPS, builtin, codeRuleHits, builtinImportProblem
 const tree = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
 const files = [...tree.files];
 /** Код модуля без комментариев; `f` — путь с любым расширением или логическое имя с расширением, которое нужно сопоставить. */
-const code = async (f) => {
+const code = async (f: string) => {
   const file = fileOf(tree, logicalName(f));
   if (file === undefined) throw new Error(`нет модуля ${f}`);
   return tree.code(file);
 };
 
 test('извлечение импортов: оба вида кавычек, побочные, реэкспорты и bare-имена нормализуются (самопроверка правила)', () => {
-  const samples = [
+  const samples: [string, string[]][] = [
     ["import https from 'node:https';", ['node:https']], ['import x from "https";', ['https']], ["import 'node:http';", ['node:http']],
     ['import "http"', ['http']], ["export * from 'node:fs';", ['node:fs']], ['export { readFile } from "fs/promises";', ['fs/promises']],
     ["import * as net from 'node:net';", ['node:net']], ["import { a, b as c } from './x.mjs';", ['./x.mjs']], ['import{a}from"node:tls";', ['node:tls']],
@@ -56,7 +56,8 @@ test('модули ядра и реестр: нет прямых сокетов,
 });
 
 // владелец модуля → допустимые зависимости (без учёта собственных вспомогательных файлов `<модуль>-*` и `<модуль>.generated`): KERNEL_DEPS в test/helpers/source-gates.ts.
-const DEPS = KERNEL_DEPS;
+// `as`: записи KERNEL_DEPS по именам слоёв, которые проверяют тесты ниже, существуют всегда (индексная сигнатура `Record<string, …>` под `noUncheckedIndexedAccess` их скрывает).
+const DEPS = KERNEL_DEPS as Readonly<Record<'soap' | 'types' | 'xml' | 'operation' | 'wsdl-types' | 'config', readonly string[]>>;
 
 test('граф зависимостей ядра: слой XML/типов→листья, исполнитель→слой XML/типов, запуск/транспорт→errors/limits; index и bootstrap никто не импортирует; bootstrap связывает', async () => {
   // Рёбра сверяются по настоящим файлам дерева (точный путь с расширением): импорт файла, которого нет, или другого расширения — отказ (test/source-gates.test.ts).

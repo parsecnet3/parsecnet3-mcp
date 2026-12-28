@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
+import type { Failure, Present, ToolResult, Warning } from '../contracts/kernel.d.mts';
 import { createKeyIndex } from '../src/kernel/session-keys.ts';
 import { bioArray, bioFields } from './helpers/bio-kit.ts';
 import { assertKeyAbsent, keyForms, valueNeedles } from './helpers/leak-detect.ts';
@@ -22,26 +23,33 @@ assert.notEqual(F, K);
 assert.notEqual(FOREIGN_LAST, K);
 const WIDTHS = [16, 32, 64, 76];
 const EOLS = ['\n', '\r\n'];
-const wrapAt = (text, width, eol) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
-const variantsOf = (bytes) => {
+
+type OkFrame<Content extends object> = Omit<Extract<ToolResult, { readonly isError?: never }>, 'structuredContent'> & { readonly structuredContent: Omit<Present, 'data' | 'mcp'> & Content };
+type FailFrame = Extract<ToolResult, { readonly structuredContent: Failure }> & { readonly structuredContent: { readonly data?: never } };
+type BioRow = { readonly BIO_DESCRIPTOR: string };
+type BioFrame = OkFrame<{ readonly data: readonly [BioRow, ...BioRow[]]; readonly mcp: Present['mcp'] & { readonly outcome?: never }; readonly error?: never }> | FailFrame;
+type OpenedFrame = OkFrame<{ readonly data: { readonly ErrorMessage?: string }; readonly mcp: Present['mcp'] & { readonly outcome?: never } }>;
+type OpenedWarnedFrame = OkFrame<{ readonly data: { readonly ErrorMessage?: string }; readonly mcp: Present['mcp'] & { readonly outcome?: never; readonly warnings: readonly Warning[] } }>;
+const wrapAt = (text: string, width: number, eol: string) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
+const variantsOf = (bytes: Uint8Array) => {
   const base64 = Buffer.from(bytes).toString('base64'), hex = Buffer.from(bytes).toString('hex');
-  const out = [['base64 в одну строку', base64], ['base64 без padding', base64.replace(/=+$/, '')], ['base64url', Buffer.from(bytes).toString('base64url')], ['hex в одну строку', hex]];
+  const out: [string, string][] = [['base64 в одну строку', base64], ['base64 без padding', base64.replace(/=+$/, '')], ['base64url', Buffer.from(bytes).toString('base64url')], ['hex в одну строку', hex]];
   for (const width of WIDTHS) for (const eol of EOLS) out.push([`base64 по ${width}, ${JSON.stringify(eol)}`, wrapAt(base64, width, eol)], [`base64 по ${width} без padding, ${JSON.stringify(eol)}`, wrapAt(base64.replace(/=+$/, ''), width, eol)], [`hex по ${width * 2}, ${JSON.stringify(eol)}`, wrapAt(hex, width * 2, eol)]);
   return out;
 };
-const index = (...keys) => { const value = createKeyIndex(); value.add(keys); return value; };
+const index = (...keys: string[]) => { const value = createKeyIndex(); value.add(keys); return value; };
 
-for (const encoding of ['base64', 'hex']) {
+for (const encoding of ['base64', 'hex'] as const) {
   test(`XML-пробелы: ${encoding} распознаёт полный ключ и сохраняет границы серии`, () => {
     const plain = 'fixture-marker';
     const guard = index(K, plain);
-    const encode = (value) => Buffer.from(value).toString(encoding);
+    const encode = (value: string) => Buffer.from(value).toString(encoding);
     const breaks = [' ', '\t', '\r', '\n', ' \t\r\n '];
     for (const gap of breaks) {
       for (const value of [K, plain]) {
         const encoded = encode(value);
         assert.equal(guard.hits([...encoded].join(gap)), true, `${value === K ? 'GUID' : 'не-GUID'}: ${JSON.stringify(gap)}`);
-        assert.equal(guard.hits(encoded.match(/.{1,7}/g).join(gap)), true, `группы до 7: ${JSON.stringify(gap)}`);
+        assert.equal(guard.hits((encoded.match(/.{1,7}/g) as RegExpMatchArray).join(gap)), true, `группы до 7: ${JSON.stringify(gap)}`);
       }
       assert.equal(guard.hits([...encode(F)].join(gap)), false, 'чужой GUID с общим суффиксом');
       assert.equal(guard.hits([...encode(FOREIGN_LAST)].join(gap)), false, 'чужой GUID с иной последней цифрой');
@@ -60,7 +68,7 @@ for (const encoding of ['base64', 'hex']) {
 
 test('склейка: контрпример — base64 от «39×x + чужой GUID + текст» с переносом после 16/32/64/76-го знака (LF и CRLF), hex и без padding НЕ отражение ключа; тот же текст со СВОИМ ключом — отражение во всех вариантах', () => {
   const guard = index(K);
-  const message = (guid) => `${'x'.repeat(39)}${guid} Image metadata bytes end.`;
+  const message = (guid: string) => `${'x'.repeat(39)}${guid} Image metadata bytes end.`;
   for (const [label, text] of variantsOf(Buffer.from(message(F)))) assert.equal(guard.hits(text), false, `чужой: ${label}`);
   for (const [label, text] of variantsOf(Buffer.from(message(K)))) assert.equal(guard.hits(text), true, `свой: ${label}`);
   for (const [label, text] of variantsOf(Buffer.from(message(F)))) assert.equal(guard.hits(`подробности:\n${text}\nконец`), false, `чужой в окружении текста: ${label}`);
@@ -108,22 +116,22 @@ test('склейка и хвост, контроль: все прежние фо
 // ───────────── PNG на настоящих путях: BIO_DESCRIPTOR, ErrorMessage открывателя сеанса редактирования ─────────────
 
 /** Синтетический PNG заданного размера: подпись, детерминированный наполнитель, `text` по смещению `offset` (отрицательное — от конца). */
-function png(text, offset, size) {
+function png(text: string | Buffer, offset: number, size: number): Buffer {
   const out = Buffer.alloc(size);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(out);
   for (let at = 8, counter = 0; at < size; counter += 1, at += 32) createHash('sha256').update(`png-filler-${counter}`).digest().copy(out, at, 0, Math.min(32, size - at));
-  Buffer.from(text, 'utf8').copy(out, offset < 0 ? size + offset : offset);
+  Buffer.from(text as string, 'utf8').copy(out, offset < 0 ? size + offset : offset);   // `as`: `text` бывает и Buffer (тогда кодировка игнорируется); перегрузка с кодировкой типизирована под строку
   return out;
 }
-const SIZES = [12_480, 12_481, 12_482];            // кратно трём; хвост «=»; хвост «==»
+const SIZES: [number, number, number] = [12_480, 12_481, 12_482];            // кратно трём; хвост «=»; хвост «==»
 
 test('склейка и хвост: GetAllBioIdentifiers.BIO_DESCRIPTOR — PNG с чужим GUID (общий суффикс с ключом сеанса) возвращается байт в байт при любых размерах (хвост padding), в конце файла и в середине, в одну строку и с переносами 16/32/64/76 (LF, CRLF); со СВОИМ ключом сеанса — unsafe_output', async () => {
   const KEY = SKEYS.alpha;
   const foreign = `12345678${KEY.slice(8)}`;
-  const run = async (file, wire) => {
+  const run = async (file: Buffer, wire: string) => {
     const kit = sessionRig({ replies: [openReply({ key: KEY }), xmlReply('GetAllBioIdentifiers', bioArray('GetAllBioIdentifiers', [bioFields({ BIO_DESCRIPTOR: wire })]))] });
-    const sessionRef = (await kit.run(opOf('OpenSession'), {})).structuredContent.data.Value.sessionRef;
-    return kit.run(opOf('GetAllBioIdentifiers'), { sessionRef });
+    const sessionRef = ((await kit.run(opOf('OpenSession'), {})).structuredContent as { data: { Value: { sessionRef: string } } }).data.Value.sessionRef;   // `as`: открытие сеанса успешно — ссылка в `Value.sessionRef`
+    return kit.run(opOf('GetAllBioIdentifiers'), { sessionRef }) as Promise<BioFrame>;   // `as`: читается либо `data[0].BIO_DESCRIPTOR` (успех), либо `error` (отказ)
   };
   for (const bytes of guidByteOrders(foreign)) {
     const file = png(bytes, 431, SIZES[1]);
@@ -150,8 +158,8 @@ test('склейка и хвост: GetAllBioIdentifiers.BIO_DESCRIPTOR — PNG 
 
 test('склейка и хвост, ErrorMessage открывателей сеансов редактирования: сообщение с base64/hex (одна строка, переносы, без padding) от «39×x + чужой GUID» и от «id: » + GUID с иной последней цифрой выдаётся целиком; со СВОИМ ключом (редактирования или сеанса) — опускается, ссылка не теряется', async () => {
   for (const def of Object.values(KINDS)) {
-    const open = async (message) => (await world({ replies: [openEditReply(def.open, { message })] })).open(def);
-    const texts = (guid) => [...variantsOf(Buffer.from(`${'x'.repeat(39)}${guid} Image metadata bytes end.`)), ...variantsOf(Buffer.from(`id: ${guid}`)), ...variantsOf(Buffer.from(`id:${guid}`))];
+    const open = async (message: string) => (await world({ replies: [openEditReply(def.open, { message })] })).open(def) as Promise<OpenedFrame>;   // `as`: успешное открытие — `data.ErrorMessage` и `mcp.warnings` читаются как есть
+    const texts = (guid: string) => [...variantsOf(Buffer.from(`${'x'.repeat(39)}${guid} Image metadata bytes end.`)), ...variantsOf(Buffer.from(`id: ${guid}`)), ...variantsOf(Buffer.from(`id:${guid}`))];
     for (const guid of [F, FOREIGN_LAST, `12345678${SKEYS.session.slice(8)}`]) for (const [label, message] of texts(guid)) {
       if (Buffer.byteLength(message) > 4000) continue;
       const frame = await open(message);
@@ -159,7 +167,7 @@ test('склейка и хвост, ErrorMessage открывателей сеа
     }
     for (const guid of [EDIT_KEYS.first, SKEYS.session]) for (const [label, message] of texts(guid)) {
       if (Buffer.byteLength(message) > 4000) continue;
-      const frame = await (await world({ replies: [openEditReply(def.open, { message, value: EDIT_KEYS.first })] })).open(def);
+      const frame = await (await world({ replies: [openEditReply(def.open, { message, value: EDIT_KEYS.first })] })).open(def) as OpenedWarnedFrame;   // `as`: ключ опущен — предупреждения есть
       assert.equal(frame.isError, undefined, `свой: ссылка не теряется: ${label}`);
       assert.ok(frame.structuredContent.mcp.warnings.some((warning) => warning.code === 'service_message_omitted') && !('ErrorMessage' in frame.structuredContent.data), `свой опущен: ${label}`);
       assertKeyAbsent(JSON.stringify(frame), 'выдача', guid);
@@ -173,10 +181,10 @@ test('склейка: производительность — 1 МиБ base64 �
   const guard = createKeyIndex();
   const keys = Array.from({ length: 65_536 }, (_, n) => createHash('sha256').update(`key-${n}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5'));
   guard.add(keys);
-  const textsOf = (size) => { const bytes = randomBytes(size); return [bytes.toString('base64'), wrapAt(bytes.toString('base64'), 76, '\r\n'), bytes.toString('hex'), wrapAt(bytes.toString('hex'), 64, '\n')]; };
+  const textsOf = (size: number) => { const bytes = randomBytes(size); return [bytes.toString('base64'), wrapAt(bytes.toString('base64'), 76, '\r\n'), bytes.toString('hex'), wrapAt(bytes.toString('hex'), 64, '\n')]; };
   // Linearity, not an absolute time: four times the input costs about four times the work (a quadratic scan would cost sixteen times); the best of three runs
   // of each size discards a stall of a crowded machine. A loose absolute bound stays as a backstop.
-  const cost = (texts) => Math.min(...[0, 1, 2].map(() => { const began = cpuMs(); for (const text of texts) assert.equal(guard.hits(text), false); return cpuMs() - began; }));
+  const cost = (texts: string[]) => Math.min(...[0, 1, 2].map(() => { const began = cpuMs(); for (const text of texts) assert.equal(guard.hits(text), false); return cpuMs() - began; }));
   const quarter = cost(textsOf(1 << 18)), large = cost(textsOf(1 << 20));
   assert.ok(large <= 8 * quarter + 100, `4 проверки: 256 КиБ — ${quarter.toFixed(0)} мс, 1 МиБ — ${large.toFixed(0)} мс (ожидается рост примерно вчетверо, не вшестнадцатеро)`);
   assert.ok(large < 30_000, `4 проверки текстов по 1 МиБ заняли ${large.toFixed(0)} мс`);
@@ -191,10 +199,10 @@ test('склейка: производительность — 1 МиБ base64 �
 // чужого GUID (после 'xmp.did:12345678-'), оставляя 24-значный суффикс в начале следующей строки, — ровно случай склейки.
 test('склейка: сканирование всех смещений — BIO_DESCRIPTOR с чужим GUID при каждом взаимном положении GUID и границ строк (16/32/64/76, LF) возвращается побайтно; свой ключ — unsafe_output при каждом', async () => {
   const KEY = SKEYS.alpha, foreign = `12345678${KEY.slice(8)}`;
-  const run = async (wire) => {
+  const run = async (wire: string) => {
     const kit = sessionRig({ replies: [openReply({ key: KEY }), xmlReply('GetAllBioIdentifiers', bioArray('GetAllBioIdentifiers', [bioFields({ BIO_DESCRIPTOR: wire })]))] });
-    const sessionRef = (await kit.run(opOf('OpenSession'), {})).structuredContent.data.Value.sessionRef;
-    return kit.run(opOf('GetAllBioIdentifiers'), { sessionRef });
+    const sessionRef = ((await kit.run(opOf('OpenSession'), {})).structuredContent as { data: { Value: { sessionRef: string } } }).data.Value.sessionRef;   // `as`: открытие сеанса успешно — ссылка в `Value.sessionRef`
+    return kit.run(opOf('GetAllBioIdentifiers'), { sessionRef }) as Promise<BioFrame>;   // `as`: читается либо `data[0].BIO_DESCRIPTOR` (успех), либо `error` (отказ)
   };
   for (const width of WIDTHS) {
     const perLine = (width / 4) * 3;

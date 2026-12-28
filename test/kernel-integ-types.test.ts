@@ -5,6 +5,7 @@
 //  • RefStore.knownKeyProofs: непрозрачные доказательства ключей известных ресурсов; typeModelOf ↔ schemaFor: метки $type и локальные $defs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { KeyProof, OpenInspection, Operation, RecordType, RefKind, RefParent, XmlNode, XsdTypeDecl } from '../contracts/kernel.d.mts';
 import { schema } from './helpers/wsdl-facts.ts';
 import { response } from './helpers/expected-xml.ts';
 import { KEYS } from './helpers/integ-samples.ts';
@@ -20,16 +21,16 @@ import { openKeyProof, openOmission } from '../src/kernel/shared.ts';
 const NS = 'http://parsec.ru/Parsec3IntergationService';
 const MS = 'http://microsoft.com/wsdl/types/';
 const declared = new Set(WSDL_TYPES.map((decl) => `${decl.name.uri}|${decl.name.local}`));
-const localOf = (type) => type.slice(type.indexOf(':') + 1);
-const uriOf = (type) => (type.startsWith('s1:') ? MS : type.startsWith('tns:') ? NS : null);
+const localOf = (type: string) => type.slice(type.indexOf(':') + 1);
+const uriOf = (type: string) => (type.startsWith('s1:') ? MS : type.startsWith('tns:') ? NS : null);
 
 /** Все именованные (не встроенные xs:) типы, достижимые от элемента: типы полей, базы и элементы массивов; наследники — отдельно (производные от достигнутой базы). */
-function closure(elementName) {
-  const seen = new Set(), stack = [];
-  const push = (type) => { if (type !== null && uriOf(type) !== null && !seen.has(type)) { seen.add(type); stack.push(type); } };
+function closure(elementName: string) {
+  const seen = new Set<string>(), stack: string[] = [];
+  const push = (type: string | null) => { if (type !== null && uriOf(type) !== null && !seen.has(type)) { seen.add(type); stack.push(type); } };
   for (const field of schema.element.get(elementName)?.fields ?? []) push(field.type);
   while (stack.length > 0) {
-    const decl = schema.complexType.get(localOf(stack.pop()));
+    const decl = schema.complexType.get(localOf(stack.pop() as string));   // `as`: цикл идёт, пока стек не пуст
     if (decl === undefined) continue;
     if (decl.base !== null) push(`tns:${decl.base}`);
     for (const field of decl.fields) push(field.type);
@@ -59,21 +60,21 @@ test('правила ключей: поля сеанса в WSDL — тольк�
   for (const [name, decl] of schema.complexType) for (const field of decl.fields) if (/session/i.test(field.name) && field.type === 's1:guid') sessionFields.push(`${name}.${field.name}`);
   assert.deepEqual(sessionFields, ['Session.SessionID']);
   assert.deepEqual(KEY_FIELD_RULES.map((rule) => `${rule.declaringType.local}.${rule.field.local}:${rule.kind}`), ['Session.SessionID:session']);
-  const record = WSDL_TYPES.find((decl) => decl.kind === 'record' && decl.name.local === 'Session');
+  const record = WSDL_TYPES.find((decl) => decl.kind === 'record' && decl.name.local === 'Session') as RecordType;   // `as`: Session есть в библиотеке и является записью
   assert.deepEqual(record.fields.map((field) => field.name.local), ['SessionID', 'RootOrgUnitID', 'RootTerritoryID']);
 });
 
-const nodeOf = (op, xml) => { const reply = { status: 200, contentType: 'text/xml; charset=utf-8', body: new TextEncoder().encode(xml) }; return decodeSoap({ version: '1.1', action: op.wsdl.actions['1.1'], requestQName: op.request.name, responseQName: op.response.name }, reply, { maxDepth: 64, maxNodes: 10_000 }); };
-const tag = (n, v) => `<${n}>${v}</${n}>`;
-const openXml = (value, result = 0) => response({ method: 'OpenSession', contents: `<OpenSessionResult>${tag('Result', result)}<Value>${value}</Value></OpenSessionResult>` });
+const nodeOf = (op: Operation, xml: string) => { const reply = { status: 200, contentType: 'text/xml; charset=utf-8', body: new TextEncoder().encode(xml) }; return decodeSoap({ version: '1.1', action: op.wsdl.actions['1.1'], requestQName: op.request.name, responseQName: op.response.name }, reply, { maxDepth: 64, maxNodes: 10_000 }) as XmlNode; };   // `as`: ответ 200 — узел, не Fault
+const tag = (n: string, v: string | number) => `<${n}>${v}</${n}>`;
+const openXml = (value: string, result = 0) => response({ method: 'OpenSession', contents: `<OpenSessionResult>${tag('Result', result)}<Value>${value}</Value></OpenSessionResult>` });
 const full = (key = KEYS.internal) => `${tag('SessionID', key)}${tag('RootOrgUnitID', KEYS.root)}${tag('RootTerritoryID', KEYS.territory)}`;
 
 test('настоящий разбор внутреннего Open (типы ↔ квитанции): полный Value — confirmed/complete и KeyProof; ключ удалён из данных и перенесён приватно, корневые GUID остаются', () => {
-  const { open } = buildInternalOps(REGISTRY);
+  const { open } = buildInternalOps(REGISTRY) as { open: Operation & { readonly inspectOpen: (response: XmlNode) => OpenInspection } };   // `as`: у открывателя есть `inspectOpen`
   const node = nodeOf(open, openXml(full()));
   const inspected = open.inspectOpen(node);
   assert.deepEqual([inspected.receipt, inspected.valueQuality], ['confirmed', 'complete']);
-  assert.equal(openKeyProof(inspected.keyProof), KEYS.internal);
+  assert.equal(openKeyProof(inspected.keyProof as KeyProof), KEYS.internal);   // `as`: полный Value — доказательство есть
   const parsed = open.parseResponse(node);
   assert.deepEqual(parsed.data, { Result: 0, Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory } });
   assert.deepEqual(Object.getOwnPropertyNames(parsed).sort(), ['data', 'evidence', 'lexical'], 'сырые значения удалённых ключей не выдаются свойствами Parsed');
@@ -87,11 +88,11 @@ test('настоящий разбор внутреннего Open (типы ↔ 
 });
 
 test('частичный и неоднозначный Open на настоящих типах: непригодный корневой GUID → partial, но однозначный ключ закрываем (KeyProof отдельно от качества); два SessionID → ключа нет', () => {
-  const { open } = buildInternalOps(REGISTRY);
+  const { open } = buildInternalOps(REGISTRY) as { open: Operation & { readonly inspectOpen: (response: XmlNode) => OpenInspection } };   // `as`: у открывателя есть `inspectOpen`
   const partial = open.inspectOpen(nodeOf(open, openXml(`${tag('SessionID', KEYS.internal)}${tag('RootOrgUnitID', 'не-guid')}${tag('RootTerritoryID', KEYS.territory)}`)));
   assert.equal(partial.receipt, 'confirmed');
   assert.equal(partial.valueQuality, 'partial');
-  assert.equal(openKeyProof(partial.keyProof), KEYS.internal, 'однозначный ключ найден независимо от качества остального Value');
+  assert.equal(openKeyProof(partial.keyProof as KeyProof), KEYS.internal, 'однозначный ключ найден независимо от качества остального Value');
   const ambiguous = open.inspectOpen(nodeOf(open, openXml(`${tag('SessionID', KEYS.internal)}${tag('SessionID', KEYS.root)}${tag('RootOrgUnitID', KEYS.root)}`)));
   assert.equal(ambiguous.keyProof, null, 'два SessionID — доказательства нет');
   const rejected = open.inspectOpen(nodeOf(open, response({ method: 'OpenSession', contents: `<OpenSessionResult>${tag('Result', -5)}${tag('ErrorMessage', 'отказ входа')}</OpenSessionResult>` })));
@@ -101,7 +102,7 @@ test('частичный и неоднозначный Open на настоящ�
 test('RefStore.knownKeyProofs ↔ KeyProof: непрозрачные доказательства ключей всех живых и карантинных ресурсов; значение читается только openKeyProof; после инвалидации — не включается', () => {
   let tick = 0;
   const store = createRefStore({ maxRefs: 8, ttlMs: 60_000, now: () => 1000 + tick, random: (n) => new Uint8Array(n).fill(++tick & 255) });
-  const publish = (kind, key, parent) => store.publish(store.prepare(store.reserve(kind, parent), key));
+  const publish = (kind: RefKind, key: string, parent?: RefParent) => store.publish(store.prepare(store.reserve(kind, parent), key));
   const session = publish('session', KEYS.internal);
   const lease = store.resolve(session, 'session');
   publish('report', KEYS.unit, lease);
@@ -115,7 +116,7 @@ test('RefStore.knownKeyProofs ↔ KeyProof: непрозрачные доказ�
 });
 
 test('typeModelOf ↔ schemaFor (форма для исполнителя операций): $defs по локальному имени, метки $type у вариантов наследников (const), базовая ветвь без $type; схема проходит assertSchema; копия декларации модели не даёт', () => {
-  const bound = WSDL_CODECS.bind(WSDL_TYPES.find((decl) => decl.name.local === 'BaseResult'));
+  const bound = WSDL_CODECS.bind(WSDL_TYPES.find((decl) => decl.name.local === 'BaseResult') as XsdTypeDecl);   // `as`: BaseResult есть в библиотеке
   assert.ok(typeModelOf(bound), 'привязанная декларация даёт модель');
   assert.equal(typeModelOf({ ...WSDL_TYPES.find((decl) => decl.name.local === 'BaseResult') }), undefined, 'копия декларации — не привязана');
   const out = schemaFor(bound, 'output');
@@ -124,6 +125,6 @@ test('typeModelOf ↔ schemaFor (форма для исполнителя опе
   const tags = JSON.stringify(out);
   for (const heir of ['SessionResult', 'GuidResult', 'StringResult']) assert.ok(tags.includes(`"$type":{"const":"${heir}"}`), `метка $type у ${heir}`);
   assert.ok(out.$defs && Object.keys(out.$defs).every((key) => !key.includes('://')), 'имена $defs — локальные');
-  const refs = [...tags.matchAll(/"\$ref":"([^"]+)"/g)].map((match) => match[1]);
-  assert.ok(refs.length > 0 && refs.every((ref) => ref.startsWith('#/$defs/') && Object.hasOwn(out.$defs, decodeURIComponent(ref.slice(8)).replace(/~1/g, '/').replace(/~0/g, '~'))), 'все ссылки локальны и разрешимы');
+  const refs = [...tags.matchAll(/"\$ref":"([^"]+)"/g)].map((match) => match[1] as string);   // `as`: в шаблоне одна группа, она всегда участвует в совпадении
+  assert.ok(refs.length > 0 && refs.every((ref) => ref.startsWith('#/$defs/') && Object.hasOwn(out.$defs as object, decodeURIComponent(ref.slice(8)).replace(/~1/g, '/').replace(/~0/g, '~'))), 'все ссылки локальны и разрешимы');
 });

@@ -4,25 +4,31 @@
 //  потеря вывода — help и preview не возвращают 0 при потерянном выводе: код 4 без текста исключения.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PassThrough, Writable } from 'node:stream';
+import type { ExitCode, FrozenSelection, KernelConfig, LaunchResult, PolicyRow, Registry, RegistryEntry, RevisionRow } from '../contracts/kernel.d.mts';
 import { CREDENTIALS, closeReply, holidaysReply, openReply, sampleRegistry } from './helpers/integ-samples.ts';
 import { runKernel, toolCall } from './helpers/integ-run.ts';
+import type { KernelRun, RpcMessage, RpcResult } from './helpers/integ-run.ts';
+import type { FixturePost } from './helpers/soap-fixture.ts';
 import { request as xmlRequest } from './helpers/expected-xml.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
+import type { SdkOperationRow } from '../src/v2/inventory.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 import { REVISION_AFTER_SUBSCRIPTIONS } from './helpers/selection-after-subscriptions.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
+import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { bootstrap } from '../src/kernel/bootstrap.ts';
 
 const CATALOG_FLAG = '--catalog=2026.09';
 const CRED = [`--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`];
 const DOMAIN = 'SYNTH-DOMAIN-VALUE-77';
+/** Итог запуска с принятыми POST известного числа: числа подтверждаются утверждениями рядом (`posts.length`, `code`). */
+type Posted<Posts extends FixturePost[]> = KernelRun & { posts: Posts };
 
 // ───────── редакция ─────────
 /** Seven reclassifications relative to the base table (independent literal; the base table itself is src/v2/inventory.ts). */
@@ -34,10 +40,10 @@ test('редакция (историческая, после подписок): 
   const deltas = documentDeltas();
   assert.deepEqual([...deltas].sort(), [['ActivateVisitorRequest', 'security'], ['CloseAllActiveVisitorRequests', 'security'], ['CloseVisitorRequest', 'security'], ['CreateStockIdentifier', 'security'], ['EventsSubscribe', 'security'], ['EventsUnsubscribe', 'destructive'], ['EventsUnsubscribeUrl', 'destructive']]);
   for (const { name, domain, risk, data } of SDK_OPERATIONS) {
-    const row = REVISION_AFTER_SUBSCRIPTIONS.rowFor(name);
+    const row = REVISION_AFTER_SUBSCRIPTIONS.rowFor(name) as RevisionRow;   // `as`: строка есть у каждой операции таблицы
     assert.deepEqual([row.domain, row.risk, [...row.data]], [domain, deltas.get(name) ?? risk, [data]], name);
   }
-  for (const name of deltas.keys()) assert.notEqual(SDK_OPERATIONS.find((op) => op.name === name).risk, deltas.get(name), `${name}: базовая таблица хранит прежний класс (на месте не меняется)`);
+  for (const name of deltas.keys()) assert.notEqual((SDK_OPERATIONS.find((op) => op.name === name) as SdkOperationRow).risk, deltas.get(name), `${name}: базовая таблица хранит прежний класс (на месте не меняется)`);
   assert.equal(REVISION_AFTER_SUBSCRIPTIONS.names().length, 156);
 });
 
@@ -48,11 +54,11 @@ test('редакция (историческая, после подписок): 
   assert.equal(REVISION_AFTER_SUBSCRIPTIONS.sha256, 'd654fee109650dd45046cf8ee3050aa08b0a09a843d6161d86ccc1876b7909b8');
 });
 
-async function previewOn(rules) {
+async function previewOn(rules: string[]) {
   const launch = await parseWithFlags([CATALOG_FLAG, '--preview', ...rules]);
-  return compilePolicy(launch.config, REGISTRY);
+  return compilePolicy(launch.config as KernelConfig, REGISTRY);   // `as`: у `--preview` конфигурация есть
 }
-const rowsOf = (selection, names) => names.map((name) => selection.rows.find((row) => row.name === name));
+const rowsOf = (selection: FrozenSelection, names: readonly string[]): PolicyRow[] => names.map((name) => selection.rows.find((row) => row.name === name) as PolicyRow);   // `as`: каждое имя есть в строках выбора
 
 test('редакция: на реальном реестре all без deny оставляет security/destructive строки без адаптера как missing (реализованные — исполнимые); deny:risk:security и deny:risk:destructive исключают ровно их (not_selected), прочее остаётся', async () => {
   const deltas = documentDeltas();
@@ -60,15 +66,15 @@ test('редакция: на реальном реестре all без deny о�
   const destructive = [...deltas].filter(([, risk]) => risk === 'destructive').map(([name]) => name);
   const all = await previewOn(['--allow-rule=all']);
   // имена дельт, ещё не получившие адаптера, — missing; реализованные (ActivateVisitorRequest, CloseVisitorRequest, CloseAllActiveVisitorRequests — заявки бюро пропусков) — исполнимые
-  for (const row of rowsOf(all, [...security, ...destructive])) assert.equal(row.state, REGISTRY.find((entry) => entry.name === row.name).operation === undefined ? 'missing' : 'ready', row.name);
-  for (const [risk, names] of [['security', security], ['destructive', destructive]]) {
+  for (const row of rowsOf(all, [...security, ...destructive])) assert.equal(row.state, (REGISTRY.find((entry) => entry.name === row.name) as RegistryEntry).operation === undefined ? 'missing' : 'ready', row.name);
+  for (const [risk, names] of [['security', security], ['destructive', destructive]] satisfies [string, string[]][]) {
     const denied = await previewOn(['--allow-rule=all', `--deny-rule=risk:${risk}`]);
     for (const row of rowsOf(denied, names)) assert.deepEqual([row.state, row.deny.length], ['not_selected', 1], `${row.name}: deny:risk:${risk}`);
     // ни одна строка с этим классом по редакции не остаётся выбранной или отсутствующей
-    const left = denied.rows.filter((row) => row.state !== 'not_selected' && REVISION.rowFor(row.name).risk === risk);
+    const left = denied.rows.filter((row) => row.state !== 'not_selected' && (REVISION.rowFor(row.name) as RevisionRow).risk === risk);
     assert.deepEqual(left.map((row) => row.name), [], `deny:risk:${risk}`);
     // выбор не затронут для имён другого класса: число выбранных совпадает с all минус имена исключённого класса
-    const excludedCount = all.selected.filter((name) => REVISION.rowFor(name).risk === risk).length;
+    const excludedCount = all.selected.filter((name) => (REVISION.rowFor(name) as RevisionRow).risk === risk).length;
     assert.equal(denied.selected.length, all.selected.length - excludedCount);
   }
 });
@@ -77,27 +83,27 @@ test('редакция: пин выбора меняется вместе с р�
   const selection = await previewOn(['--allow-rule=name:GetVersion']);
   const launch = await parseWithFlags([CATALOG_FLAG, '--preview', '--allow-rule=name:GetVersion']);
   const older = { ...REVISION, sha256: '0'.repeat(64) };
-  assert.notEqual(compilePolicy(launch.config, REGISTRY, older).hash, selection.hash);
+  assert.notEqual(compilePolicy(launch.config as KernelConfig, REGISTRY, older).hash, selection.hash);
   assert.equal(selection.hash, createHash('sha256').update(JSON.stringify({ catalog: '2026.09', revision: REVISION.sha256, selected: selection.selected })).digest('hex'));
 });
 
 // ───────── домен ─────────
 const S1 = [CATALOG_FLAG, '--internal-session=allow', '--allow-insecure-http', ...CRED];
-const noDomain = (run) => { assert.ok(!run.stdout.includes(DOMAIN) && !run.stderr.includes(DOMAIN), 'значение домена не выводится'); };
+const noDomain = (run: KernelRun) => { assert.ok(!run.stdout.includes(DOMAIN) && !run.stderr.includes(DOMAIN), 'значение домена не выводится'); };
 
 const HOLIDAYS_CALL = toolCall(2, 'GetHolidays');
 /** Тело внутреннего OpenSession по WSDL: `domain`, затем `userName`, `password` (порядок xs:sequence); `domain` — только если задан. */
-const openBody = (domain) => xmlRequest({ version: '1.1', method: 'OpenSession', fields: [...(domain === undefined ? [] : [['domain', domain]]), ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]] });
+const openBody = (domain: string | undefined) => xmlRequest({ version: '1.1', method: 'OpenSession', fields: [...(domain === undefined ? [] : [['domain', domain]] satisfies FieldEntry[]), ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]] });
 const holidayReplies = () => [openReply('1.1'), holidaysReply('1.1', ['SYNTH-HOLIDAY']), closeReply('1.1')];
 
 test('домен: доходит до внутреннего OpenSession — точное поле domain в теле запроса, первым по xs:sequence; без домена поля нет; чтение и закрытие не несут домена', async () => {
-  const withDomain = await runKernel({ argv: [...S1, '--allow-rule=name:GetHolidays', `--domain=${DOMAIN}`], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } });
+  const withDomain = await runKernel({ argv: [...S1, '--allow-rule=name:GetHolidays', `--domain=${DOMAIN}`], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } }) as Posted<[FixturePost, FixturePost, FixturePost]>;   // `as`: с макетом запуск несёт ровно три POST (число проверяется ниже)
   assert.equal(withDomain.code, 0);
   assert.equal(withDomain.posts.length, 3, 'вход, метод, закрытие');
   assert.equal(withDomain.posts[0].text, openBody(DOMAIN), 'тело OpenSession с полем domain');
   assert.ok(!withDomain.posts[1].text.includes(DOMAIN) && !withDomain.posts[2].text.includes(DOMAIN), 'домен только во входе');
-  assert.equal(withDomain.frames.find((frame) => frame.id === 2).result.isError, undefined, 'вызов прошёл');
-  const without = await runKernel({ argv: [...S1, '--allow-rule=name:GetHolidays'], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } });
+  assert.equal((withDomain.frames.find((frame) => frame.id === 2) as RpcMessage & { result: RpcResult }).result.isError, undefined, 'вызов прошёл');
+  const without = await runKernel({ argv: [...S1, '--allow-rule=name:GetHolidays'], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } }) as Posted<[FixturePost]>;   // `as`: с макетом есть принятые POST
   assert.equal(without.posts[0].text, openBody(undefined), 'без настройки поля domain в теле нет');
   assert.notEqual(withDomain.posts[0].text, without.posts[0].text);
   noDomain(withDomain);
@@ -114,21 +120,21 @@ test('домен: --domain с внутренним входом ядра — б�
 });
 
 test('домен: из файла настроек (--config) — тот же запуск без отказа; значение домена не выводится', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'integ-defects-'));
+  const dir = makeTempDir('integ-defects-');
   try {
     const file = join(dir, 'config.json');
     // настройки — только файл: пара и разрешение HTTP — ключи того же файла; адрес макета оснастка добавляет к настройкам этого файла (launchArgv объединяет их во временный файл)
-    await writeFile(file, JSON.stringify({ catalog: '2026.09', domain: DOMAIN, 'internal-session': 'allow', 'allow-rule': ['name:GetHolidays'], 'allow-insecure-http': true, username: CREDENTIALS.username, password: CREDENTIALS.password }));
+    writeInside(dir, 'config.json', JSON.stringify({ catalog: '2026.09', domain: DOMAIN, 'internal-session': 'allow', 'allow-rule': ['name:GetHolidays'], 'allow-insecure-http': true, username: CREDENTIALS.username, password: CREDENTIALS.password }));
     const served = await runKernel({ argv: [`--config=${file}`], registry: sampleRegistry, messages: [], fixture: { replies: [] } });
     assert.equal(served.code, 0);
     assert.equal(served.stderr, 'HTTP не шифрует запросы и не проверяет подлинность службы.\n', 'только предупреждение об HTTP, без отказа');
     noDomain(served);
     // домен из файла настроек доходит до внутреннего OpenSession тем же полем domain
-    const called = await runKernel({ argv: [`--config=${file}`], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } });
+    const called = await runKernel({ argv: [`--config=${file}`], registry: sampleRegistry, messages: [HOLIDAYS_CALL], fixture: { replies: holidayReplies() } }) as Posted<[FixturePost]>;   // `as`: с макетом есть принятые POST
     assert.equal(called.code, 0);
     assert.equal(called.posts[0].text, openBody(DOMAIN), 'домен файла настроек — в теле OpenSession');
     noDomain(called);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });
 
 test('домен: предпросмотр домен не проверяет на соединение и не отражает (отказ только на serve)', async () => {
@@ -138,7 +144,7 @@ test('домен: предпросмотр домен не проверяет н
 });
 
 // ───────── потеря вывода ─────────
-const failing = (mode) => new Writable({
+const failing = (mode: string) => new Writable({
   write(chunk, encoding, callback) {
     if (mode === 'sync') throw new Error('SYNTH-WRITE-THROW');
     if (mode === 'async') setImmediate(() => callback(new Error('SYNTH-WRITE-FAILURE')));
@@ -146,12 +152,12 @@ const failing = (mode) => new Writable({
     else callback();
   },
 });
-const host = (output, registry) => ({ env: {}, input: new PassThrough(), output, diagnostics: new PassThrough(), ...(registry === undefined ? {} : { registry }) });
+const host = (output: Writable, registry?: Registry) => ({ env: {}, input: new PassThrough(), output, diagnostics: new PassThrough(), ...(registry === undefined ? {} : { registry }) });
 
 test('потеря вывода: help и preview при потере вывода (синхронное исключение, асинхронная ошибка записи, событие error, преждевременный close) — код 4 без текста исключения; на исправном потоке — 0', async () => {
   const preview = await parseWithFlags([CATALOG_FLAG, '--preview', '--allow-rule=name:GetVersion']);
   const help = await parseWithFlags(['--help']);
-  for (const [name, launch] of [['help', help], ['preview', preview]]) {
+  for (const [name, launch] of [['help', help], ['preview', preview]] satisfies [string, LaunchResult][]) {
     for (const mode of ['sync', 'async', 'close']) {
       let seen = '';
       const h = host(failing(mode));
@@ -180,9 +186,9 @@ test('потеря вывода: serve при потере вывода по-п�
 });
 
 // ───────── поздние события 'error' на выходном потоке ─────────
-const emitLate = (stream, count) => { for (let i = 0; i < count; i += 1) assert.doesNotThrow(() => stream.emit('error', new Error('SYNTH-LATE-ERROR')), `позднее событие error №${i + 1} необработано`); };
-const quiet = (out) => { let seen = ''; out.on('data', (c) => { seen += c; }); return () => seen; };
-const make = (mode) => new Writable({
+const emitLate = (stream: Writable, count: number) => { for (let i = 0; i < count; i += 1) assert.doesNotThrow(() => stream.emit('error', new Error('SYNTH-LATE-ERROR')), `позднее событие error №${i + 1} необработано`); };
+const quiet = (out: PassThrough) => { let seen = ''; out.on('data', (c) => { seen += c; }); return () => seen; };
+const make = (mode: string) => new Writable({
   write(chunk, encoding, callback) {
     if (mode === 'ok') callback();
     else if (mode === 'fail') setImmediate(() => callback(new Error('SYNTH-WRITE-FAILURE')));
@@ -193,8 +199,8 @@ const make = (mode) => new Writable({
 test('help и preview — (а) ошибка записи и ещё одно позднее error, (б) успешная запись и два поздних error, (в) сбой и close: без необработанного события, без текста исключения, коды 4/0', async () => {
   const preview = await parseWithFlags([CATALOG_FLAG, '--preview', '--allow-rule=name:GetVersion']);
   const help = await parseWithFlags(['--help']);
-  for (const [name, launch] of [['help', help], ['preview', preview]]) {
-    for (const [label, mode, late, expected] of [['(а) ошибка записи + позднее error', 'fail', 1, 4], ['(б) успех + два поздних error', 'ok', 2, 0], ['(в) сбой + close + позднее error', 'fail-close', 1, 4]]) {
+  for (const [name, launch] of [['help', help], ['preview', preview]] satisfies [string, LaunchResult][]) {
+    for (const [label, mode, late, expected] of [['(а) ошибка записи + позднее error', 'fail', 1, 4], ['(б) успех + два поздних error', 'ok', 2, 0], ['(в) сбой + close + позднее error', 'fail-close', 1, 4]] satisfies [string, string, number, number][]) {
       const out = make(mode);
       const h = host(out);
       const diagnostics = quiet(h.diagnostics);
@@ -214,7 +220,7 @@ test('число слушателей выходного потока не ра�
   const help = await parseWithFlags(['--help']);
   const out = new PassThrough();
   out.resume();
-  const counts = () => [out.listenerCount('error'), out.listenerCount('close')];
+  const counts = (): [number, number] => [out.listenerCount('error'), out.listenerCount('close')];
   const before = counts();
   assert.equal(await bootstrap(help, host(out)), 0);
   const first = counts();
@@ -225,17 +231,17 @@ test('число слушателей выходного потока не ра�
 });
 
 // ───────── перекрывающиеся записи в один Writable ─────────
-const within = (promise, label) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}: ожидание без завершения`)), 1500).unref())]);
+const within = (promise: Promise<unknown>, label: string) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}: ожидание без завершения`)), 1500).unref())]);
 /** Writable: первые `confirm` записей подтверждаются (асинхронно), остальные не подтверждаются никогда. */
-const partial = (confirm) => { let n = 0; return new Writable({ write(chunk, encoding, callback) { n += 1; if (n <= confirm) setImmediate(callback); } }); };
+const partial = (confirm: number) => { let n = 0; return new Writable({ write(chunk, encoding, callback) { n += 1; if (n <= confirm) setImmediate(callback); } }); };
 
 test('две ПЕРЕКРЫВАЮЩИЕСЯ записи в один поток — (а)/(б) первая подтверждена, затем close: вторая получает 4 (оба порядка help/preview); (в) обе неподтверждённые + error: обе 4; поздние события гасятся', async () => {
   const preview = await parseWithFlags([CATALOG_FLAG, '--preview', '--allow-rule=name:GetVersion']);
   const help = await parseWithFlags(['--help']);
-  for (const [label, order] of [['help → preview', [help, preview]], ['preview → help', [preview, help]]]) {
+  for (const [label, order] of [['help → preview', [help, preview]], ['preview → help', [preview, help]]] satisfies [string, LaunchResult[]][]) {
     const out = partial(1);
-    const diagnostics = [];
-    const runs = order.map((launch) => { const h = host(out); h.diagnostics.on('data', (c) => diagnostics.push(String(c))); return bootstrap(launch, h); });
+    const diagnostics: string[] = [];
+    const runs = order.map((launch) => { const h = host(out); h.diagnostics.on('data', (c) => diagnostics.push(String(c))); return bootstrap(launch, h); }) as [Promise<ExitCode>, Promise<ExitCode>];   // `as`: порядок содержит ровно два запуска
     const first = await within(runs[0], `${label}: первая`);
     assert.equal(first, 0, `${label}: первая запись подтверждена`);
     await new Promise((resolve) => setImmediate(resolve));
@@ -246,7 +252,7 @@ test('две ПЕРЕКРЫВАЮЩИЕСЯ записи в один поток 
     assert.equal(out.listenerCount('error'), 1);
     assert.equal(out.listenerCount('close'), 1);
   }
-  for (const [label, order] of [['help → preview', [help, preview]], ['preview → help', [preview, help]]]) {
+  for (const [label, order] of [['help → preview', [help, preview]], ['preview → help', [preview, help]]] satisfies [string, LaunchResult[]][]) {
     const out = partial(0);
     const runs = order.map((launch) => bootstrap(launch, host(out)));
     await new Promise((resolve) => setImmediate(resolve));

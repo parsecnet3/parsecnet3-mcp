@@ -6,15 +6,21 @@ import test from 'node:test';
 import { CREDENTIALS, KEYS, closeReply, holidaysReply, openReply, sampleRegistry, xmlReply } from './helpers/integ-samples.ts';
 import { fault } from './helpers/expected-xml.ts';
 import { runKernel, toolCall } from './helpers/integ-run.ts';
+import type { KernelRun, RpcMessage } from './helpers/integ-run.ts';
+import type { FixturePost, FixtureReply } from './helpers/soap-fixture.ts';
 
 const ARGV = ['--catalog=2026.09', '--internal-session=allow', '--allow-insecure-http', `--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`, '--allow-rule=name:GetHolidays'];
 const MAY_REMAIN = 'internal_session_may_remain';
 const REMAIN_TEXT = /сеанс оператора на службе мог остаться открытым/u;
-const tag = (name, text) => `<${name}>${text}</${name}>`;
+/** Тело ошибки в `structuredContent` и кадр инструмента, как их читают проверки (форму подтверждают утверждения: ошибка присутствует в каждом сценарии). */
+type ErrorBody = { code: string; phase: string; outcome: string | null; closeState: string; reason?: string; message: string };
+type ToolFrame = { isError?: boolean; content: [{ text: string }]; structuredContent: { error: ErrorBody } };
+type Framed = RpcMessage & { result: ToolFrame };
+const tag = (name: string, text: string | number) => `<${name}>${text}</${name}>`;
 
-async function call(replies, extraArgv = []) {
-  const run = await runKernel({ argv: [...ARGV, ...extraArgv], registry: sampleRegistry, messages: [toolCall(2, 'GetHolidays')], fixture: { replies } });
-  const frame = run.frames.find((item) => item.id === 2).result;
+async function call(replies: readonly FixtureReply[], extraArgv: string[] = []) {
+  const run = await runKernel({ argv: [...ARGV, ...extraArgv], registry: sampleRegistry, messages: [toolCall(2, 'GetHolidays')], fixture: { replies } }) as KernelRun & { posts: FixturePost[] };   // `as`: с макетом запуск несёт принятые POST
+  const frame = (run.frames.find((item) => item.id === 2) as Framed).result;   // `as`: кадр с этим `id` есть, `result` — кадр инструмента
   return { run, frame, error: frame.structuredContent?.error };
 }
 
@@ -30,7 +36,7 @@ test('обрыв соединения при внутреннем OpenSession п
 
 test('статус HTTP, SOAP Fault и негодный ответ внутреннего входа после отправки — тот же признак; метод не отправляется', async () => {
   const cases = [['http_status', [{ status: 500, body: '' }]], ['soap_fault', [{ status: 500, body: fault({ version: '1.1' }) }]], ['xml_invalid', [{ body: '<не-xml' }]],
-    ['bad_receipt', [xmlReply('OpenSession', tag('OpenSessionResult', tag('Result', 0)), '1.1')]]];
+    ['bad_receipt', [xmlReply('OpenSession', tag('OpenSessionResult', tag('Result', 0)), '1.1')]]] satisfies [string, FixtureReply[]][];
   for (const [code, replies] of cases) {
     const { run, error } = await call(replies);
     assert.equal(error.code, code, code);
@@ -48,7 +54,7 @@ test('служба явно отказала во входе (Result≠0) и в�
   assert.doesNotMatch(rejected.error.message, REMAIN_TEXT);
   assert.equal(rejected.run.posts.length, 1);
   const unreachable = await runKernel({ argv: [...ARGV, '--endpoint=http://127.0.0.1:9/S.asmx'], registry: sampleRegistry, messages: [toolCall(2, 'GetHolidays')], withEndpoint: false });
-  const error = unreachable.frames.find((item) => item.id === 2).result.structuredContent.error;
+  const error = (unreachable.frames.find((item) => item.id === 2) as Framed).result.structuredContent.error;
   assert.equal(error.phase, 'open');
   assert.equal(error.outcome, null);
   assert.equal(Object.hasOwn(error, 'reason'), false, 'соединения не было — признака нет');

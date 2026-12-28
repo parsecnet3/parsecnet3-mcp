@@ -4,22 +4,24 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import type { StdioInput } from '../src/transport.ts';
 import { serveStdio } from '../src/transport.ts';
 
-function streams({ writeResults = [] } = {}) {
-  const input = Object.assign(new EventEmitter(), { paused: 0, resumed: 0, pause() { this.paused++; }, resume() { this.resumed++; } });
-  const written = [];
+function streams({ writeResults = [] }: { readonly writeResults?: boolean[] } = {}) {
+  // `as`: двойники несут только то, что читает serveStdio (события, pause/resume, write); остальной интерфейс потоков не нужен.
+  const input = Object.assign(new EventEmitter(), { paused: 0, resumed: 0, pause() { this.paused++; }, resume() { this.resumed++; } }) as StdioInput & { paused: number; resumed: number };
+  const written: string[] = [];
   const output = Object.assign(new EventEmitter(), {
-    write(text, callback) { written.push(text); const result = writeResults.length > 0 ? writeResults.shift() : true; queueMicrotask(() => callback?.()); return result; },
-  });
+    write(text: string, callback?: () => void) { written.push(text); const result = writeResults.length > 0 ? writeResults.shift() : true; queueMicrotask(() => callback?.()); return result; },
+  }) as NodeJS.WritableStream;
   return { input, output, written };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-const lines = (...texts) => Buffer.from(`${texts.join('\n')}\n`);
+const lines = (...texts: string[]) => Buffer.from(`${texts.join('\n')}\n`);
 
 test('write() === false: ни одного следующего dispatch до drain; после drain — строго по порядку; вход приостановлен на время обработки', async () => {
   const { input, output, written } = streams({ writeResults: [false, true, true] });
-  const dispatched = [];
+  const dispatched: string[] = [];
   const done = serveStdio({ input, output, maxLineBytes: 1000, oversize: () => 'OVERSIZE', internalError: () => 'INTERNAL', handleLine: async (line) => { dispatched.push(line.toString()); return `R:${line}`; } });
   input.emit('data', lines('A', 'B', 'C'));
   await tick();
@@ -38,7 +40,7 @@ test('write() === false: ни одного следующего dispatch до dr
 
 test('повторная блокировка: каждый write()===false удерживает следующий dispatch до собственного drain; без блокировки обработка идёт подряд', async () => {
   const { input, output, written } = streams({ writeResults: [false, false, true, true] });
-  const dispatched = [];
+  const dispatched: string[] = [];
   const done = serveStdio({ input, output, maxLineBytes: 1000, oversize: () => 'O', internalError: () => 'I', handleLine: async (line) => { dispatched.push(line.toString()); return `R:${line}`; } });
   input.emit('data', lines('1', '2', '3', '4'));
   await tick();
@@ -64,7 +66,7 @@ test('закрытие выхода во время блокировки — а�
 
 test('предел строки при блокировке: сообщение сверх предела не копится и не обрабатывается, ответ о превышении — по порядку после drain', async () => {
   const { input, output, written } = streams({ writeResults: [false] });
-  const dispatched = [];
+  const dispatched: string[] = [];
   const done = serveStdio({ input, output, maxLineBytes: 5, oversize: () => 'OVERSIZE', internalError: () => 'I', handleLine: async (line) => { dispatched.push(line.toString()); return `R:${line}`; } });
   input.emit('data', lines('ok', 'toolongline', 'fine'));
   await tick();

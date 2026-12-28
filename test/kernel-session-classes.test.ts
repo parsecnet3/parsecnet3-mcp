@@ -1,22 +1,31 @@
 // Исполнитель операций: сеанс — точное число запросов по классам S0–S3, внутренний цикл Open → метод → Close, фазы и исходы, закрытие, резерв ссылок, отражение ключей, preflight.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { HttpReply, Json, JsonObject, KernelErrorCode, LexicalView, Operation, Request, SessionResult } from '../contracts/kernel.d.mts';
+import type { KernelError as KernelFailure } from '../src/kernel/errors.ts';
 import { createKeyReflection } from '../src/kernel/session-keys.ts';
+import type { PostOptions } from './helpers/contract-doubles.ts';
+import type { PostDouble } from './helpers/kernel-executor-kit.ts';
 import { CREDENTIALS, expectBody, faultReply, KEYS, kernel, OPS, phases, publish, R, rig, sessionRefFor, textOf, xmlReply } from './helpers/kernel-executor-kit.ts';
 
 const { TransportFailure, KernelError } = kernel.errors;
 const GUID = KEYS.other;
-const rejects = async (promise) => { try { await promise; } catch (error) { return error; } throw new Error('ожидалось отклонение'); };
-const sync = (fn) => { try { fn(); } catch (error) { return error; } throw new Error('ожидалось исключение'); };
-const plan = (r, op, args) => r.engine.prepare(op, op.buildRequest(args), args);
-const bodies = (r, version = '1.1') => r.calls.map((c) => textOf(c));
-const shape = (error) => [error.code, error.phase, error.outcome, error.closeState];
+type Rig = ReturnType<typeof rig>;
+type Call = Rig['calls'][number];
+/** Итог открывателя: ссылка подготовлена (`replacement` задан); `omittedKeys` в контракте `SessionResult` нет — тест читает его необязательно. */
+type Opened = SessionResult & { readonly replacement: NonNullable<SessionResult['replacement']>; readonly omittedKeys?: readonly string[] };
+// `as`: пойманное исключение в этих проверках — ошибка ядра.
+const rejects = async (promise: Promise<unknown>): Promise<KernelFailure> => { try { await promise; } catch (error) { return error as KernelFailure; } throw new Error('ожидалось отклонение'); };
+const sync = (fn: () => unknown): KernelFailure => { try { fn(); } catch (error) { return error as KernelFailure; } throw new Error('ожидалось исключение'); };
+const plan = (r: Rig, op: Operation, args: JsonObject) => r.engine.prepare(op, op.buildRequest(args), args);
+const bodies = (r: Rig, version = '1.1') => r.calls.map((c) => textOf(c));
+const shape = (error: KernelFailure) => [error.code, error.phase, error.outcome, error.closeState];
 
 test('S0 OpenSession: один запрос; реквизиты и домен — из argv/аргументов в позиции WSDL; ключ квитанции удалён, ссылка подготовлена, не опубликована', async () => {
   const r = rig({ replies: [R.open(KEYS.session)] });
-  const result = await plan(r, OPS.OpenSession, { domain: 'ДОМЕН' }).run();
+  const result = await plan(r, OPS.OpenSession, { domain: 'ДОМЕН' }).run() as Opened;   // `as`: у открывателя ссылка подготовлена
   assert.deepEqual(phases(r.calls), ['method']);
-  assert.equal(textOf(r.calls[0]), expectBody('1.1', 'OpenSession', [['domain', 'ДОМЕН'], ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.1', 'OpenSession', [['domain', 'ДОМЕН'], ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
   assert.deepEqual(result.parsed.data, { Result: 0, Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory } });
   assert.deepEqual(result.omitted, [{ path: '/Value/SessionID', kind: 'session', origin: 'replace' }]);
   assert.equal(result.receipt, 'confirmed');
@@ -31,8 +40,8 @@ test('S0 OpenSession: один запрос; реквизиты и домен �
 test('S0 OpenSession SOAP 1.2: тот же состав запроса; пропуск domain — нет элемента', async () => {
   const r = rig({ replies: [R.open(KEYS.session)], version: '1.2' });
   await plan(r, OPS.OpenSession, {}).run();
-  assert.equal(textOf(r.calls[0]), expectBody('1.2', 'OpenSession', [['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
-  assert.equal(r.calls[0].request.soapAction, null);
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.2', 'OpenSession', [['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
+  assert.equal((r.calls[0] as Call).request.soapAction, null);
 });
 
 test('S1 с явной ссылкой: один запрос (только метод), ключ подставлен в позицию sessionID, ссылка не превращается во внутренний вход', async () => {
@@ -40,13 +49,13 @@ test('S1 с явной ссылкой: один запрос (только ме�
   const ref = sessionRefFor(r.store);
   const result = await plan(r, OPS.DeleteOrgUnit, { sessionRef: ref, orgUnitID: GUID }).run();
   assert.deepEqual(phases(r.calls), ['method']);
-  assert.equal(textOf(r.calls[0]), expectBody('1.1', 'DeleteOrgUnit', [['sessionID', KEYS.session], ['orgUnitID', GUID]]));
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.1', 'DeleteOrgUnit', [['sessionID', KEYS.session], ['orgUnitID', GUID]]));
   assert.deepEqual([result.receipt, result.close], ['confirmed', undefined]);
   assert.deepEqual(result.parsed.data, { Result: 0 });
 });
 
 test('S1 без ссылки при allow: три запроса Open → метод → Close, у каждой фазы свой абсолютный дедлайн (15000/60000/10000), тот же SOAP', async () => {
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     const r = rig({ replies: [R.open(KEYS.internal), R.base('DeleteOrgUnit'), R.close()], version });
     const result = await plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run();
     assert.deepEqual(phases(r.calls), ['open', 'method', 'close']);
@@ -60,13 +69,13 @@ test('S1 без ссылки при allow: три запроса Open → мет
 test('S1 внутренний цикл: --domain идёт только во внутренний Open; дедлайны считаются от текущего момента каждой фазы', async () => {
   const r = rig({ replies: [R.open(KEYS.internal), R.holidays(), R.close()], domain: 'ДОМЕН', budgets: { 'timeout-ms': '100,200,300' }, post: (double) => async (request, options) => { r.clock.advance(7); return double.post(request, options); } });
   await plan(r, OPS.GetHolidays, {}).run();
-  assert.equal(textOf(r.calls[0]), expectBody('1.1', 'OpenSession', [['domain', 'ДОМЕН'], ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
-  assert.ok(!textOf(r.calls[1]).includes('ДОМЕН') && !textOf(r.calls[2]).includes('ДОМЕН'));
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.1', 'OpenSession', [['domain', 'ДОМЕН'], ['userName', CREDENTIALS.username], ['password', CREDENTIALS.password]]));
+  assert.ok(!textOf(r.calls[1] as Call).includes('ДОМЕН') && !textOf(r.calls[2] as Call).includes('ДОМЕН'));
   assert.deepEqual(r.calls.map((c) => c.options.deadlineMs), [10_000 + 100, 10_007 + 200, 10_014 + 300], 'абсолютный момент = текущее время фазы + её таймаут');
 });
 
 test('S1 без ссылки при deny (или без реквизитов): internal_session_denied до POST; допуск и резерв не расходуются', async () => {
-  for (const options of [{ internalSession: 'deny' }, { credentials: null }]) {
+  for (const options of [{ internalSession: 'deny' }, { credentials: null }] as const) {
     const r = rig({ replies: [], ...options });
     const error = sync(() => plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }));
     assert.deepEqual(shape(error), ['internal_session_denied', 'validate', 'not_sent', 'not_attempted']);
@@ -98,16 +107,16 @@ test('S2: обязательный sessionRef (и дочерняя ссылка,
   const r = rig({ replies: [R.guid('OpenEventHistorySession', KEYS.report), xmlReply('GetEventHistoryResultCount', '<GetEventHistoryResultCountResult>4</GetEventHistoryResultCountResult>')] });
   assert.equal(sync(() => plan(r, OPS.OpenEventHistorySession, {})).code, 'invalid_arguments');
   const session = sessionRefFor(r.store);
-  const opened = await plan(r, OPS.OpenEventHistorySession, { sessionRef: session }).run();
+  const opened = await plan(r, OPS.OpenEventHistorySession, { sessionRef: session }).run() as Opened;   // `as`: у открывателя ссылка подготовлена
   assert.deepEqual(phases(r.calls), ['method']);
-  assert.equal(textOf(r.calls[0]), expectBody('1.1', 'OpenEventHistorySession', [['sessionID', KEYS.session]]));
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.1', 'OpenEventHistorySession', [['sessionID', KEYS.session]]));
   r.store.publish(opened.replacement.ref);
   const report = opened.replacement.ref.token;
   assert.equal(sync(() => plan(r, OPS.GetEventHistoryResultCount, { sessionRef: session })).code, 'invalid_arguments', 'нет reportRef');
   const otherSession = sessionRefFor(r.store, KEYS.other);
   assert.equal(sync(() => plan(r, OPS.GetEventHistoryResultCount, { sessionRef: otherSession, reportRef: report })).code, 'ref_invalid', 'отчёт чужого сеанса');
   await plan(r, OPS.GetEventHistoryResultCount, { sessionRef: session, reportRef: report }).run();
-  assert.equal(textOf(r.calls[1]), expectBody('1.1', 'GetEventHistoryResultCount', [['sessionID', KEYS.session], ['eventHistorySessionID', KEYS.report]]));
+  assert.equal(textOf(r.calls[1] as Call), expectBody('1.1', 'GetEventHistoryResultCount', [['sessionID', KEYS.session], ['eventHistorySessionID', KEYS.report]]));
   assert.equal(r.calls.length, 2);
 });
 
@@ -118,7 +127,7 @@ test('S3: только ключ редактирования, родитель �
   const edit = publish(r.store, 'orgUnitEdit', KEYS.edit, parent);
   const result = await plan(r, OPS.SaveOrgUnit, { orgUnitEditRef: edit, orgUnit: { ID: GUID, NAME: 'Отдел' } }).run();
   assert.deepEqual(phases(r.calls), ['method']);
-  assert.equal(textOf(r.calls[0]), expectBody('1.1', 'SaveOrgUnit', [['orgUnitEditSessionID', KEYS.edit], ['orgUnit', [['ID', GUID], ['NAME', 'Отдел']]]]));
+  assert.equal(textOf(r.calls[0] as Call), expectBody('1.1', 'SaveOrgUnit', [['orgUnitEditSessionID', KEYS.edit], ['orgUnit', [['ID', GUID], ['NAME', 'Отдел']]]]));
   assert.equal(result.receipt, 'confirmed');
   r.store.invalidate(r.store.resolve(sessionRefFor(r.store, KEYS.session), 'session'), 'confirmed_close');
   r.store.invalidate(parent, 'confirmed_close');
@@ -153,7 +162,7 @@ test('preflight до допуска и POST: точные кодеки, разм
   const fits = rig({ replies: [R.open(), R.base('SetNote'), R.close()], budgets: { 'max-soap-request': 1024 } });
   const p = plan(fits, OPS.SetNote, { TEXT: text });                       // ровно предел с GUID длиной 36
   await p.run();
-  assert.equal(fits.calls[1].request.body.length, 1024);
+  assert.equal((fits.calls[1] as Call).request.body.length, 1024);
   const over = rig({ replies: [], budgets: { 'max-soap-request': 1024 } });
   const error = sync(() => plan(over, OPS.SetNote, { TEXT: `${text}x` }));
   // настоящий кодек SOAP/типов прекращает измерение на пределе и честно помечает `atLeast` (дефект двойника, не кодека: интеграция кодека и исполнителя); двойник кодека даёт точное число
@@ -174,8 +183,8 @@ test('preflight до допуска и POST: точные кодеки, разм
 });
 
 test('Open внутреннего цикла: транспорт (возможно ушёл) — целевой метод НЕ отправляется, not_sent, один запрос, закрывать нечем; чтение — исход null', async () => {
-  const failing = (delivery, code = 'transport_failed') => (double) => async (request, options) => { throw new TransportFailure({ code, phase: options.phase, outcome: delivery === 'not_sent' ? 'not_sent' : 'unknown', closeState: 'not_attempted', delivery }); };
-  for (const delivery of ['possibly_sent', 'not_sent']) {
+  const failing = (delivery: 'possibly_sent' | 'not_sent', code: KernelErrorCode = 'transport_failed') => (double: PostDouble) => async (request: Request, options: PostOptions): Promise<HttpReply> => { throw new TransportFailure({ code, phase: options.phase, outcome: delivery === 'not_sent' ? 'not_sent' : 'unknown', closeState: 'not_attempted', delivery }); };
+  for (const delivery of ['possibly_sent', 'not_sent'] as const) {
     const r = rig({ replies: [], post: failing(delivery) });
     const error = await rejects(plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run());
     assert.deepEqual(shape(error), ['transport_failed', 'open', 'not_sent', 'not_attempted'], delivery);
@@ -186,7 +195,7 @@ test('Open внутреннего цикла: транспорт (возможн
 });
 
 test('Open: Fault, отказ службы, мусор, ответ без результата — метод не отправляется (not_sent); очистки нет без ключа', async () => {
-  const cases = [[faultReply(), 'soap_fault'], [R.openRejected(), 'internal_session_denied'], [xmlReply('OpenSession', 'мусор'), 'bad_receipt'], [R.noResult('OpenSession'), 'bad_receipt'], [xmlReply('OpenSession', '<Other/>'), 'bad_receipt']];
+  const cases: [HttpReply, string][] = [[faultReply(), 'soap_fault'], [R.openRejected(), 'internal_session_denied'], [xmlReply('OpenSession', 'мусор'), 'bad_receipt'], [R.noResult('OpenSession'), 'bad_receipt'], [xmlReply('OpenSession', '<Other/>'), 'bad_receipt']];
   for (const [reply, code] of cases) {
     const r = rig({ replies: [reply, R.base('DeleteOrgUnit'), R.close()] });
     const error = await rejects(plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run());
@@ -198,12 +207,12 @@ test('Open: Fault, отказ службы, мусор, ответ без рез
 });
 
 test('частичный внутренний Open: однозначный ключ — единственная очистка по KeyProof (метод не отправлен, closeState closed); неоднозначный — не закрываем', async () => {
-  const partial = (inner) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
+  const partial = (inner: string) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
   const unique = rig({ replies: [partial(`<SessionID>${KEYS.internal}</SessionID>`), R.close()] });
   const error = await rejects(plan(unique, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run());
   assert.deepEqual(shape(error), ['bad_receipt', 'open', 'not_sent', 'closed']);
   assert.deepEqual(phases(unique.calls), ['open', 'close']);
-  assert.equal(textOf(unique.calls[1]), expectBody('1.1', 'CloseSession', [['sessionID', KEYS.internal]]));
+  assert.equal(textOf(unique.calls[1] as Call), expectBody('1.1', 'CloseSession', [['sessionID', KEYS.internal]]));
   const unclear = rig({ replies: [partial(`<SessionID>${KEYS.internal}</SessionID>`), faultReply()] });
   assert.equal((await rejects(plan(unclear, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run())).closeState, 'unconfirmed');
   const ambiguous = rig({ replies: [partial(`<SessionID>${KEYS.internal}</SessionID><SessionID>${KEYS.other}</SessionID>`), R.close()] });
@@ -213,7 +222,7 @@ test('частичный внутренний Open: однозначный кл�
 });
 
 test('метод внутреннего цикла: Fault 500 обеих версий SOAP → unknown (значимая) / null (чтение); Close всё равно выполняется ровно один раз', async () => {
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     const r = rig({ replies: [R.open(KEYS.internal), faultReply(version), R.close()], version });
     const error = await rejects(plan(r, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run());
     assert.deepEqual(shape(error), ['soap_fault', 'method', 'unknown', 'closed'], version);
@@ -227,7 +236,7 @@ test('метод внутреннего цикла: Fault 500 обеих вер�
 });
 
 test('метод: возможная отправка без подтверждения — unknown; доказанно не ушёл — not_sent; код ошибки транспорта и предел сохраняются; Close выполняется', async () => {
-  const method = (delivery) => (double) => async (request, options) => {
+  const method = (delivery: 'possibly_sent' | 'not_sent') => (double: PostDouble) => async (request: Request, options: PostOptions): Promise<HttpReply> => {
     if (options.phase !== 'method') return double.post(request, options);
     throw new TransportFailure({ code: 'transport_timeout', phase: 'method', outcome: 'unknown', closeState: 'not_attempted', delivery, limit: { name: 'timeout-ms', max: 60000, actual: 60001 } });
   };
@@ -333,7 +342,7 @@ test('положительная квитанция открытия без пр
 test('открытие отчёта: родитель ссылки — аренда сеанса; закрытие сеанса инвалидирует отчёт', async () => {
   const r = rig({ replies: [R.guid('OpenEventHistorySession', KEYS.report)] });
   const sessionToken = sessionRefFor(r.store);
-  const result = await plan(r, OPS.OpenEventHistorySession, { sessionRef: sessionToken }).run();
+  const result = await plan(r, OPS.OpenEventHistorySession, { sessionRef: sessionToken }).run() as Opened;   // `as`: у открывателя ссылка подготовлена
   assert.deepEqual(result.replacement.to, '/reportRef');
   assert.deepEqual(result.parsed.data, { Result: 0 });
   assert.deepEqual(result.omittedKeys ?? result.omitted.map((o) => o.kind), ['report']);
@@ -347,29 +356,29 @@ test('открытие отчёта: родитель ссылки — арен�
 test('checkKeyReflection: ключ в тексте/атрибутах/именах/QName/anyType-дереве/значениях и binary; GUID-эквиваленты; CR/LF; только удалённые узлы исключены', async () => {
   const r = rig({ replies: [R.open(KEYS.session)] });
   const result = await plan(r, OPS.OpenSession, {}).run();
-  const check = (lexical, value) => result.checkKeyReflection(lexical, value);
+  const check = (lexical: LexicalView, value: Json) => result.checkKeyReflection(lexical, value);
   const key = KEYS.session;
-  assert.doesNotThrow(() => check(result.parsed.lexical, result.parsed.data));
-  const text = (lexical) => [{ path: ['x'], source: 'text', lexical }];
+  assert.doesNotThrow(() => check(result.parsed.lexical, result.parsed.data as Json));   // s: данные ответа есть (не ABSENT)
+  const text = (lexical: string): LexicalView => [{ path: ['x'], source: 'text', lexical }];
   for (const variant of [key, key.toUpperCase(), key.replaceAll('-', ''), `{${key}}`, `urn:uuid:${key}`, `префикс ${key} суффикс`, `A${key.toUpperCase().replaceAll('-', '')}Z`]) {
-    assert.throws(() => check(text(variant), null), (e) => e.code === 'unsafe_output' && !String(e.message).includes(key), variant);
-    assert.throws(() => check([], { Result: 0, Note: variant }), (e) => e.code === 'unsafe_output', `значение: ${variant}`);
+    assert.throws(() => check(text(variant), null), (e: KernelFailure) => e.code === 'unsafe_output' && !String(e.message).includes(key), variant);
+    assert.throws(() => check([], { Result: 0, Note: variant }), (e: KernelFailure) => e.code === 'unsafe_output', `значение: ${variant}`);
   }
-  assert.throws(() => check([{ path: ['a'], source: 'attribute', lexical: key }], null), (e) => e.code === 'unsafe_output');
-  assert.throws(() => check([{ path: ['a'], source: 'element-name', lexical: 'n', qname: { uri: `urn:${key}`, local: 'n' } }], null), (e) => e.code === 'unsafe_output', 'QName');
-  assert.throws(() => check([{ path: ['a'], source: 'type-name', lexical: 'x', effectiveType: { uri: 'u', local: key } }], null), (e) => e.code === 'unsafe_output', 'эффективный тип');
-  assert.throws(() => check([], { [key]: 1 }), (e) => e.code === 'unsafe_output', 'имя свойства');
-  assert.throws(() => check([], { a: [{ b: { c: key } }] }), (e) => e.code === 'unsafe_output', 'глубоко');
-  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new TextEncoder().encode(`xx${key}yy`) }], null), (e) => e.code === 'unsafe_output', 'binary (UTF-8)');
+  assert.throws(() => check([{ path: ['a'], source: 'attribute', lexical: key }], null), (e: KernelFailure) => e.code === 'unsafe_output');
+  assert.throws(() => check([{ path: ['a'], source: 'element-name', lexical: 'n', qname: { uri: `urn:${key}`, local: 'n' } }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'QName');
+  assert.throws(() => check([{ path: ['a'], source: 'type-name', lexical: 'x', effectiveType: { uri: 'u', local: key } }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'эффективный тип');
+  assert.throws(() => check([], { [key]: 1 }), (e: KernelFailure) => e.code === 'unsafe_output', 'имя свойства');
+  assert.throws(() => check([], { a: [{ b: { c: key } }] }), (e: KernelFailure) => e.code === 'unsafe_output', 'глубоко');
+  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new TextEncoder().encode(`xx${key}yy`) }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'binary (UTF-8)');
   const straight = Buffer.from(key.replaceAll('-', ''), 'hex');
-  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new Uint8Array([1, 2, ...straight, 3]) }], null), (e) => e.code === 'unsafe_output', 'binary (16 байт)');
+  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new Uint8Array([1, 2, ...straight, 3]) }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'binary (16 байт)');
   const mixed = Buffer.from(straight); mixed.subarray(0, 4).reverse(); mixed.subarray(4, 6).reverse(); mixed.subarray(6, 8).reverse();
-  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new Uint8Array(mixed) }], null), (e) => e.code === 'unsafe_output', 'binary (порядок .NET)');
+  assert.throws(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new Uint8Array(mixed) }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'binary (порядок .NET)');
   assert.doesNotThrow(() => check(text(KEYS.root), { ok: KEYS.territory }), 'другие GUID (корни) допустимы');
   assert.doesNotThrow(() => check([{ path: ['a'], source: 'text', lexical: '', binary: new Uint8Array([1, 2, 3]) }], null));
   const crlf = createKeyReflection(['строка1\r\nстрока2']);
-  assert.throws(() => crlf([{ path: [], source: 'text', lexical: 'x строка1\nстрока2 y' }], null), (e) => e.code === 'unsafe_output', 'CR/LF эквивалентны');
-  assert.throws(() => crlf([], 'строка1\rстрока2'), (e) => e.code === 'unsafe_output');
+  assert.throws(() => crlf([{ path: [], source: 'text', lexical: 'x строка1\nстрока2 y' }], null), (e: KernelFailure) => e.code === 'unsafe_output', 'CR/LF эквивалентны');
+  assert.throws(() => crlf([], 'строка1\rстрока2'), (e: KernelFailure) => e.code === 'unsafe_output');
   assert.doesNotThrow(() => createKeyReflection([])([{ path: [], source: 'text', lexical: key }], key), 'без ключей — нет проверки');
 });
 
@@ -377,15 +386,15 @@ test('ключи вызова проверяются всегда: ключ яв
   const echo = xmlReply('GetHolidays', `<GetHolidaysResult><Holiday><NAME>эхо ${KEYS.session}</NAME><MONTH>1</MONTH><DAY>1</DAY></Holiday></GetHolidaysResult>`);
   const r = rig({ replies: [echo] });
   const result = await plan(r, OPS.GetHolidays, { sessionRef: sessionRefFor(r.store) }).run();
-  assert.throws(() => result.checkKeyReflection(result.parsed.lexical, result.parsed.data), (e) => e.code === 'unsafe_output');
+  assert.throws(() => result.checkKeyReflection(result.parsed.lexical, result.parsed.data as Json), (e: KernelFailure) => e.code === 'unsafe_output');
   const inner = xmlReply('GetHolidays', `<GetHolidaysResult><Holiday><NAME>${KEYS.internal.toUpperCase()}</NAME><MONTH>1</MONTH><DAY>1</DAY></Holiday></GetHolidaysResult>`);
   const internal = rig({ replies: [R.open(KEYS.internal), inner, R.close()] });
   const ir = await plan(internal, OPS.GetHolidays, {}).run();
-  assert.throws(() => ir.checkKeyReflection(ir.parsed.lexical, ir.parsed.data), (e) => e.code === 'unsafe_output');
+  assert.throws(() => ir.checkKeyReflection(ir.parsed.lexical, ir.parsed.data as Json), (e: KernelFailure) => e.code === 'unsafe_output');
 });
 
 test('ошибки сеанса и сообщения не содержат значений запроса, ответа, ключей и реквизитов', async () => {
-  const cases = [];
+  const cases: KernelFailure[] = [];
   const first = rig({ replies: [R.open(KEYS.internal), faultReply(), R.close()] });
   cases.push(await rejects(plan(first, OPS.DeleteOrgUnit, { orgUnitID: GUID }).run()));
   const second = rig({ replies: [R.openRejected()] });
@@ -400,6 +409,6 @@ test('ошибки сеанса и сообщения не содержат зн
 
 test('createSessionEngine проверяет зависимости', () => {
   const ok = { post: () => {}, codecs: {}, refs: {}, budgets: {}, now: () => 0, bindingFor: () => ({}), internalSession: 'deny', internalOps: {} };
-  assert.doesNotThrow(() => kernel.session.createSessionEngine(ok));
-  for (const bad of [null, { ...ok, post: undefined }, { ...ok, internalOps: null }, { ...ok, internalSession: 'maybe' }, { ...ok, refs: undefined }]) assert.throws(() => kernel.session.createSessionEngine(bad), TypeError);
+  assert.doesNotThrow(() => kernel.session.createSessionEngine(ok as never));   // `as never`: набор зависимостей намеренно неполон
+  for (const bad of [null, { ...ok, post: undefined }, { ...ok, internalOps: null }, { ...ok, internalSession: 'maybe' }, { ...ok, refs: undefined }]) assert.throws(() => kernel.session.createSessionEngine(bad as never), TypeError);   // `as never`: зависимости намеренно неверны
 });

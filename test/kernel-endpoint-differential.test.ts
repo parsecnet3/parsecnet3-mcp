@@ -2,15 +2,17 @@
 // поэтому на одном наборе входов они обязаны принимать и отвергать ОДНО И ТО ЖЕ и одинаково классифицировать loopback. Сеть не используется (транспорт только собирается).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { TransportConfig } from '../contracts/kernel.d.mts';
+import type { ParsedEndpoint } from '../src/kernel/config-endpoint.ts';
 import { installLimitsDouble } from './helpers/limits-hook.ts';
 
 installLimitsDouble();
 const { parseEndpoint, endpointRefusal } = await import('../src/kernel/config-endpoint.ts');
 const { createTransport } = await import('../src/kernel/transport.ts');
 
-const BUDGETS = { 'max-soap-request': 4096, 'max-soap-response': 4096, 'timeout-ms': [1, 1, 1] };
-const build = (endpoint, flags) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': flags, 'allow-remote-http': flags, budgets: BUDGETS });
-const accepts = (endpoint) => { try { build(endpoint, endpoint.startsWith('http://')); return true; } catch (error) { if (error instanceof TypeError) return false; throw error; } };
+const BUDGETS: TransportConfig['budgets'] = { 'max-soap-request': 4096, 'max-soap-response': 4096, 'timeout-ms': [1, 1, 1] };
+const build = (endpoint: string, flags: boolean) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': flags, 'allow-remote-http': flags, budgets: BUDGETS });
+const accepts = (endpoint: string) => { try { build(endpoint, endpoint.startsWith('http://')); return true; } catch (error) { if (error instanceof TypeError) return false; throw error; } };
 const ok = ['https://example.test/S.asmx', 'https://example.test:8443/a/b/Service.asmx', 'https://EXAMPLE.test/S.asmx', 'https://127.0.0.1:9/S.asmx', 'https://[::1]:9/S.asmx', 'https://[2001:db8::1]/S.asmx',
   'http://127.0.0.1:9/S.asmx', 'http://[::1]/S.asmx', 'http://example.test/S.asmx', 'http://localhost:9/S.asmx', 'https://a.b.c.d.example.test/p/S.ASMX', 'https://h.test/_x/S-1.asmx', 'https://h.test:65535/S.asmx'];
 const bad = [
@@ -39,9 +41,9 @@ test('дифференциальный набор: parseLaunch и транспо
 });
 
 test('дифференциальная классификация HTTP: loopback определяется по ИСХОДНОМУ хосту в обеих реализациях; удалённый HTTP без второго флага отвергается транспортом ровно там, где запуск требует remote', () => {
-  const only = (endpoint) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': true, 'allow-remote-http': false, budgets: BUDGETS });
+  const only = (endpoint: string) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': true, 'allow-remote-http': false, budgets: BUDGETS });
   for (const endpoint of ok.filter((value) => value.startsWith('http://'))) {
-    const loopback = parseEndpoint(endpoint).loopback;
+    const loopback = (parseEndpoint(endpoint) as ParsedEndpoint).loopback;   // `as`: допустимые адреса набора `ok` разбираются успешно (проверено в первом тесте)
     assert.equal(endpointRefusal(endpoint, true, false) === null, loopback, `запуск: ${endpoint}`);
     if (loopback) assert.equal(typeof only(endpoint), 'function');
     else assert.throws(() => only(endpoint), TypeError, `транспорт: ${endpoint}`);

@@ -11,16 +11,19 @@ const { readConfigFile } = await import('../src/kernel/config-file.ts');
 const { LaunchRefusal } = await import('../src/kernel/errors.ts');
 
 const LIMIT = 1024 * 1024;
-const FILE = { isFile: () => true, ino: 1000n, dev: 7n, size: 2n };
-const NOT_FILE = { isFile: () => false, ino: 1001n, dev: 7n, size: 0n };
+/** Статистика-двойник: `ino`/`dev` нарочно любого типа (не только BigInt), чтобы проверять отказ при неизвестной идентичности. */
+interface Stat { readonly isFile: () => boolean; readonly ino: unknown; readonly dev: unknown; readonly size: bigint }
+interface Handle { readonly calls: { read: number; close: number; stat: unknown[] }; stat: (options: unknown) => Promise<Stat>; read: (buffer: Buffer, offset: number, length: number) => Promise<{ bytesRead: number }>; close: () => Promise<void> }
+const FILE: Stat = { isFile: () => true, ino: 1000n, dev: 7n, size: 2n };
+const NOT_FILE: Stat = { isFile: () => false, ino: 1001n, dev: 7n, size: 0n };
 /** Дескриптор-двойник: `content` — то, что вернёт read; `stat` — результат fstat; журнал read/close пишется в `calls`. */
-function handle({ stat = FILE, content = Buffer.from('{}'), readFails = false, closeFails = false } = {}) {
-  const calls = { read: 0, close: 0, stat: [] };
+function handle({ stat = FILE, content = Buffer.from('{}'), readFails = false, closeFails = false }: { stat?: Stat | undefined; content?: Buffer; readFails?: boolean; closeFails?: boolean } = {}): Handle {
+  const calls: Handle['calls'] = { read: 0, close: 0, stat: [] };
   let position = 0;
   return {
     calls,
-    async stat(options) { calls.stat.push(options); return stat; },
-    async read(buffer, offset, length) {
+    async stat(options: unknown) { calls.stat.push(options); return stat; },
+    async read(buffer: Buffer, offset: number, length: number) {
       calls.read++;
       if (readFails) throw new Error('SYNTH-IO');
       const n = Math.min(length, content.length - position);
@@ -31,13 +34,13 @@ function handle({ stat = FILE, content = Buffer.from('{}'), readFails = false, c
     async close() { calls.close++; if (closeFails) throw new Error('SYNTH-CLOSE'); },
   };
 }
-function setup({ before = FILE, h = handle() } = {}) {
+function setup({ before = FILE, h = handle() }: { before?: Stat | undefined; h?: Handle } = {}): Handle {
   state.log.length = 0;
   state.lstat = async () => before;
   state.open = async () => h;
   return h;
 }
-const unreadable = (code = 'config_unreadable') => (error) => error instanceof LaunchRefusal && error.code === code && error.flag === 'config' && !error.message.includes('SYNTH');
+const unreadable = (code = 'config_unreadable') => (error: unknown) => error instanceof LaunchRefusal && error.code === code && error.flag === 'config' && !error.message.includes('SYNTH');
 
 test('нормальный путь: lstat и fstat с bigint:true, одинаковая известная идентичность — файл читается, дескриптор закрыт ровно раз; открытие только на чтение', async () => {
   const h = setup();
@@ -48,7 +51,7 @@ test('нормальный путь: lstat и fstat с bigint:true, одинак
 });
 
 test('неизвестная идентичность (ino равен 0n; ino или dev не BigInt или отсутствует) — отказ ДО чтения; дескриптор закрыт; dev = 0n при известном совпавшем ino допустим', async () => {
-  const bads = [
+  const bads: [Stat, Stat][] = [
     [{ ...FILE, ino: 0n }, FILE], [FILE, { ...FILE, ino: 0n }], [{ ...FILE, ino: 0n }, { ...FILE, ino: 0n }],                     // «0 == 0» совпадением не считается
     [{ ...FILE, ino: 5 }, { ...FILE, ino: 5 }], [{ ...FILE, dev: 7 }, { ...FILE, dev: 7 }], [{ ...FILE, ino: undefined }, { ...FILE, ino: undefined }],
     [{ ...FILE, dev: undefined }, { ...FILE, dev: undefined }], [{ ...FILE, ino: '1000' }, { ...FILE, ino: '1000' }], [{ ...FILE, ino: null }, { ...FILE, ino: null }],
@@ -101,7 +104,7 @@ test('размер и содержимое: заявленный размер б
   assert.ok(h2.calls.read <= 2, `чтение остановлено у предела: ${h2.calls.read} вызовов`);
   const exact = Buffer.from(`{"a":"${'x'.repeat(LIMIT - 8)}"}`);
   setup({ h: handle({ stat: { ...FILE, size: BigInt(LIMIT) }, content: exact }) });
-  assert.equal((await readConfigFile('c.json')).a.length, LIMIT - 8);
+  assert.equal(((await readConfigFile('c.json')) as { a: string }).a.length, LIMIT - 8);   // `as`: разобранный файл — произвольный JSON, форму `{ a: string }` задаёт содержимое этого теста
 });
 
 test('сбои ввода-вывода: ошибка чтения, закрытия и lstat/open — config_unreadable без текста исходной ошибки; дескриптор закрыт и после сбоя чтения', async () => {

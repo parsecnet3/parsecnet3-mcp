@@ -41,7 +41,7 @@ test('examples/https-read.template.json: предпросмотр «как ес�
   assert.deepEqual([run.status, run.stderr], [0, '']);
   const shown = JSON.parse(run.stdout);
   assert.equal(shown.catalog, '2026.09');
-  assert.ok(shown.selected.length > 0 && shown.selected.every((name) => typeof name === 'string'), 'шаблон выбирает чтения домена org-unit');
+  assert.ok(shown.selected.length > 0 && shown.selected.every((name: unknown) => typeof name === 'string'), 'шаблон выбирает чтения домена org-unit');
   assert.deepEqual([shown.credentials, shown.scheme], ['present', 'https']);
   assert.equal(shown.requiresPin, true, 'широкое правило требует пина; нулевой пин шаблона предпросмотр не сверяет');
   assert.doesNotMatch(run.stdout, /<operator-(login|password)>/, 'заполнители реквизитов не выводятся');
