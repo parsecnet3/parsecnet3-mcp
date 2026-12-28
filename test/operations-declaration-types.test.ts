@@ -50,14 +50,14 @@ const VALID: Record<string, string> = {
     check: Object.freeze({ input: (args: Parameters<NonNullable<Checks['input']>>[0]) => { void args; }, result: (data: Parameters<NonNullable<Checks['result']>>[0], args: Parameters<NonNullable<Checks['result']>>[1]) => { void data; void args; } }),`),
   'a local object with a method `result` inside a correct warnings is not a callback': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => { const local = { result(count: number) { return count; }, input: (name: string) => name }; return local.result(1) > 0 && local.input('x') !== '' && data === args ? [] : []; },`),
-  'warnings and check that come with a spread of correct callbacks': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`).replace(HEAD, `${HEAD}const addon = { warnings: (data: unknown) => (data === null ? [] : []), check: Object.freeze({ input: (args: object) => { void args; } }) };\n`),
   'the callbacks of the contract under string keys': declaration(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (data) => (data === null ? [] : []), 'check': Object.freeze({ 'result': (data: unknown) => { void data; } }),`),
-  'check and warnings chosen by a condition between exact callbacks (each arm is walked, not refused)': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
-    warnings: flag ? (data: unknown) => (data === null ? [] : []) : (data: unknown, args: object) => (data === args ? [] : []),
-    check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`),
-  'warnings and check.input chosen by a condition between correct functions, written with and without the types': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
-    warnings: flag ? (data, args) => (data === args ? [] : []) : (data: unknown) => (data === null ? [] : []),
-    check: Object.freeze({ input: flag ? (args: object) => { void args; } : (args) => { void args; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`),
+  'every callback written as a function literal, in the four positions (an arrow, a function expression, a method; the predicate in a return)': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings(data, args) { return data === args ? [] : []; },
+    check: Object.freeze({ input: function (args) { void args; }, result: (data, args) => { void data; void args; }, captureValueReceipt(fields) { void fields; return (data) => data !== null; } }),`),
+  'a callback under a string literal written as a computed key, and the predicate as an arrow with an expression body': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    ['warnings']: (data) => (data === null ? [] : []), check: Object.freeze({ captureValueReceipt: (fields) => (data) => fields.length > 0 && data !== null }),`),
+  'a top-level object with a method result, a function that is only a condition and an ?? chain outside the declaration are no callbacks': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
+    warnings: (data) => (normalize(data) && keep ? [] : []),`).replace(HEAD, `${HEAD}const normalize = (value: unknown): boolean => value !== null;\nconst helper = { result(count: number) { return count; } };\nconst keep = (helper.result(1) > 0 ? undefined : normalize) ?? true;\n`),
   'a local object with a computed string key inside a correct warnings is not a key of the declaration': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
     warnings: (data: unknown, args: object) => { const field = String(data); const local = { [field]: data }; return Object.keys(local).length > 0 && args !== null ? [] : []; },`),
   'the callbacks take what the contract passes or something wider': declaration(`${LABELS} ...S1_READ, ${READ_TAIL}
@@ -124,31 +124,45 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'warnings with a callback of its own that takes any': [NARROW('warnings: (data: unknown, args: object, pick: (value: any) => void = () => {}) => (data === args && pick !== undefined ? [] : []),'), /written any|not the type of the contract/],
   'captureValueReceipt whose predicate depends on a receiver (a narrow this, a function)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: unknown) => function (this: { n: number }, data: unknown) { return fields !== null && this.n > 0 && data !== null; } }),'), /this|void/],
   'captureValueReceipt whose predicate depends on a receiver (a narrow this, a method)': [NARROW('check: Object.freeze({ captureValueReceipt: (fields: unknown) => ({ predicate(this: { n: number }, data: unknown) { return fields !== null && this.n > 0 && data !== null; } }).predicate }),'), /this|void/],
-  'warnings with the arguments typed by an alias of another file (Record<string, any>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Args) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
-  'warnings with the arguments typed by an alias of another file without the keyword (Record<string, ReturnType<typeof JSON.parse>>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
-  'check.input with the arguments typed by the alias without the keyword': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: (args: Parsed) => { void args; } }),`), /not the type of the contract/],
-  'the arguments typed by the same record written in the file (no keyword: ReturnType<typeof JSON.parse>)': [NARROW('warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === \'string\' ? [] : []),'), /not the type of the contract/],
+  'warnings with the arguments typed by an alias of another file (Record<string, any>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Args) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings with the arguments typed by an alias of another file without the keyword (Record<string, ReturnType<typeof JSON.parse>>)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check.input with the arguments typed by the alias without the keyword': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: (args: Parsed) => { void args; } }),`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'the arguments typed by the same record written in the file (no keyword: ReturnType<typeof JSON.parse>)': [NARROW('warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === \'string\' ? [] : []),'), /not the type of the contract|not written as|spread of something|computed key that is not/],
   'a rest parameter that the contract does not have': [NARROW('warnings: (...rest: unknown[]) => (rest.length > 0 ? [] : []),'), /rest parameter/],
-  'warnings under a string key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
-  'warnings under a static computed key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warnings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract/],
-  'warnings under a computed key that is a string (the key is unknown)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warn' + 'ings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /computed key that is not a literal|index signature|not the type of the contract/],
-  'warnings that comes with a spread of an object (an alias of another file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract/],
-  'warnings that comes with a spread of an object (the record written in the file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract/],
-  'check that comes with a spread of an object': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { check: Object.freeze({ input: (args: Parsed) => { void args; } }) };\n"), /not the type of the contract/],
-  'check that is a reference to an object of the file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: checks,`, "const checks = Object.freeze({ result: (data: unknown, args: Parsed) => { void data; void args; } });\n"), /not the type of the contract/],
-  'warnings that is a reference to a function of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: loose,`), /not the type of the contract/],
-  'check built by Object.fromEntries (an index signature)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.fromEntries([['input', (args: Parsed) => { void args; }]]),`), /index signature|is any|not the type of the contract/],
-  'check chosen by a condition between objects with the keys input and result (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: Parsed) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'check chosen by a condition, the hidden any in the other arm': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: Parsed) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'warnings chosen by a condition between two functions (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data: unknown) => (data === null ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'check made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.assign({}, { input: (args: Parsed) => { void args; } }, {}, {}, {}),`), /is any/],
-  'warnings made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: Object.assign((_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []), {}, {}, {}, {}),`), /is any/],
-  'the whole declaration spread from a value of the type any': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...Object.assign({}, { warnings: (_data: unknown, args: Parsed) => [] }, {}, {}, {}),`), /is any|not the type of the contract|index signature/],
-  'warnings chosen by a condition in the template, the unsafe function first and the exact one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) : (data, args) => (data === args ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'warnings chosen by a condition in the template, the exact function first and the unsafe one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data, args) => (data === args ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'warnings chosen by ?? (the unsafe function in parentheses and under as)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (maybe ?? ((data) => (data === null ? [] : []))) as Warnings,`, "const maybe = Math.random() > 0.5 ? undefined : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []);\n").replace("import { loose,", "import type { Warnings } from './declare.ts';\nimport { loose,"), /not the type of the contract/],
-  'check.input chosen by a condition inside the template, the unsafe arrow second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: flag ? (args) => { void args; } : (args: Parsed) => { void args; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract/],
-  'a computed key that is not a literal in an object spread into the declaration': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { ['warn' + 'ings']: (_data: unknown, args: Parsed) => [] };\n"), /computed key that is not a literal|not the type of the contract/],
+  'warnings under a string key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} 'warnings': (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings under a static computed key': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warnings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings under a computed key that is a string (the key is unknown)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ['warn' + 'ings']: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`), /spread of something|computed key that is not/],
+  'warnings that comes with a spread of an object (an alias of another file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings that comes with a spread of an object (the record written in the file)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { warnings: (_data: unknown, args: Record<string, ReturnType<typeof JSON.parse>>) => (typeof args.missing === 'string' ? [] : []) };\n"), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check that comes with a spread of an object': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { check: Object.freeze({ input: (args: Parsed) => { void args; } }) };\n"), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check that is a reference to an object of the file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: checks,`, "const checks = Object.freeze({ result: (data: unknown, args: Parsed) => { void data; void args; } });\n"), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings that is a reference to a function of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: loose,`), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check built by Object.fromEntries (an index signature)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.fromEntries([['input', (args: Parsed) => { void args; }]]),`), /not written as|spread of something/],
+  'check chosen by a condition between objects with the keys input and result (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: Parsed) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check chosen by a condition, the hidden any in the other arm': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: Parsed) => { void data; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings chosen by a condition between two functions (the hidden any in one arm)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data: unknown) => (data === null ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.assign({}, { input: (args: Parsed) => { void args; } }, {}, {}, {}),`), /not written as|spread of something/],
+  'warnings made by Object.assign with four sources (the type is any)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: Object.assign((_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []), {}, {}, {}, {}),`), /not written as|spread of something/],
+  'the whole declaration spread from a value of the type any': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...Object.assign({}, { warnings: (_data: unknown, args: Parsed) => [] }, {}, {}, {}),`), /not written as|spread of something/],
+  'warnings chosen by a condition in the template, the unsafe function first and the exact one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) : (data, args) => (data === args ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings chosen by a condition in the template, the exact function first and the unsafe one second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data, args) => (data === args ? [] : []) : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'warnings chosen by ?? (the unsafe function in parentheses and under as)': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: (maybe ?? ((data) => (data === null ? [] : []))) as Warnings,`, "const maybe = Math.random() > 0.5 ? undefined : (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []);\n").replace("import { loose,", "import type { Warnings } from './declare.ts';\nimport { loose,"), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'check.input chosen by a condition inside the template, the unsafe arrow second': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: flag ? (args) => { void args; } : (args: Parsed) => { void args; } }),`, 'const flag = Math.random() > 0.5;\n'), /not the type of the contract|not written as|spread of something|computed key that is not/],
+  'an object with a computed key that is not a literal, spread into the declaration': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} ...addon,`, "const addon = { ['warn' + 'ings']: (_data: unknown, args: Parsed) => [] };\n"), /spread of something/],
+  'warnings chosen by a const that holds a condition between the unsafe and the exact function': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: chosen,`, "const flag = Math.random() > 0.5;\nconst unsafe = (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []);\nconst exact = (data: unknown) => (data === null ? [] : []);\nconst chosen = flag ? unsafe : exact;\n"), /not written as a function literal/],
+  'warnings under the key that is a const holding the string warnings': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} [warningKey]: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []),`, "const warningKey = 'warnings';\n"), /computed key that is not a string literal/],
+  'a condition inside the predicate that captureValueReceipt returns': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ captureValueReceipt(fields) { void fields; return Math.random() > 0.5 ? (data) => data !== null : (data) => data === null; } }),`), /predicate .* not written as a function literal in a return/],
+  'the predicate of captureValueReceipt is a reference': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ captureValueReceipt(fields) { void fields; return isKnown; } }),`).replace(HEAD, `${HEAD}const isKnown = (data: unknown): boolean => data !== null;\n`), /predicate .* not written as a function literal in a return/],
+  'warnings chosen by a condition between two exact functions is refused by its form': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: flag ? (data: unknown) => (data === null ? [] : []) : (data: unknown, args: object) => (data === args ? [] : []),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`), /not written as a function literal/],
+  'check chosen by a condition between exact objects is refused by its form': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: flag ? Object.freeze({ input: (args: object) => { void args; } }) : Object.freeze({ result: (data: unknown) => { void data; } }),`).replace(HEAD, `${HEAD}const flag = Math.random() > 0.5;\n`), /`check` is not written as an object literal/],
+  'warnings that is a call': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: make(),`).replace(HEAD, `${HEAD}const make = () => (data: unknown) => (data === null ? [] : []);\n`), /not written as a function literal/],
+  'warnings that is a shorthand of a const': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} warnings,`).replace(HEAD, `${HEAD}const warnings = (data: unknown) => (data === null ? [] : []);\n`), /not written as a function literal/],
+  'warnings under satisfies': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: ((data: unknown) => (data === null ? [] : [])) satisfies Warnings,`).replace(HEAD, `${HEAD}import type { Warnings } from './declare.ts';\n`), /not written as a function literal/],
+  'a spread of an arbitrary object into check': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ ...extra }),`).replace(HEAD, `${HEAD}const extra = { input: (args: object) => { void args; } };\n`), /spread in `check`/],
+  'a spread of a function that is declared in the module, not in declare.ts': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} ...more(),`).replace(HEAD, `${HEAD}const more = () => ({ paging: 'none' as const });\n`), /spread of something/],
+  'warnings written as a method with the hidden any behind an alias of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings(_data: unknown, args: Parsed) { return typeof args.missing === 'string' ? [] : []; },`), /not the type of the contract/],
+  'warnings (a function expression) with the hidden any behind an alias of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: function (_data: unknown, args: Parsed) { return typeof args.missing === 'string' ? [] : []; },`), /not the type of the contract/],
+  'the predicate with a parameter that is not the type of the contract': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ captureValueReceipt(fields) { void fields; return (data: Parsed) => data !== null; } }),`), /not the type of the contract/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -159,22 +173,25 @@ const backlog = new Set(existsSync(join(root, BACKLOG_FILE)) ? parseBacklog(read
 const typedModules = readdirSync(OPERATIONS).filter((name) => /^[A-Z]\w*\.ts$/.test(name) && !backlog.has(`src/operations/${name}`));
 
 /**
- * The whitelist of the callbacks. A callback (`warnings`, `check.input`, `check.result`, `check.captureValueReceipt` and the predicate it returns) may take a parameter of exactly the type the
- * contract passes (the same type, not an assignable one: an unannotated parameter gets it from the context) or of `unknown`, `object`, `never`; any other type is refused. It closes the
- * class and not each way to hide `any` in turn: `Record<string, any>`, `any[]`, an alias of another file, `Record<string, ReturnType<typeof JSON.parse>>` are all a type other than the one
- * of the contract, and the compiler cannot tell (`any` is assignable to and from everything, so `args.missing.toLowerCase()` compiles). The comparison is the identity of the type objects the
- * checker holds (unions and aliases of equal types are one object). A rest parameter is refused, since the contract has none.
- * What is read is the type of the exported `declaration` of the module, that is the properties it has in the end, however they were put there: a plain key, a string key, a spread of
- * another object, a static computed key, a reference to a function of another file. The contract is read from the types `Warnings` and `Checks` of declare.ts. A key that the compiler
- * cannot name (a computed key of the type `string`, which the type of the declaration does not show) is refused where it is written, and so is an index signature in the type. A local object inside a callback is not a callback.
- * Every branch of a union or an intersection is walked, at every level: the declaration, `check` and each callback (a condition between two objects, or two functions, is checked in each of its
- * arms); a branch typed `any` or `unknown` or with an index signature (`Object.assign` with four sources, `Object.fromEntries`) is refused before its keys are looked for.
- * REMAINING LIMITS of the gate (decided, not attempted): it protects the template `Object.freeze({ … } satisfies Declaration)` and not declarations built dynamically in a way that the template
- * does not have (a declaration made by a function, by a loop, from data read at run time): such declarations are not allowed in the repository. Out of reach as well: a `declare module` that
- * substitutes the contract, and the type of what a callback returns (apart from the predicate of `captureValueReceipt`).
+ * THE FORM OF THE TEMPLATE and the whitelist of the callbacks. The declaration is `export const declaration = Object.freeze({ … } satisfies Declaration)`, and in it the value of each callback
+ * (`warnings`, `check.input`, `check.result`, `check.captureValueReceipt`) is written as a function literal (an arrow, a function expression or a method) right in the object literal of the
+ * declaration, or of `check` (an object literal, or `Object.freeze` of one), and the predicate that `captureValueReceipt` returns is a function literal in a `return`. Anything else is refused by
+ * its form, with the message that names it: a reference (`warnings: chosen`), a condition or a logical operator, a call, a wrapper (`as`, `satisfies`), a shorthand property, a computed key
+ * that is not a string literal, and in `check` any spread. A spread in the declaration is allowed for a profile of declare.ts only (`...S1_READ`, `...wire(…)`, `...sessionOpen(…)`: an identifier,
+ * or a call of one, that is declared in declare.ts and has no `warnings` or `check`), as every module of the layer writes it. Because the form is fixed, the reading is syntactic and no way of
+ * writing a value has to be unfolded; the rest of the module (a helper at the top level, a local object in a body, a function that only serves as a condition) is no callback and is not read.
+ * A callback is attached by the literal alone: the declaration is frozen, so it cannot get one later.
+ * The parameters of each function literal are compared through the checker with the contract, by the whitelist: exactly the type the contract passes (the same type, not an assignable one: an
+ * unannotated parameter gets it from the context) or `unknown`, `object`, `never`; any other type is refused. It closes the class and not each way to hide `any` in turn (`Record<string, any>`,
+ * an alias of another file, `Record<string, ReturnType<typeof JSON.parse>>`): the compiler cannot tell, since `any` is assignable to and from everything, so `args.missing.toLowerCase()`
+ * compiles. The comparison is the identity of the type objects the checker holds (unions and aliases of equal types are one object). A rest parameter is refused, since the contract has none.
+ * The keyword `any` written anywhere in the module is refused as well. The contract is read from the types `Warnings` and `Checks` of declare.ts.
+ * REMAINING LIMITS of the gate (decided, not attempted): it protects the template and not declarations built in another way (by a function, a loop, data read at run time): such declarations are
+ * not allowed in the repository. Out of reach as well: a `declare module` that substitutes the contract, and the type of what a callback returns (apart from the predicate of
+ * `captureValueReceipt`, which is read as a function literal).
  */
 const PASSTHROUGH = ts.TypeFlags.Unknown | ts.TypeFlags.NonPrimitive | ts.TypeFlags.Never;
-const CALLBACK_NAMES = new Set(['warnings', 'input', 'result', 'captureValueReceipt']);
+const CHECK_CALLBACKS = ['input', 'result', 'captureValueReceipt'];
 
 function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts.SourceFile): string[] {
   const problems: string[] = [];
@@ -207,55 +224,84 @@ function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts
     const property = checker.getPropertyOfType(type, name);
     return property === undefined ? undefined : checker.getNonNullableType(checker.getTypeOfSymbol(property));
   };
-  // The arms of a value written as a condition or as a logical operator (`flag ? a : b`, `a ?? b`, `a || b`, `a && b`), in parentheses or under `as` / `satisfies`.
-  const arms = (expression: ts.Expression): ts.Expression[] => {
-    if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isNonNullExpression(expression)) return arms(expression.expression);
-    if (ts.isConditionalExpression(expression)) return [...arms(expression.whenTrue), ...arms(expression.whenFalse)];
-    if (ts.isBinaryExpression(expression) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(expression.operatorToken.kind)) return [...arms(expression.left), ...arms(expression.right)];
-    return [expression];
+  const unparenthesized = (expression: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(expression) ? unparenthesized(expression.expression) : expression);
+  const isFunctionLiteral = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression => ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+  const objectOf = (expression: ts.Expression, wrapper: 'satisfies' | undefined): ts.ObjectLiteralExpression | undefined => {
+    const inner = wrapper === 'satisfies' && ts.isSatisfiesExpression(expression) ? expression.expression : expression;
+    return ts.isObjectLiteralExpression(inner) ? inner : undefined;
   };
+  /** `Object.freeze(<argument>)`: the argument, or `undefined`. */
+  const frozen = (expression: ts.Expression): ts.Expression | undefined => (ts.isCallExpression(expression) && expression.arguments.length === 1 && expression.expression.getText(file) === 'Object.freeze' ? expression.arguments[0] : undefined);
   const keyOf = (name: ts.PropertyName): string | undefined => {
     if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
     return ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
   };
-  // What forms the declaration is the code of the module outside the bodies of the functions (the object literals of `declaration`, of `check` and of what is spread into them); a body of a
-  // callback is the code of the callback, and a computed key there (`{ [field]: data }`) is a local object, not a key of the declaration.
-  const visit = (node: ts.Node, insideFunction: boolean): void => {
-    if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
-    if (!insideFunction && ts.isComputedPropertyName(node) && (checker.getTypeAtLocation(node.expression).flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.UniqueESSymbol)) === 0) problems.push(`a computed key that is not a literal: ${node.getText(file)}`);
-    // The callback written as a value of a property is read as written, before the compiler reduces a condition between functions to the one signature of the context.
-    if (!insideFunction && (ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node))) {
-      const name = keyOf(node.name);
-      if (name !== undefined && CALLBACK_NAMES.has(name)) {
-        const contract = name === 'warnings' ? contractOf('Warnings') : propertyOf(contractOf('Checks'), name);
-        for (const arm of ts.isPropertyAssignment(node) ? arms(node.initializer) : [node]) compare(checker.getNonNullableType(checker.getTypeAtLocation(arm)), contract, `the callback \`${name}\` as written`);
-      }
+  /** The returns of a function literal (an expression body is its one return), not those of the functions inside it. */
+  const returnsOf = (fn: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration): ts.Expression[] => {
+    if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return [fn.body];
+    const found: ts.Expression[] = [];
+    const walk = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node) && node.expression !== undefined) found.push(node.expression);
+      ts.forEachChild(node, walk);
+    };
+    if (fn.body !== undefined) ts.forEachChild(fn.body, walk);
+    return found;
+  };
+  /** A callback written in the object literal: the function literal it is, compared with the contract; the problem named by its form otherwise. */
+  const callback = (property: ts.ObjectLiteralElementLike, contract: ts.Type | undefined, name: string): void => {
+    const where = `the callback \`${name}\``;
+    const literal = ts.isMethodDeclaration(property) ? property : ts.isPropertyAssignment(property) && isFunctionLiteral(property.initializer) ? property.initializer : undefined;
+    if (literal === undefined) { problems.push(`${where} is not written as a function literal in the declaration (a reference, a condition, a call, a wrapper and a shorthand are refused): ${property.getText(file)}`); return; }
+    compare(checker.getTypeAtLocation(literal), contract, where);
+    if (!name.endsWith('captureValueReceipt')) return;
+    const contractSignature = contract?.getCallSignatures()[0];
+    for (const returned of returnsOf(literal)) {
+      const predicate = unparenthesized(returned);
+      if (!isFunctionLiteral(predicate)) problems.push(`the predicate of ${where} is not written as a function literal in a return: ${returned.getText(file)}`);
+      else if (contractSignature !== undefined) compare(checker.getTypeAtLocation(predicate), checker.getReturnTypeOfSignature(contractSignature), `the predicate of ${where}`);
     }
-    const inner = insideFunction || ts.isFunctionLike(node);
-    ts.forEachChild(node, (child) => visit(child, inner));
   };
-  visit(file, false);
-  const module = checker.getSymbolAtLocation(file);
-  const exported = module === undefined ? undefined : checker.getExportsOfModule(module).find((symbol) => symbol.name === 'declaration');
-  if (exported === undefined) return [...problems, 'the module exports no `declaration`'];
-  // The branches of a type: each member of a union or an intersection, however deep (a callback chosen by a condition is one of them). A branch typed `any` or `unknown` (what
-  // `Object.assign` with four sources returns) hides its keys, and an index signature (what `Object.fromEntries` makes) hides them as well: both are refused, since no callback can be read there.
-  const branches = (type: ts.Type, where: string): ts.Type[] => {
-    if (type.isUnionOrIntersection()) return type.types.flatMap((member) => branches(member, where));
-    if ((type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0) { problems.push(`${where} is any (its keys and callbacks are unknown)`); return []; }
-    if (checker.getIndexInfosOfType(type).length > 0) { problems.push(`${where} has an index signature (its keys are unknown)`); return []; }
-    return [type];
+  /** The key of a property of the object literals that form the declaration: a name or a string literal. */
+  const keyName = (property: ts.ObjectLiteralElementLike): string | undefined => {
+    if (property.name === undefined) return undefined;
+    const name = keyOf(property.name);
+    if (name === undefined) problems.push(`a computed key that is not a string literal: ${property.name.getText(file)}`);
+    return name;
   };
-  const members = (type: ts.Type | undefined, name: string, where: string): ts.Type[] => {
-    const value = type === undefined ? undefined : propertyOf(type, name);
-    return value === undefined ? [] : branches(value, where);
+  /** A spread in the declaration is a profile of declare.ts: an identifier or a call of one declared there, with no `warnings` and no `check`. */
+  const profile = (expression: ts.Expression): void => {
+    const target = ts.isCallExpression(expression) ? expression.expression : expression;
+    let symbol = ts.isIdentifier(target) ? checker.getSymbolAtLocation(target) : undefined;
+    if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) symbol = checker.getAliasedSymbol(symbol);
+    const declarations = symbol?.declarations ?? [];
+    if (declarations.length === 0 || !declarations.every((declaration) => declaration.getSourceFile() === declare)) { problems.push(`a spread of something that is not a profile of declare.ts: ${expression.getText(file)}`); return; }
+    const type = checker.getTypeAtLocation(expression);
+    if (propertyOf(type, 'warnings') !== undefined || propertyOf(type, 'check') !== undefined) problems.push(`a spread of a profile that holds \`warnings\` or \`check\`: ${expression.getText(file)}`);
   };
-  for (const declared of branches(checker.getTypeOfSymbol(exported), 'the declaration')) {
-    for (const warnings of members(declared, 'warnings', 'the callback `warnings`')) compare(warnings, contractOf('Warnings'), 'the callback `warnings`');
-    for (const checks of members(declared, 'check', '`check`')) {
-      for (const name of ['input', 'result', 'captureValueReceipt']) {
-        for (const value of members(checks, name, `the callback \`check.${name}\``)) compare(value, propertyOf(contractOf('Checks'), name), `the callback \`check.${name}\``);
-      }
+
+  const visit = (node: ts.Node): void => {
+    if (node.kind === ts.SyntaxKind.AnyKeyword) problems.push(`a written any: ${node.parent.getText(file)}`);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+
+  const statement = file.statements.find((candidate): candidate is ts.VariableStatement => ts.isVariableStatement(candidate) && candidate.declarationList.declarations.some((entry) => ts.isIdentifier(entry.name) && entry.name.text === 'declaration'));
+  const initializer = statement?.declarationList.declarations[0]?.initializer;
+  const argument = initializer === undefined ? undefined : frozen(initializer);
+  const literal = argument === undefined ? undefined : objectOf(argument, 'satisfies');
+  if (literal === undefined) return [...problems, 'the module does not write `export const declaration = Object.freeze({ … } satisfies Declaration)`'];
+  for (const property of literal.properties) {
+    if (ts.isSpreadAssignment(property)) { profile(property.expression); continue; }
+    const name = keyName(property);
+    if (name === 'warnings') callback(property, contractOf('Warnings'), 'warnings');
+    if (name !== 'check') continue;
+    const checks = ts.isPropertyAssignment(property) ? objectOf(frozen(property.initializer) ?? property.initializer, undefined) : undefined;
+    if (checks === undefined) { problems.push(`\`check\` is not written as an object literal (or Object.freeze of one) in the declaration: ${property.getText(file)}`); continue; }
+    for (const entry of checks.properties) {
+      if (ts.isSpreadAssignment(entry)) { problems.push(`a spread in \`check\`: ${entry.getText(file)}`); continue; }
+      const entryName = keyName(entry);
+      if (entryName !== undefined && CHECK_CALLBACKS.includes(entryName)) callback(entry, propertyOf(contractOf('Checks'), entryName), `check.${entryName}`);
     }
   }
   return problems;
