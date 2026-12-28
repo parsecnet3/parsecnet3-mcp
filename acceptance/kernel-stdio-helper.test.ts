@@ -5,13 +5,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { assertNoAttemptsBeforeCall, call, listAllTools, listTools, ndjson, initialize, initialized, NdjsonReader, rpc, runKernelObserved, runKernelStdio } from './helpers/kernel-stdio.ts';
 import type { ToolCallFrame, WireTool } from './helpers/kernel-stdio.ts';
 import { listSourceFiles, logicalName } from '../scripts/lib/source-files.ts';
 import { FixtureUnavailableError, withSoapFixture } from '../test/helpers/soap-fixture.ts';
 import type { FixtureCounters } from '../test/helpers/soap-fixture.ts';
 import { expectedHeaders, request, response } from '../test/helpers/expected-xml.ts';
-import { makeTempDir, removeTempDir, writeInside } from '../test/helpers/temp-tree.ts';
+
+/** Дочерние процессы-фикстуры (файлы `.ts` в репозитории, типы стирает Node): путь для запуска и для права чтения. */
+const FLOOD_CHILD = fileURLToPath(new URL('./helpers/stdio-flood-child.ts', import.meta.url));
+const HANG_CHILD = fileURLToPath(new URL('./helpers/stdio-hang-child.ts', import.meta.url));
+const NOISY_CHILD = fileURLToPath(new URL('./helpers/stdio-noisy-child.ts', import.meta.url));
 
 const VERSION = '9.9.9.9-test';
 const select = ['--allow-rule=name:GetVersion'];
@@ -121,12 +126,8 @@ test('NDJSON: фатальный UTF-8 по сырым байтам; пусты�
 });
 
 test('предел вывода и срок уборки: процесс, не закрывающий вывод по пределу, останавливается; ошибка без содержимого', async () => {
-  // процесс без stdout-сервера: скрипт печатает бесконечный поток; оснастка обязана оборвать по пределу и подтвердить закрытие
-  const dir = makeTempDir('pn3-kernel-stdio-flood-');
-  try {
-    const script = writeInside(dir, 'flood.mjs', "const line = 'x'.repeat(1000) + '\\n'; setInterval(() => process.stdout.write(line), 1);\n");   // строковая JS-фикстура: содержимое прежнее
-    await assert.rejects(runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${script}`], maxBytes: 20_000, timeoutMs: 10_000 }), /превысил предел 20000 байт/);
-  } finally { removeTempDir(dir); }
+  // процесс без stdout-сервера: скрипт (acceptance/helpers/stdio-flood-child.ts) печатает бесконечный поток; оснастка обязана оборвать по пределу и подтвердить закрытие
+  await assert.rejects(runKernelStdio({ args: [], script: FLOOD_CHILD, flags: [`--allow-fs-read=${FLOOD_CHILD}`], maxBytes: 20_000, timeoutMs: 10_000 }), /превысил предел 20000 байт/);
 });
 
 test('все страницы списка: listAllTools объединяет страницы по nextCursor (156 инструментов), курсоры не сравниваются', async () => {
@@ -143,20 +144,14 @@ test('все страницы списка: listAllTools объединяет с
 });
 
 test('тайм-аут прерывает зависшее ожидание ответа; ошибка без содержимого, уборка ограничена', async () => {
-  const dir = makeTempDir('pn3-kernel-stdio-hang-');
-  try {
-    const script = writeInside(dir, 'hang.mjs', 'setInterval(() => {}, 1000);\n');          // читает stdin, ничего не отвечает (строковая JS-фикстура: содержимое прежнее)
-    const started = Date.now();
-    await assert.rejects(runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${script}`], timeoutMs: 400, cleanupMs: 2000,
-      exchange: async (io) => { io.send(initialize); await io.read(1); } }), /не завершился за отведённое время/);
-    assert.ok(Date.now() - started < 15_000, 'зависшее ожидание прервано по тайм-ауту, а не по умолчанию тест-раннера');
-  } finally { removeTempDir(dir); }
+  // скрипт (acceptance/helpers/stdio-hang-child.ts) читает stdin, ничего не отвечает
+  const started = Date.now();
+  await assert.rejects(runKernelStdio({ args: [], script: HANG_CHILD, flags: [`--allow-fs-read=${HANG_CHILD}`], timeoutMs: 400, cleanupMs: 2000,
+    exchange: async (io) => { io.send(initialize); await io.read(1); } }), /не завершился за отведённое время/);
+  assert.ok(Date.now() - started < 15_000, 'зависшее ожидание прервано по тайм-ауту, а не по умолчанию тест-раннера');
 });
 
 test('превышение предела stderr: накопление останавливается, процесс прерывается', async () => {
-  const dir = makeTempDir('pn3-kernel-stdio-stderr-');
-  try {
-    const script = writeInside(dir, 'noisy.mjs', "const line = 'e'.repeat(1000) + '\\n'; setInterval(() => process.stderr.write(line), 1);\n");   // строковая JS-фикстура: содержимое прежнее
-    await assert.rejects(runKernelStdio({ args: [], script, flags: [`--allow-fs-read=${script}`], maxBytes: 10_000, timeoutMs: 10_000 }), /превысил предел 10000 байт/);
-  } finally { removeTempDir(dir); }
+  // скрипт (acceptance/helpers/stdio-noisy-child.ts) печатает в stderr бесконечный поток
+  await assert.rejects(runKernelStdio({ args: [], script: NOISY_CHILD, flags: [`--allow-fs-read=${NOISY_CHILD}`], maxBytes: 10_000, timeoutMs: 10_000 }), /превысил предел 10000 байт/);
 });
