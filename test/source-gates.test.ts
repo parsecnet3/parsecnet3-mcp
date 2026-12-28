@@ -1,5 +1,5 @@
 // Шлюзы гигиены исходников на синтетических деревьях `.ts` (test/hygiene.test.ts, test/kernel-hygiene.test.ts, test/operations-graph.test.ts читают src/ через общие правила
-// test/helpers/source-gates.ts). Здесь доказано, что нарушение в файле `.ts` ловится так же, как в `.mjs`, что чистое дерево проходит и что модуль в двух расширениях — отказ.
+// test/helpers/source-gates.ts). Здесь доказано, что нарушение в файле `.ts` ловится, что чистое дерево проходит и что файл JavaScript в дереве — отказ с его именем.
 // Нарушения собираются во временном каталоге теста; в дерево проекта ничего не пишется.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -50,14 +50,12 @@ test('запрещённый импорт в `.ts` ловится обоими �
   }
 });
 
-test('http, https, tls — только kernel/transport; fs — только kernel/config-file; нарушение в `.ts` и в `.mjs` одинаково', () => {
-  for (const extension of ['ts', 'mjs']) {
-    for (const [spec, owner] of [['node:https', 'kernel/transport'], ['node:http', 'kernel/transport'], ['node:fs', 'kernel/config-file'], ['node:fs/promises', 'kernel/config-file'], ['fs', 'kernel/config-file']] as const) {
-      withTree(tree({ [`kernel/refs.${extension}`]: `import x from '${spec}';\nexport default x;\n`, 'kernel/session.ts': "import './refs.ts';\nexport const run = (): number => 1;\n" }), (root) => {
-        const problems = builtinImportProblems(loadSourceTree(root));
-        assert.ok(problems.some((line) => line.startsWith(`kernel/refs.${extension}: `) && line.includes(`is allowed only in ${owner}`)), `${extension} ${spec}: ${problems.join(' | ')}`);
-      });
-    }
+test('http, https, tls — только kernel/transport; fs — только kernel/config-file', () => {
+  for (const [spec, owner] of [['node:https', 'kernel/transport'], ['node:http', 'kernel/transport'], ['node:fs', 'kernel/config-file'], ['node:fs/promises', 'kernel/config-file'], ['fs', 'kernel/config-file']] as const) {
+    withTree(tree({ 'kernel/refs.ts': `import x from '${spec}';\nexport default x;\n`, 'kernel/session.ts': "import './refs.ts';\nexport const run = (): number => 1;\n" }), (root) => {
+      const problems = builtinImportProblems(loadSourceTree(root));
+      assert.ok(problems.some((line) => line.startsWith('kernel/refs.ts: ') && line.includes(`is allowed only in ${owner}`)), `${spec}: ${problems.join(' | ')}`);
+    });
   }
 });
 
@@ -94,12 +92,13 @@ test('eval, динамический импорт, new Function, process.exit и
   withTree(tree({ 'kernel/refs.ts': '// eval( and import(\n/* new Function( process.exit( */\nexport const a = 1;\n' }), (root) => assert.deepEqual(forbiddenCodeProblems(loadSourceTree(root)), []));
 });
 
-test('одно логическое имя в двух расширениях — отказ загрузки дерева, а не выбор файла', () => {
-  withTree(tree({ 'kernel/transport.mjs': 'export const roots = 1;\n' }), (root) => assert.throws(() => loadSourceTree(root), /kernel\/transport\.mjs \+ kernel\/transport\.ts/));
-  withTree(tree({ 'operations/Alpha.mjs': "import './declare.mjs';\n" }), (root) => assert.throws(() => loadSourceTree(root), /operations\/Alpha\.mjs \+ operations\/Alpha\.ts/));
+test('файл JavaScript в дереве — отказ загрузки дерева с его именем, а не молчаливый пропуск и не выбор файла', () => {
+  withTree(tree({ 'kernel/transport.mjs': 'export const roots = 1;\n' }), (root) => assert.throws(() => loadSourceTree(root), /kernel\/transport\.mjs: the project has no JavaScript sources/));
+  withTree(tree({ 'operations/Alpha.mjs': "import './declare.mjs';\n" }), (root) => assert.throws(() => loadSourceTree(root), /operations\/Alpha\.mjs: the project has no JavaScript sources/));
+  withTree(tree({ 'kernel/new.js': 'export {};\n' }), (root) => assert.throws(() => loadSourceTree(root), /kernel\/new\.js: the project has no JavaScript sources/));
 });
 
-test('слой операций: модуль `.ts` импортирует только ./declare (в любом расширении); реестр, ядро, встроенные модули, лишний или второй импорт и имя не по SDK — отказ', () => {
+test('слой операций: модуль `.ts` импортирует только ./declare.ts; реестр, ядро, встроенные модули, лишний или второй импорт и имя не по SDK — отказ', () => {
   const cases: Record<string, [string, RegExp]> = {
     registry: ["import { REGISTRY } from '../registry.ts';\nimport { declare } from './declare.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/registry\.ts","\.\/declare\.ts"\]/],
     kernel: ["import { run } from '../kernel/session.ts';\n", /operations\/Beta\.ts: imports \["\.\.\/kernel\/session\.ts"\]/],
@@ -122,13 +121,9 @@ test('слой операций: модуль `.ts` импортирует то�
       assert.ok(problems.some((line) => line.includes(`operations/Alpha.ts: imports ["${spec}"] instead of only ./declare.ts`)), `${name}: ${problems.join(' | ') || 'нет замечаний'}`);
     });
   }
-  // Служебный модуль только в старом расширении: `.ts`-путь к нему — отказ, а точный `.mjs`-путь проходит.
+  // Служебный модуль только в виде файла JavaScript: дерево с ним не загружается, путь к нему не принимается.
   const { 'operations/declare.ts': _declare, ...withoutDeclare } = CLEAN;
-  const declareMjs = 'export const declare = (): number => 1;\n';
-  withTree({ ...withoutDeclare, 'operations/declare.mjs': declareMjs }, (root) => {
-    assert.ok(operationModuleProblems(loadSourceTree(root)).some((line) => line.includes('operations/Alpha.ts: imports ["./declare.ts"] instead of only ./declare.mjs')));
-  });
-  withTree({ ...withoutDeclare, 'operations/declare.mjs': declareMjs, 'operations/Alpha.ts': "import { declare } from './declare.mjs';\nexport const declaration = declare();\n" }, (root) => assert.deepEqual(operationModuleProblems(loadSourceTree(root)), []));
+  withTree({ ...withoutDeclare, 'operations/declare.mjs': 'export const declare = (): number => 1;\n' }, (root) => assert.throws(() => loadSourceTree(root), /operations\/declare\.mjs: the project has no JavaScript sources/));
   // Служебного модуля нет совсем: правило сообщает об этом, а не принимает любой путь.
   withTree(withoutDeclare, (root) => assert.ok(operationModuleProblems(loadSourceTree(root)).includes('operations/declare: the module is missing')));
 });
@@ -151,19 +146,19 @@ test('извлечение импортов не зависит от алфав�
   });
 });
 
-test('извлечение импортов и логические имена: расширения не различаются, типовые формы читаются', () => {
+test('извлечение импортов и логические имена: расширение `.ts` отбрасывается, другое остаётся, типовые формы читаются', () => {
   assert.deepEqual(specifiers("import type { A } from './a.ts'; export type { B } from \"./b.mjs\"; export * as ns from './c.ts'; import './d.ts';"), ['./a.ts', './d.ts', './b.mjs', './c.ts']);
   assert.equal(logicalSpecifier('../kernel/operation.ts'), '../kernel/operation');
-  assert.equal(logicalSpecifier('../kernel/operation.mjs'), '../kernel/operation');
+  assert.equal(logicalSpecifier('../kernel/operation.mjs'), '../kernel/operation.mjs');
   assert.equal(logicalSpecifier('node:fs'), 'node:fs');
   assert.deepEqual(['node:fs/promises', 'fs', 'node:https', './x.ts', '/abs.ts'].map(builtin), ['fs', 'fs', 'https', null, null]);
 });
 
-test('настоящий src/: только файлы `.mjs` и `.ts`, других расширений нет, и загрузка дерева их читает', () => {
+test('настоящий src/: только файлы `.ts`, других расширений нет, и загрузка дерева их читает', () => {
   const src = new URL('../src/', import.meta.url);
   const entries = readdirSync(src, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   assert.ok(entries.length > 0, 'в src найдены модули');
-  assert.deepEqual(entries.filter((entry) => !/\.(?:mjs|ts)$/.test(entry.name)).map((entry) => entry.name), []);
+  assert.deepEqual(entries.filter((entry) => !/\.ts$/.test(entry.name)).map((entry) => entry.name), []);
   assert.ok(loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src').files.length > 0);
 });
 
@@ -185,9 +180,10 @@ function graphTree(changes: Record<string, string | null> = {}): Record<string, 
   for (const [path, text] of Object.entries(changes)) { if (text === null) delete files[path]; else files[path] = text; }
   return files;
 }
-const OLD_BLIND = (text: string): string[] => specifiers(text).map(logicalSpecifier);
+/** Прежнее сравнение «имя без расширения»: оба расширения (`.mjs`, `.ts`) отбрасывались одинаково. Здесь оно только контрольное, в правилах его больше нет. */
+const OLD_BLIND = (text: string): string[] => specifiers(text).map((spec) => spec.replace(/\.(?:mjs|ts)$/, ''));
 
-test('рёбра по настоящим файлам: чистое дерево `.ts`, смесь `.mjs` и `.ts` с точными путями и дерево реального src/ проходят все правила графа', () => {
+test('рёбра по настоящим файлам: чистое дерево `.ts` и дерево реального src/ проходят все правила графа', () => {
   withTree(graphTree(), (root) => {
     const loaded = loadSourceTree(root);
     assert.deepEqual(kernelGraphProblems(loaded), []);
@@ -195,17 +191,6 @@ test('рёбра по настоящим файлам: чистое дерево
     assert.deepEqual(operationsServiceEdgeProblems(loaded), []);
     assert.deepEqual(operationsUserProblems(loaded), []);
     assert.deepEqual(unresolvedEdgeProblems(loaded), []);
-  });
-  // Часть модулей уже `.ts`, остальные ещё `.mjs`: пути в импортах названы с расширением найденного файла.
-  const { 'kernel/xml.ts': _x, 'operations/bind.ts': _b, ...rest } = graphTree();
-  withTree({ ...rest, 'kernel/xml.mjs': 'export const xml = 1;\n', 'operations/bind.mjs': "import '../kernel/operation.ts';\nimport '../kernel/types.ts';\nimport '../kernel/wsdl-types.ts';\nexport const bind = 1;\n",
-    'kernel/soap.ts': "import './xml.mjs';\nimport './types.ts';\nexport const soap = 1;\n", 'kernel/types.ts': "import './xml.mjs';\nexport const types = 1;\n",
-    'kernel/index.ts': `${KERNEL_MODULES.map((name) => `import './${name}.${name === 'xml' ? 'mjs' : 'ts'}';`).join('\n')}\n`,
-    'registry.ts': "import './operations/index.ts';\nimport './operations/bind.mjs';\nexport const registry = 1;\n", 'kernel/bootstrap-internal.ts': "import '../operations/bind.mjs';\nexport const bootstrapInternal = 1;\n" }, (root) => {
-    const loaded = loadSourceTree(root);
-    assert.deepEqual(kernelGraphProblems(loaded), []);
-    assert.deepEqual(operationsServiceEdgeProblems(loaded), []);
-    assert.deepEqual(operationsUserProblems(loaded), []);
   });
   const real = loadSourceTree(fileURLToPath(new URL('../', import.meta.url)), 'src');
   assert.deepEqual(unresolvedEdgeProblems(real), []);

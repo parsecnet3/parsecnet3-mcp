@@ -257,21 +257,18 @@ type Allowance = Readonly<{ reason: string; uses: Readonly<Partial<Record<Kind, 
  * что инструмент по-прежнему принимает это расширение; такие записи удаляются первыми, когда обнаружение `.mjs` будет снято. Новое срабатывание в этих файлах (сверх числа) — отказ.
  */
 const ALLOWED: Readonly<Record<string, Allowance>> = {
-  'test/distribution.test.ts': { reason: 'данные аудита публичного дерева: имена путей и содержимое проверяются как текст, ничего не исполняется', uses: { 'script-name': 77 } },
-  'test/audit-typescript.test.ts': { reason: 'данные аудита: перечень расширений текстовых файлов (`isTextPath`)', uses: { 'script-name': 1 } },
+  'test/audit-typescript.test.ts': { reason: 'данные аудита: перечень расширений текстовых файлов (`isTextPath`) и имена файлов JavaScript, которые аудит должен отвергнуть; ничего не исполняется', uses: { 'script-name': 10 } },
   'test/dependency-policy.test.ts': { reason: 'данные политики зависимостей: поля package.json и lock-файла как текст, в том числе строки сценариев с флагом встроенного кода, которые политика отвергает и не запускает', uses: { 'script-name': 9, 'inline-flag': 5 } },
   'test/excerpts/excerpts.test.ts': { reason: 'данные детектора заимствованных выдержек: текст файлов дерева; `npm-cli.js` — файл самого npm (внешний инструмент, не фикстура)', uses: { 'script-name': 8 } },
-  'test/source-gates.test.ts': { reason: 'данные правил графа импортов: синтетические деревья из текстов, читаются разборщиком и не исполняются', uses: { 'script-name': 14 } },
+  'test/source-gates.test.ts': { reason: 'данные правил графа импортов: синтетические деревья из текстов, читаются разборщиком и не исполняются; имена `.mjs` — проверка отказа', uses: { 'script-name': 11 } },
   'test/temp-tree.test.ts': { reason: 'данные оснастки временных деревьев: файлы только пишутся, копируются и сравниваются', uses: { 'script-name': 12 } },
-  'test/implementation-matrix-sources.test.ts': { reason: 'данные учёта тестов матрицы: пустые файлы с именами, исполняемого содержимого нет', uses: { 'script-name': 16 } },
+  'test/implementation-matrix-sources.test.ts': { reason: 'данные учёта тестов матрицы: пустые файлы с именами, исполняемого содержимого нет; имена `.mjs` — проверка отказа', uses: { 'script-name': 3 } },
   'test/kernel-hygiene.test.ts': { reason: 'данные разборщика спецификаторов: тексты импортов, не исполняются', uses: { 'script-name': 2 } },
   'test/kernel-dead-code-removed.test.ts': { reason: 'проверка отсутствия файла в обоих расширениях исходников: ничего не создаёт и не запускает', uses: { 'script-name': 1 } },
   'acceptance/kernel-stdio-observed-helper.test.ts': { reason: 'данные сравнения снимков запуска: имя скрипта в снимке, процесс по нему не запускается', uses: { 'script-name': 1 } },
-  'scripts/lib/public-audit.ts': { reason: 'инструмент: перечень расширений текстовых файлов публичного дерева', uses: { 'script-name': 3 } },
-  'scripts/lib/source-files.ts': { reason: 'инструмент: обнаружение исходников в двух расширениях (`.mjs` и `.ts`)', uses: { 'script-name': 1 } },
-  'test/source-files.test.ts': { reason: 'проверка двойного расширения; исполняет `.mjs`: раннер Node запускает тестовые файлы `.mjs` и `.ts` одной маской (дерево во временном каталоге)', uses: { 'script-name': 72 } },
-  'test/test-contours.test.ts': { reason: 'проверка двойного расширения; исполняет `.mjs`: контуры `test/*.test.{mjs,ts}` и release-check запускают файлы `.mjs` и `.ts` во временном дереве', uses: { 'script-name': 13 } },
-  'test/kernel-doubles-hook.test.ts': { reason: 'проверка двойного расширения; исполняет `.mjs`: хук подмены модулей ядра загружает реальный `kernel/xml.mjs` во временном дереве', uses: { 'script-name': 15 } },
+  'test/source-files.test.ts': { reason: 'проверка единственного расширения `.ts`: имена `.js`, `.mjs`, `.cjs` и другие — данные отказа (файлы создаются пустыми и только перечисляются, ничего не исполняется)', uses: { 'script-name': 28 } },
+  'test/test-contours.test.ts': { reason: 'проверка контуров `*.test.ts`: тест `.test.mjs` и чужая маска — данные отказа, раннер и release-check отвергают их и не исполняют', uses: { 'script-name': 3 } },
+  'test/kernel-doubles-hook.test.ts': { reason: 'хук подмены модулей ядра: путь `.mjs` — данные отказа, файл JavaScript не загружается', uses: { 'script-name': 2 } },
 };
 
 /** Расхождения найденных срабатываний с перечнем: лишние (нет в перечне или сверх числа) и недостающие (перечень шире, чем есть). */
