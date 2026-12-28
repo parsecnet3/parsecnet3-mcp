@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
+import type { Registry } from '../contracts/kernel.d.mts';
 import { bootstrap } from '../src/kernel/bootstrap.ts';
 import { parseLaunch } from '../src/kernel/config.ts';
 import { flagsToSettings } from './helpers/launch-file.ts';
@@ -8,17 +9,23 @@ import { REGISTRY } from '../src/registry.ts';
 import { REVISION } from '../src/kernel/revision.ts';
 
 /** Метки операции по закреплённой редакции в виде, в котором их показывает строка предпросмотра. */
-const labelsOf = (name) => { const { domain, risk, data } = REVISION.rowFor(name); return { domain, risk, data: [...data] }; };
+const labelsOf = (name: string) => { const { domain, risk, data } = REVISION.rowFor(name)!; return { domain, risk, data: [...data] }; };
 
 const person = 'SetPersonWorktimeSchedule';
 const orgUnit = 'SaveOrgUnit';
 const personOpener = 'OpenPersonEditingSession';
 const orgUnitOpener = 'OpenOrgUnitEditingSession';
 const events = 'EventsSubscribe';
-const selected = (...names) => names;
-const personWarning = (reason) => `${person}: открывающая операция для ссылки personEdit (${personOpener}) ${reason}.`;
+const selected = (...names: string[]) => names;
+const personWarning = (reason: string) => `${person}: открывающая операция для ссылки personEdit (${personOpener}) ${reason}.`;
 
-async function preview(names, { deny, previous, registry, allowRules, denyRules } = {}) {
+/** Строка предпросмотра: поля, которые читают проверки этого файла; domain, risk и data есть не у каждой строки (их нет, если имени нет в ревизии), сценарии с метками сверяют их точным сравнением. */
+type PreviewRow = { readonly name: string; readonly allow: readonly number[]; readonly deny: readonly number[]; readonly state: string; readonly denied?: boolean; readonly domain?: string; readonly risk?: string; readonly data?: readonly string[] };
+/** Отчёт предпросмотра (одна строка JSON): поля, которые читают проверки этого файла; `warnings` есть не всегда. */
+type PreviewReport = { readonly selected: string[]; readonly rows: PreviewRow[]; readonly warnings?: string[]; readonly rules: { readonly allow: string[]; readonly deny: string[] }; readonly delta: unknown };
+type PreviewOptions = { deny?: string; previous?: string[]; registry?: Registry; allowRules?: string[]; denyRules?: string[] };
+
+async function preview(names: readonly string[], { deny, previous, registry, allowRules, denyRules }: PreviewOptions = {}): Promise<PreviewReport> {
   const argv = ['--catalog=2026.09', '--preview'];
   for (const text of allowRules ?? [`name:${names.join(',')}`]) argv.push(`--allow-rule=${text}`);
   if (denyRules !== undefined) for (const text of denyRules) argv.push(`--deny-rule=${text}`);
@@ -29,10 +36,10 @@ async function preview(names, { deny, previous, registry, allowRules, denyRules 
     return { ...settings, ...(previous === undefined ? {} : { 'previous-selection': previous }) };
   });
   let stdout = '', stderr = '';
-  const sink = (append) => new Writable({ write(chunk, _, done) { append(chunk.toString('utf8')); done(); } });
+  const sink = (append: (text: string) => void) => new Writable({ write(chunk, _, done) { append(chunk.toString('utf8')); done(); } });
   const exit = await bootstrap(launch, {
     env: {}, input: new PassThrough(), output: sink((s) => { stdout += s; }),
-    diagnostics: sink((s) => { stderr += s; }), registry,
+    diagnostics: sink((s) => { stderr += s; }), ...(registry === undefined ? {} : { registry }),
   });
   assert.equal(exit, 0, stderr);
   assert.equal(stderr, '');
@@ -48,7 +55,7 @@ test('предпросмотр оставляет единственную S3 в
 });
 
 test('предпросмотр не предупреждает при выбранном открывателе нужного вида', async () => {
-  for (const [consumer, opener] of [[person, personOpener], [orgUnit, orgUnitOpener]]) {
+  for (const [consumer, opener] of [[person, personOpener], [orgUnit, orgUnitOpener]] satisfies [string, string][]) {
     const report = await preview([consumer, opener]);
     assert.deepEqual(report.selected, selected(...[consumer, opener].sort()));
     assert.equal(Object.hasOwn(report, 'warnings'), false);
@@ -91,24 +98,24 @@ test('предупреждение EventsSubscribe остаётся первой
   const ordinary = await preview(['GetVersion']);
   assert.equal(Object.hasOwn(ordinary, 'warnings'), false);
   const existing = await preview([events]);
-  assert.equal(existing.warnings.length, 1);
-  assert.match(existing.warnings[0], /^EventsSubscribe: .*urlDestination/u);
+  assert.equal(existing.warnings!.length, 1);   // `!`: у EventsSubscribe предупреждение есть всегда
+  assert.match(existing.warnings![0]!, /^EventsSubscribe: .*urlDestination/u);
   const combined = await preview([person, events]);
-  assert.deepEqual(combined.warnings, [...existing.warnings, personWarning('не выбрана')]);
+  assert.deepEqual(combined.warnings, [...existing.warnings!, personWarning('не выбрана')]);
 });
 
 test('строки предпросмотра несут domain, risk, data и состояние; правила названы один раз в rules', async () => {
   const report = await preview(['GetVersion', 'GetAnyData'], { allowRules: ['name:GetVersion', 'name:GetAnyData;risk:write'] });
   assert.deepEqual(report.rules, { allow: ['name:GetVersion', 'name:GetAnyData;risk:write'], deny: [] });
-  const byName = new Map(report.rows.map((row) => [row.name, row]));
+  const byName = new Map(report.rows.map((row): [string, PreviewRow] => [row.name, row]));
   for (const name of ['GetVersion', 'GetAnyData']) {
-    const row = byName.get(name);
+    const row = byName.get(name)!;   // `!`: обе строки есть в предпросмотре
     assert.deepEqual({ domain: row.domain, risk: row.risk, data: row.data }, labelsOf(name), name);
     assert.equal(row.state, 'ready');
     assert.deepEqual(row.deny, []);
   }
-  assert.deepEqual(byName.get('GetVersion').allow, [1]);
-  assert.deepEqual(byName.get('GetAnyData').allow, [2], 'строка называет разрешившее правило по номеру');
+  assert.deepEqual(byName.get('GetVersion')!.allow, [1]);
+  assert.deepEqual(byName.get('GetAnyData')!.allow, [2], 'строка называет разрешившее правило по номеру');
 });
 
 test('операция, запрещённая правилом deny, видна в rows с номерами правил и denied:true; одиночное попадание deny не показывается', async () => {
@@ -119,11 +126,11 @@ test('операция, запрещённая правилом deny, видна
   assert.deepEqual(row, { name: 'GetAnyData', allow: [1], deny: [1], state: 'not_selected', reason: null, denied: true, domain: 'unknown', risk: 'write', data: ['unknown'] });
   assert.deepEqual(report.rows.find(({ name }) => name === 'GetVersion'), { name: 'GetVersion', allow: [1], deny: [], state: 'ready', reason: null, domain: 'service', risk: 'read', data: ['metadata'] });
   assert.deepEqual(report.rules.deny, ['name:GetAnyData', 'domain:schedule']);
-  assert.equal(report.rules.deny[row.deny[0] - 1], 'name:GetAnyData', 'номер указывает на строку правила');
+  assert.equal(report.rules.deny[row.deny[0]! - 1], 'name:GetAnyData', 'номер указывает на строку правила');
   assert.deepEqual(report.selected, ['GetVersion']);
   // операция без allow-попадания, но с deny-попаданием, в строки не попадает (шум); у разрешённых строк denied нет
   assert.equal(report.rows.some((item) => item.deny.length > 0 && item.allow.length === 0), false);
-  assert.equal(Object.hasOwn(report.rows.find(({ name }) => name === 'GetVersion'), 'denied'), false);
+  assert.equal(Object.hasOwn(report.rows.find(({ name }) => name === 'GetVersion')!, 'denied'), false);
 });
 
 test('preview для all остаётся компактным (одна строка JSON, размер ограничен), запрет по риску виден', async () => {

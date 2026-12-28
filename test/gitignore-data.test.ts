@@ -2,23 +2,21 @@
 // The rules are checked by git itself (`git check-ignore`) in a throw-away repository under the system temporary directory; the real working tree is never touched.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { copyRegularFiles, makeTempDir, mkdirInside, removeTempDir } from './helpers/temp-tree.ts';
 
-const RULES = fileURLToPath(new URL('../.gitignore', import.meta.url));
-const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 
-const repo = mkdtempSync(join(tmpdir(), 'mcp-gitignore-'));
-test.after(() => rmSync(repo, { recursive: true, force: true }));
+const repo = makeTempDir('mcp-gitignore-');
+test.after(() => removeTempDir(repo));
 const init = git(repo, 'init', '--quiet');
-copyFileSync(RULES, join(repo, '.gitignore'));
-mkdirSync(join(repo, 'data', 'notes', 'nested'), { recursive: true });
+copyRegularFiles(repo, ROOT, ['.gitignore']);
+mkdirInside(repo, 'data/notes/nested');
 
 /** true — git ignores the path, false — it would be published; any other outcome of git is an error of the test. */
-function ignored(path) {
+function ignored(path: string): boolean {
   const result = git(repo, 'check-ignore', '--quiet', '--', path);
   assert.ok(result.status === 0 || result.status === 1, `git check-ignore ${path}: ${result.stderr}`);
   return result.status === 0;
