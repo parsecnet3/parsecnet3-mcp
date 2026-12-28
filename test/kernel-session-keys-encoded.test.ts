@@ -4,20 +4,21 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
+import type { LexicalEntry, LexicalView } from '../contracts/kernel.d.mts';
 import { createKeyIndex, createKeyReflection } from '../src/kernel/session-keys.ts';
 import { createKeyProof } from '../src/kernel/shared.ts';
 import { keyForms } from './helpers/leak-detect.ts';
 import { BINARY_GUID, FOREIGN_BINARY_GUID, completeForms, guidByteOrders, spaceEncodedKey, truncatedCores } from './helpers/key-forms.ts';
 
-const KEYS = Object.freeze(['a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d', 'B4C5D6E7-F8A9-4B0C-9D1E-2F3A4B5C6D7E', '81818181-8181-4181-8181-818181818181']);
+const KEYS: readonly [string, string, string] = Object.freeze(['a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d', 'B4C5D6E7-F8A9-4B0C-9D1E-2F3A4B5C6D7E', '81818181-8181-4181-8181-818181818181']);
 const forms = KEYS.flatMap((key) => completeForms(key));
-const lexicalOf = (text) => [{ path: ['ErrorMessage'], source: 'text', lexical: text }];
+const lexicalOf = (text: string): readonly [LexicalEntry] => [{ path: ['ErrorMessage'], source: 'text', lexical: text }];
 
 for (const encoding of ['base64', 'hex']) {
   test(`GUID 16 байт: ${encoding}, RFC 4122 и .NET, только полное совпадение`, () => {
     const index = createKeyIndex();
     index.add([BINARY_GUID]);
-    const texts = (bytes) => {
+    const texts = (bytes: Buffer) => {
       if (encoding === 'hex') {
         const hex = bytes.toString('hex');
         return [hex, hex.toUpperCase(), `f${hex}e`];
@@ -26,7 +27,7 @@ for (const encoding of ['base64', 'hex']) {
       const url = standard.replaceAll('+', '-').replaceAll('/', '_');
       return [standard, url, standard.replace(/=+$/, ''), url.replace(/=+$/, '')];
     };
-    const expect = (bytes, result) => {
+    const expect = (bytes: Buffer, result: boolean) => {
       for (const text of texts(bytes)) {
         assert.equal(index.hits(text), result, 'непрерывная серия');
         assert.equal(index.hits(`поле: ${spaceEncodedKey(text)}; конец`), result, 'разделённая серия в тексте');
@@ -36,7 +37,7 @@ for (const encoding of ['base64', 'hex']) {
       for (let offset = 0; offset < 3; offset += 1) expect(Buffer.concat([Buffer.alloc(offset, 0x7f), bytes]), true);
       expect(bytes.subarray(0, 15), false);
       expect(bytes.subarray(1), false);
-      const foreign = Buffer.from(bytes);
+      const foreign = Buffer.from(bytes) as Buffer & { 15: number };   // `as`: в буфере 16 байт (GUID), индекс 15 существует
       foreign[15] ^= 1;
       expect(foreign, false);
     }
@@ -48,7 +49,7 @@ for (const encoding of ['base64', 'hex']) {
 test('GUID 16 байт: повторная проверка учитывает замену и очистку набора ключей', () => {
   const keys = [BINARY_GUID];
   const reflect = createKeyReflection(() => keys);
-  const lexical = (key) => lexicalOf(guidByteOrders(key)[1].toString('base64url'));
+  const lexical = (key: string) => lexicalOf((guidByteOrders(key) as [Buffer, Buffer, ...Buffer[]])[1].toString('base64url'));   // `as`: порядков байт GUID не меньше двух
   for (let call = 0; call < 2; call += 1) assert.throws(() => reflect(lexical(BINARY_GUID), null), { code: 'unsafe_output' });
   keys[0] = FOREIGN_BINARY_GUID;
   assert.doesNotThrow(() => reflect(lexical(BINARY_GUID), null));
@@ -107,13 +108,13 @@ test('без ложных отказов — длинные безобидные
 
 test('двоичные поля (бинарный вид лексики) — base64 и hex текст ключа внутри байтов тоже распознаются проверкой отражения', () => {
   const reflect = createKeyReflection([KEYS[0]]);
-  const entry = (text) => [{ path: ['Value'], source: 'text', lexical: 'x', binary: new Uint8Array(Buffer.from(text)) }];
+  const entry = (text: string): LexicalView => [{ path: ['Value'], source: 'text', lexical: 'x', binary: new Uint8Array(Buffer.from(text)) }];
   for (const text of [Buffer.from(KEYS[0]).toString('base64'), Buffer.from(KEYS[0]).toString('hex'), KEYS[0]]) assert.throws(() => reflect(entry(`данные ${text} данные`), null), { code: 'unsafe_output' });
   assert.doesNotThrow(() => reflect(entry('безобидные двоичные данные'.repeat(8)), null));
 });
 
 test('производительность — проверка текста не зависит от числа ключей (65 536 против 1 024) и от длины серий: 192 проверки полей, в том числе с длинными base64/hex-подобными полями стоят порядка одной постройки индекса (отношение времён)', () => {
-  const build = (count) => {
+  const build = (count: number) => {
     const keys = Array.from({ length: count }, () => randomUUID());
     const started = performance.now();
     const index = createKeyIndex();
@@ -121,26 +122,27 @@ test('производительность — проверка текста н�
     index.hits('первый текст');
     return { keys, factory: () => index.hits, first: performance.now() - started };
   };
-  const fields = (n) => [`Праздник ${n}`, `Описание ${n} без ключей`, 'x'.repeat(40), Buffer.from(randomBytes(1500)).toString('base64'), Buffer.from(randomBytes(1500)).toString('hex'), `ИМЯ-${n}`];
+  type Built = ReturnType<typeof build>;
+  const fields = (n: number) => [`Праздник ${n}`, `Описание ${n} без ключей`, 'x'.repeat(40), Buffer.from(randomBytes(1500)).toString('base64'), Buffer.from(randomBytes(1500)).toString('hex'), `ИМЯ-${n}`];
   // поля (в том числе случайные base64/hex) готовятся ДО замера: измеряется только проверка
   const batches = Array.from({ length: 32 }, (_, n) => fields(n));
-  const run = ({ factory }) => { const started = performance.now(); for (const batch of batches) { const check = factory(); for (const field of batch) assert.equal(check(field), false); } return performance.now() - started; };
+  const run = ({ factory }: Built) => { const started = performance.now(); for (const batch of batches) { const check = factory(); for (const field of batch) assert.equal(check(field), false); } return performance.now() - started; };
   const small = build(1024), big = build(65_536);
   // минимум из нескольких прогонов: один выброс (сборка мусора, пауза планировщика) не считается ростом стоимости проверки
-  const fastest = (built) => Math.min(...Array.from({ length: 5 }, () => run(built)));
+  const fastest = (built: Built) => Math.min(...Array.from({ length: 5 }, () => run(built)));
   const smallTime = fastest(small), bigTime = fastest(big);
   assert.ok(bigTime < big.first * 8 + 20, `проверки растут вместе с индексом: ${bigTime.toFixed(1)} мс против постройки ${big.first.toFixed(1)} мс`);
   assert.ok(bigTime < smallTime * 6 + 15, `стоимость проверки зависит от числа ключей: 65536 — ${bigTime.toFixed(1)} мс, 1024 — ${smallTime.toFixed(1)} мс`);
-  const probe = big.keys[40_000];
+  const probe = big.keys[40_000] as string;   // `as`: ключей 65 536
   for (const form of [Buffer.from(probe).toString('base64'), Buffer.from(probe).toString('hex'), probe.toUpperCase()]) assert.equal(big.factory()(`поле ${form}`), true, form.slice(0, 12));
 });
 
 test('серии base64 и hex, разорванные переносами строк (по 64/76 знаков, LF и CRLF), собираются и распознаются; безобидные многострочные тексты не отвергаются', () => {
   const index = createKeyIndex();
   index.add(KEYS);
-  const wrapAt = (text, width, eol) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
+  const wrapAt = (text: string, width: number, eol: string) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
   for (const key of KEYS) for (const form of keyForms(key)) for (const encoded of [Buffer.from(`док ${form} док`).toString('base64'), Buffer.from(`док ${form} док`).toString('hex')]) {
-    for (const [width, eol] of [[16, '\n'], [32, '\r\n'], [64, '\n'], [76, '\r\n']]) {
+    for (const [width, eol] of [[16, '\n'], [32, '\r\n'], [64, '\n'], [76, '\r\n']] as [number, string][]) {
       assert.equal(index.hits(wrapAt(encoded, width, eol)), true, `${width}/${JSON.stringify(eol)}: ${form.slice(0, 12)}`);
       assert.equal(index.hits(`письмо:\n${wrapAt(encoded, width, eol)}\nконец`), true, 'в окружении текста');
     }

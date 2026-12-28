@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ExecutorDeps, Failure, FrameContext, Json, JsonObject, JsonSchema, Operation, RawBudgets, RefStore } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { resolveBudgets } from '../src/kernel/limits.ts';
 import { makeExecutor } from '../src/kernel/operation-exec.ts';
 import { validateJson } from '../src/kernel/schema.ts';
+import { SYN_S1_BASE } from './helpers/synthetic-ops.ts';
 
 const string = { type: 'string' };
 const integer = { type: 'integer' };
 const nilText = { type: ['string', 'null'] };
-const obj = (properties, required = []) => ({ type: 'object', additionalProperties: false, properties, required });
-const ref = (name) => ({ $ref: `#/$defs/${name}` });
-const list = (items) => ({ type: 'array', items });
-const tagged = (tag, properties, required = []) => obj({ $type: { const: tag }, ...properties }, ['$type', ...required]);
+const obj = (properties: JsonObject, required: string[] = []) => ({ type: 'object', additionalProperties: false, properties, required });
+const ref = (name: string) => ({ $ref: `#/$defs/${name}` });
+const list = (items: Json) => ({ type: 'array', items });
+const tagged = (tag: string, properties: JsonObject, required: string[] = []) => obj({ $type: { const: tag }, ...properties }, ['$type', ...required]);
 const plain = obj({ caption: string, count: integer, optional: string });
 const shape = {
   oneOf: [ref('Required'), ref('Optional'), ref('Nullable'), ref('Base')],
@@ -24,8 +26,8 @@ const defs = {
   Nullable: tagged('Nullable', { caption: nilText }),
   Base: obj({ caption: string }),
 };
-const nested = (member = ref('Shape')) => ({ ...obj({ entry: member }, ['entry']), $defs: defs });
-const direct = (member) => ({
+const nested = (member: JsonObject = ref('Shape')) => ({ ...obj({ entry: member }, ['entry']), $defs: defs });
+const direct = (member: JsonObject) => ({
   type: 'object', oneOf: [obj({ entry: member }, ['entry']), obj({ mcpCursor: string }, ['mcpCursor'])], $defs: defs,
 });
 const guard = new KernelError({ code: 'busy', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted' });
@@ -36,33 +38,40 @@ const omitError = { ...normalError, reason: 'omit_field',
 
 // Реальный входной путь исполнителя операций. Проверка останавливается в check.input при принятом входе.
 // Нет реального плана сеанса, построения запроса, допуска, постраничного чтения или транспорта.
-async function validateInput(inputSchema, args, { local = false, limits = {} } = {}) {
-  let observed;
+async function validateInput(inputSchema: JsonSchema, args: unknown, { local = false, limits = {} }: { local?: boolean; limits?: RawBudgets } = {}) {
+  let observed: unknown;
   let afterValidation = 0;
   const forbidden = () => { afterValidation += 1; throw new Error('left synthetic validation boundary'); };
+  // Полные двойники зависимостей, хранилища ссылок и кадра: каждый метод за границей сценария бросает и считается в `afterValidation` (проверяется равенство нулю).
+  const refs = {
+    reserve: forbidden, prepare: forbidden, publish: forbidden, quarantine: forbidden, resolve: forbidden, knownKeyProofs: forbidden, protectedKeyProofs: forbidden,
+    holdKeySlot: forbidden, retainKey: forbidden, releaseKeySlot: forbidden, keyForWire: forbidden, finish: forbidden, invalidate: forbidden, touch: forbidden,
+  } satisfies RefStore;
+  const frame = { measure: forbidden, fits: forbidden, fitsWorstCase: forbidden } satisfies FrameContext;
   const execute = makeExecutor({
-    session: { prepare: forbidden }, refs: {}, pager: { next: forbidden }, admission: { enter: forbidden },
-    budgets: resolveBudgets(limits), serviceMessages: 'hide', credentialReflection: 'exact',
-  });
-  const op = {
-    name: 'SyntheticInput', effect: 'write', sessionClass: 'S0', paging: local ? 'local' : 'none', inputSchema,
+    session: { prepare: forbidden, execute: forbidden }, refs, pager: { first: forbidden, next: forbidden, retained: forbidden }, admission: { enter: forbidden },
+    budgets: resolveBudgets(limits), serviceMessages: 'hide', credentialReflection: 'exact', credentials: { username: 'SYNTH-OPERATOR', password: 'SYNTH-PASSWORD-9' },
+  } satisfies ExecutorDeps);
+  // Настоящая синтетическая операция: меняются только поля, которые читает проверка входа; остальное — из образца и до проверки не читается.
+  const op: Operation = {
+    ...SYN_S1_BASE, name: 'SyntheticInput', effect: 'write', sessionClass: 'S0', paging: local ? 'local' : 'none', inputSchema,
     check: { input(value) { observed = structuredClone(value); throw guard; } },
     buildRequest: forbidden,
   };
   const before = structuredClone(args);
-  const result = await execute(op, args, {});
+  const result = await execute(op, args, frame);
   assert.equal(afterValidation, 0);
   assert.deepEqual(args, before);
   assert.equal(result.isError, true);
   assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
-  return { error: result.structuredContent.error, observed };
+  return { error: (result.structuredContent as Failure).error, observed };   // `as`: проверено `isError`, ветвь — отказ
 }
-async function rejected(schema, args, hint, options) {
+async function rejected(schema: JsonSchema, args: unknown, hint: boolean, options?: { local?: boolean; limits?: RawBudgets }) {
   const { error, observed } = await validateInput(schema, args, options);
   assert.equal(observed, undefined);
   assert.deepEqual(error, hint ? omitError : normalError);
 }
-async function accepted(schema, args) {
+async function accepted(schema: JsonSchema, args: unknown) {
   const { error, observed } = await validateInput(schema, args);
   assert.equal(error.code, 'busy'); // Наш ограничитель после входной валидации, не квитанция.
   assert.equal(Object.hasOwn(error, 'reason'), false);

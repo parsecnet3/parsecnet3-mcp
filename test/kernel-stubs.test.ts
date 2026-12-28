@@ -2,8 +2,7 @@
 // Тест защищает основу: имена экспортов обязаны сохраниться и быть объявлены в контракте. Поведение ядра не проверяется — его проверяют тесты отдельных модулей.
 // Заглушек нет: проверяются шапка модуля (описание, экспорты, потребляемые интерфейсы), наличие всех ожидаемых имён и их объявление в контракте.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,9 +10,11 @@ import { runObserved } from '../acceptance/helpers/observed-child.ts';
 import * as kernel from '../src/kernel/index.ts';
 import { blankComments, glueComments } from './helpers/module-syntax.ts';
 import { referenceProblems } from './helpers/source-gates.ts';
+import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
+import type { Effect, LimitInfo, ToolResult } from '../contracts/kernel.d.mts';
 import { ABSENT, createFrameContext, isAbsent, isManagedSlot, managedSlot } from '../src/kernel/shared.ts';
 
-const dir = (p) => new URL(p, import.meta.url);
+const dir = (p: string) => new URL(p, import.meta.url);
 const SRC = fileURLToPath(dir('../src/'));
 
 // модуль → ожидаемые экспорты
@@ -41,7 +42,7 @@ const MODULES = {
 test('все модули ядра на месте, у каждого шапка: описание, экспорты, потребляемые интерфейсы', async () => {
   for (const name of Object.keys(MODULES)) {
     const text = await readFile(dir(`../src/kernel/${name}.ts`), 'utf8');
-    const head = text.split('\n').slice(0, 4);
+    const head = text.split('\n').slice(0, 4) as [string, string, string, string];   // `as`: в каждом модуле не меньше четырёх строк (проверяется ниже)
     assert.ok(head[0].startsWith('// ') && head[0].length > 20, `${name}: описание модуля`);
     assert.ok(head[1].startsWith('// Экспорты:'), `${name}: экспорты`);
     assert.ok(head[2].startsWith('// Потребляет:'), `${name}: потребляемые интерфейсы`);
@@ -68,7 +69,7 @@ test('индекс собирает все экспорты без пересе�
 });
 
 test('KernelError: форма (code, phase, outcome, closeState, limit?) без данных входа', () => {
-  const limit = { name: 'xml-max-nodes', max: 10, actual: 11, atLeast: true };
+  const limit: LimitInfo = { name: 'xml-max-nodes', max: 10, actual: 11, atLeast: true };
   const error = new kernel.KernelError({ code: 'xml_nodes_limit', phase: 'method', outcome: null, closeState: 'closed', limit });
   assert.ok(error instanceof Error);
   assert.deepEqual([error.code, error.phase, error.outcome, error.closeState, error.limit], ['xml_nodes_limit', 'method', null, 'closed', limit]);
@@ -91,20 +92,22 @@ test('shared: ABSENT отличен от null/undefined/пустого; ManagedS
   assert.equal(isManagedSlot(internal), true);
   assert.deepEqual({ ...internal }, { slot: 'internalSession' });
   assert.equal(isManagedSlot({ slot: 'internalSession' }), false);
-  for (const bad of [null, {}, { slot: 'credential', name: 'other' }, { slot: 'ref', arg: '' }, { slot: 'x' }, 'ref']) assert.throws(() => managedSlot(bad), TypeError);
+  for (const bad of [null, {}, { slot: 'credential', name: 'other' }, { slot: 'ref', arg: '' }, { slot: 'x' }, 'ref']) assert.throws(() => managedSlot(bad as never), TypeError);   // `as`: заведомо неверный аргумент подан намеренно
   let max = 10;
-  const frame = createFrameContext({ measure: (r) => ({ actual: r.size, max }), fitsWorstCase: () => false });
-  assert.deepEqual(frame.measure({ size: 4 }), { actual: 4, max: 10 });
-  assert.equal(frame.fits({ size: 10 }), true, 'fits выводится из measure: actual <= max');
-  assert.equal(frame.fits({ size: 11 }), false);
+  // `as Sized`: измеритель читает только `size` — результаты намеренно неполные (не настоящий `ToolResult`); `as never`: заведомо неверный аргумент подан намеренно.
+  type Sized = ToolResult & { readonly size: number };
+  const frame = createFrameContext({ measure: (r) => ({ actual: (r as Sized).size, max }), fitsWorstCase: () => false });
+  assert.deepEqual(frame.measure({ size: 4 } as Sized), { actual: 4, max: 10 });
+  assert.equal(frame.fits({ size: 10 } as Sized), true, 'fits выводится из measure: actual <= max');
+  assert.equal(frame.fits({ size: 11 } as Sized), false);
   max = 3;
-  assert.equal(frame.fits({ size: 4 }), false, 'предел читается из measure при каждом вызове');
-  assert.equal(frame.fitsWorstCase({}), false);
+  assert.equal(frame.fits({ size: 4 } as Sized), false, 'предел читается из measure при каждом вызове');
+  assert.equal(frame.fitsWorstCase({} as Sized), false);
   assert.ok(Object.isFrozen(frame));
-  assert.throws(() => createFrameContext(null), TypeError);
-  assert.throws(() => createFrameContext({ fits: () => true, fitsWorstCase: () => true }), TypeError, 'нужен measure');
-  assert.throws(() => createFrameContext({ measure: () => ({ actual: 1, max: 2 }) }), TypeError, 'нужен fitsWorstCase');
-  assert.throws(() => createFrameContext(() => true), TypeError);
+  assert.throws(() => createFrameContext(null as never), TypeError);
+  assert.throws(() => createFrameContext({ fits: () => true, fitsWorstCase: () => true } as never), TypeError, 'нужен measure');
+  assert.throws(() => createFrameContext({ measure: () => ({ actual: 1, max: 2 }) } as never), TypeError, 'нужен fitsWorstCase');
+  assert.throws(() => createFrameContext((() => true) as never), TypeError);
 });
 
 test('контракт: contracts/kernel.d.mts объявляет каждый экспорт модулей и является синтаксически допустимым модулем', async () => {
@@ -128,15 +131,15 @@ test('контракт: contracts/kernel.d.mts объявляет каждый �
 });
 
 test('модули ядра и индекс не имеют побочных эффектов при импорте: ни соединений, ни вывода (процесс под --permission без записи)', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'pn3-kernel-import-'));
+  const work = makeTempDir('pn3-kernel-import-');
   try {
     const script = join(work, 'import-kernel.mjs');
-    await writeFile(script, `import * as kernel from ${JSON.stringify(pathToFileURL(join(SRC, 'kernel', 'index.ts')).href)};\nif (Object.keys(kernel).length < 30) throw new Error('мало экспортов');\n`);
+    writeInside(work, 'import-kernel.mjs', `import * as kernel from ${JSON.stringify(pathToFileURL(join(SRC, 'kernel', 'index.ts')).href)};\nif (Object.keys(kernel).length < 30) throw new Error('мало экспортов');\n`);
     const env = Object.fromEntries(['TEMP', 'TMP', 'SystemRoot', 'WINDIR'].filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
     const run = await runObserved({ flags: [`--allow-fs-read=${SRC}`, `--allow-fs-read=${script}`], script, cwd: work, env });
     assert.deepEqual([run.code, run.stdout, run.stderr, run.observer.attempts], [0, '', '', 0]);
   } finally {
-    await rm(work, { recursive: true, force: true });
+    removeTempDir(work);
   }
 });
 
@@ -144,7 +147,7 @@ test('реестр и shared импортируют только допусти�
   // реестр после связывает декларации операций: единственные допустимые импорты — operations/index.ts и operations/bind.ts и один `import type` из контракта (типы реестра; стирается до загрузки); shared — ничего, кроме одного `import type` из контракта.
   // Ссылки на модули читаются по узлам синтаксического дерева (test/helpers/module-syntax.ts), тем же анализатором, что у правил графа: записи `from'x'`, переносы строк, комментарии между частями,
   // `import()`, `require`, `createRequire` и реэкспорты ничего не скрывают. Остаток после вычета разрешённого контрактного импорта должен совпасть с перечнем ровно.
-  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 1]]) {
+  for (const [f, allowed, contractImports] of [['kernel/shared.ts', [], 1], ['registry.ts', ['import:./operations/index.ts', 'import:./operations/bind.ts'], 1]] as [string, string[], number][]) {
     const text = await readFile(dir(`../src/${f}`), 'utf8');
     assert.deepEqual(referenceProblems(f, text, allowed, contractImports), [], f);
     // И прежнее текстовое правило (список спецификаторов после `from` и `import` в тексте без комментариев): ровно разрешённые, включая единственный `import type` контракта (первым, как в тексте).
@@ -159,7 +162,7 @@ test('реестр и shared импортируют только допусти�
 
 test('отказ запуска и причины: коды LaunchRefusal совпадают с объединением в контракте; KernelError хранит reason; значимость исхода — по effect; доказательство ключа', async () => {
   const text = await readFile(dir('../contracts/kernel.d.mts'), 'utf8');
-  const union = /export type LaunchRefusalCode =([\s\S]*?);/.exec(text)[1];
+  const union = (/export type LaunchRefusalCode =([\s\S]*?);/.exec(text) as RegExpExecArray & [string, string])[1];   // `as`: объединение кодов есть в контракте (иначе тест падает ниже)
   const declared = [...union.matchAll(/"(\w+)"/g)].map((m) => m[1]);
   assert.deepEqual([...kernel.LAUNCH_REFUSAL_CODES].sort(), [...declared].sort());
   const refusal = new kernel.LaunchRefusal({ code: 'unknown_flag', flag: 'bogus' });
@@ -168,7 +171,7 @@ test('отказ запуска и причины: коды LaunchRefusal сов
   const error = new kernel.KernelError({ code: 'invalid_arguments', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted', reason: 'omit_field' });
   assert.equal(error.reason, 'omit_field');
   assert.equal('reason' in new kernel.KernelError({ code: 'busy', phase: 'validate', outcome: null, closeState: 'not_attempted' }), false);
-  for (const effect of ['write', 'security_write', 'destructive', 'hardware', 'resource_open', 'resource_close', 'session_touch', 'credential_issue']) assert.equal(kernel.isSignificantOutcome({ effect }), true, effect);
+  for (const effect of ['write', 'security_write', 'destructive', 'hardware', 'resource_open', 'resource_close', 'session_touch', 'credential_issue'] as Effect[]) assert.equal(kernel.isSignificantOutcome({ effect }), true, effect);
   assert.equal(kernel.isSignificantOutcome({ effect: 'read' }), false);
   const proof = kernel.createKeyProof('K');
   assert.equal(kernel.openKeyProof(proof), 'K');

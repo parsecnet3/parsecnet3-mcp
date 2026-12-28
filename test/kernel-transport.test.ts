@@ -4,32 +4,45 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
+import type { HttpReply, LimitInfo, Post, Request, TransportConfig, TransportDoubles } from '../contracts/kernel.d.mts';
 import { KernelError, TransportFailure } from '../src/kernel/errors.ts';
 import { createTransport } from '../src/kernel/transport.ts';
 import { NS, fault, request as soapRequest, response as soapResponse } from './helpers/expected-xml.ts';
 import { FixtureUnavailableError, withSoapFixture } from './helpers/soap-fixture.ts';
+import type { FixtureCounters, FixturePost, SoapFixture } from './helpers/soap-fixture.ts';
+
+type HttpRequestDouble = NonNullable<TransportDoubles['httpRequest']>;
+type HttpsRequestDouble = NonNullable<TransportDoubles['httpsRequest']>;
+type PostOptions = Parameters<Post>[1];
+type Limited = TransportFailure & { readonly limit: LimitInfo };
+type Fixture<T> = { result: T; posts: [FixturePost, ...FixturePost[]]; counters: FixtureCounters };
+type TrickleState = { emitted: number; ended: boolean; destroyed: boolean };
+type Seen = Omit<https.RequestOptions, 'agent'> & { agent: https.Agent };
 
 const MiB = 1024 * 1024;
-const budgets = (over = {}) => ({ 'max-soap-request': 4 * MiB, 'max-soap-response': 8 * MiB, 'timeout-ms': [15000, 60000, 10000], ...over });
-const cfg = (endpoint, over = {}) => ({ endpoint, soap: '1.1', 'allow-insecure-http': false, 'allow-remote-http': false, budgets: budgets(), ...over });
-const httpCfg = (fx, over = {}) => cfg(fx.endpoint, { 'allow-insecure-http': true, ...over });
-const bytes = (text) => new Uint8Array(Buffer.from(text, 'utf8'));
-const req11 = (method = 'GetVersion') => ({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: `"${NS}/${method}"`, body: bytes(soapRequest({ version: '1.1', method })) });
-const req12 = (method = 'GetVersion') => ({ version: '1.2', contentType: `application/soap+xml; charset=utf-8; action="${NS}/${method}"`, soapAction: null, body: bytes(soapRequest({ version: '1.2', method })) });
+const budgets = (over: Partial<TransportConfig['budgets']> = {}): TransportConfig['budgets'] => ({ 'max-soap-request': 4 * MiB, 'max-soap-response': 8 * MiB, 'timeout-ms': [15000, 60000, 10000], ...over });
+// `as`: тесты нарочно собирают и недопустимые конфигурации (адрес не строка, версия 2.0, нет бюджетов): поля `over` и `endpoint` не проверяются типом.
+const cfg = (endpoint: unknown, over: Record<string, unknown> = {}) => ({ endpoint, soap: '1.1', 'allow-insecure-http': false, 'allow-remote-http': false, budgets: budgets(), ...over }) as TransportConfig;
+const httpCfg = (fx: SoapFixture, over: Record<string, unknown> = {}) => cfg(fx.endpoint, { 'allow-insecure-http': true, ...over });
+const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'utf8'));
+const req11 = (method = 'GetVersion'): Request => ({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: `"${NS}/${method}"`, body: bytes(soapRequest({ version: '1.1', method })) });
+const req12 = (method = 'GetVersion'): Request => ({ version: '1.2', contentType: `application/soap+xml; charset=utf-8; action="${NS}/${method}"`, soapAction: null, body: bytes(soapRequest({ version: '1.2', method })) });
 const ok11 = (method = 'GetVersion') => soapResponse({ version: '1.1', method, contents: '<GetVersionResult>1.2.3</GetVersionResult>' });
 // Срок здесь — только верхний предел, а не предмет проверки: запас в десятки секунд, чтобы пауза загруженного раннера не превращала успех в таймаут.
 // Сами таймауты проверяют тесты ниже: на двойнике с фиксированными часами или на loopback с запасом на соединение.
-const soon = (ms = 30_000) => ({ phase: 'method', deadlineMs: performance.now() + ms });
-const expectFailure = (promise, code, delivery, phase = 'method') => assert.rejects(promise, (error) => {
+const soon = (ms = 30_000): { phase: 'method'; deadlineMs: number } => ({ phase: 'method', deadlineMs: performance.now() + ms });
+const expectFailure = (promise: Promise<unknown>, code: string, delivery: 'not_sent' | 'possibly_sent', phase = 'method') => assert.rejects(promise, (error) => {
   assert.ok(error instanceof TransportFailure && error instanceof KernelError, 'TransportFailure');
   assert.deepEqual([error.code, error.delivery, error.phase, error.closeState], [code, delivery, phase, 'not_attempted'], `${error.code}/${error.delivery}`);
   assert.equal(error.outcome, delivery === 'not_sent' ? 'not_sent' : 'unknown');
   assert.doesNotMatch(`${error.message} ${JSON.stringify({ ...error })}`, /127\.0\.0\.1|localhost|:\d{4,5}|SYNTHETIC/i, 'в ошибке нет адреса и текста службы');
   return true;
 });
-async function tlsOrSkip(t, body) {
+async function tlsOrSkip(t: TestContext, body: () => Promise<void>) {
   try { return await body(); } catch (error) { if (error instanceof FixtureUnavailableError) { t.skip(error.message); return undefined; } throw error; }
 }
 
@@ -68,7 +81,7 @@ test('SOAP 1.2: application/soap+xml с action, отдельного SOAPAction 
     const answer = await post(req12(), soon());
     await expectFailure(post(req11(), soon()), 'soap_version_mismatch', 'not_sent');
     return answer;
-  });
+  }) as Fixture<HttpReply>;   // `as`: двойник принял ровно один POST (проверяет утверждение ниже), `posts[0]` есть
   assert.equal(result.contentType, 'application/soap+xml; charset=utf-8');
   assert.equal(posts.length, 1);
   assert.equal(posts[0].headers['content-type'], `application/soap+xml; charset=utf-8; action="${NS}/GetVersion"`);
@@ -82,7 +95,8 @@ test('согласованность запроса проверяется ДО 
     const post11 = createTransport(httpCfg(fx));
     const post12 = createTransport(httpCfg(fx, { soap: '1.2' }));
     const a = req11(), b = req12();
-    const cases = [
+    // нарочно недопустимые запросы: тип `unknown`, приводятся к `Request` при вызове
+    const cases: [Post, unknown, string][] = [
       [post11, { ...a, version: '1.2', soapAction: null }, 'soap_version_mismatch'],            // версия не совпала с конфигурацией
       [post11, { ...a, soapAction: `${NS}/GetVersion` }, 'soap_version_mismatch'],              // SOAPAction без кавычек
       [post11, { ...a, contentType: 'application/soap+xml; action="x"' }, 'soap_version_mismatch'],
@@ -100,7 +114,7 @@ test('согласованность запроса проверяется ДО 
       [post11, { ...a, body: 'text' }, 'transport_failed'],
       [post11, null, 'transport_failed'],
     ];
-    for (const [post, request, code] of cases) await expectFailure(post(request, soon()), code, 'not_sent');
+    for (const [post, request, code] of cases) await expectFailure(post(request as Request, soon()), code, 'not_sent');
     assert.deepEqual(fx.counters(), { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 });
   });
 });
@@ -111,13 +125,13 @@ test('предел запроса: ровно max принимается; max+1 
   const { counters } = await withSoapFixture({ protocol: 'http', replies: [ok11()] }, async (fx) => {
     assert.equal((await createTransport(httpCfg(fx, { budgets: budgets({ 'max-soap-request': max }) }))(request, soon())).status, 200);
     const strict = createTransport(httpCfg(fx, { budgets: budgets({ 'max-soap-request': max - 1 }) }));
-    await assert.rejects(strict(request, soon()), (error) => error.code === 'soap_request_limit' && error.delivery === 'not_sent' && error.limit.name === 'max-soap-request' && error.limit.max === max - 1 && error.limit.actual === max);
+    await assert.rejects(strict(request, soon()), (error: Limited) => error.code === 'soap_request_limit' && error.delivery === 'not_sent' && error.limit.name === 'max-soap-request' && error.limit.max === max - 1 && error.limit.actual === max);
   });
   assert.deepEqual(counters, { tcp: 1, tls: 0, posts: 1, unexpected: 0, oversize: 0 });
 });
 
 test('Fault доставляется со статусом и ПОЛНЫМ телом (SOAP 1.1 и 1.2, HTTP 500/400/200): транспорт не классифицирует и не теряет данные', async () => {
-  for (const [version, status, contentType] of [['1.1', 500, 'text/xml; charset=utf-8'], ['1.2', 500, 'application/soap+xml; charset=utf-8'], ['1.1', 400, 'text/xml'], ['1.2', 200, 'application/soap+xml'], ['1.1', 503, 'text/html']]) {
+  for (const [version, status, contentType] of [['1.1', 500, 'text/xml; charset=utf-8'], ['1.2', 500, 'application/soap+xml; charset=utf-8'], ['1.1', 400, 'text/xml'], ['1.2', 200, 'application/soap+xml'], ['1.1', 503, 'text/html']] as const) {
     const text = fault({ version, text: 'SYNTHETIC-FAULT-TEXT ' + 'я😀'.repeat(50) });
     const { result } = await withSoapFixture({ protocol: 'http', version, replies: [{ status, contentType, body: text }] }, async (fx) => {
       const post = createTransport(httpCfg(fx, { soap: version }));
@@ -172,10 +186,11 @@ test('поля ответа ограничены: больше 64 полей, с
     assert.equal((await post(req11(), soon())).status, 200);
   });
   // неверный Content-Length: настоящий llhttp такой ответ отвергает сам, а сетевой фильтр хоста подменяет его страницей блокировки, поэтому — двойник ответа
-  const fakeReply = (headers, rawHeaders) => (options, callback) => {
+  // `as`: двойник ответа реализует только `end`/`destroy` и события клиентского запроса.
+  const fakeReply = (headers: Record<string, string>, rawHeaders: string[]) => ((options: unknown, callback: (res: EventEmitter) => void) => {
     const req = Object.assign(new EventEmitter(), { end() { queueMicrotask(() => { const res = Object.assign(new EventEmitter(), { statusCode: 200, headers, rawHeaders }); callback(res); queueMicrotask(() => { res.emit('data', Buffer.from('x')); res.emit('end'); res.emit('close'); }); }); }, destroy() {} });
     return req;
-  };
+  }) as HttpRequestDouble;
   for (const value of ['12abc', '-1', '1e3', '', '12345678901234567890']) {
     const post = createTransport(cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true }), { httpRequest: fakeReply({ 'content-length': value }, ['Content-Type', 'text/xml', 'Content-Length', value]) });
     await expectFailure(post(req11(), soon()), 'transport_failed', 'possibly_sent');
@@ -183,18 +198,18 @@ test('поля ответа ограничены: больше 64 полей, с
 });
 
 test('предел ответа: ровно max принимается; max+1 — soap_response_limit, накопление обрывается, усечённого тела нет — для 200 и для Fault 500; без Content-Length (потоком) тоже', async () => {
-  const pad = (size) => Buffer.concat([Buffer.from(ok11().replace('1.2.3', '')), Buffer.alloc(size, 0x20)]);
+  const pad = (size: number) => Buffer.concat([Buffer.from(ok11().replace('1.2.3', '')), Buffer.alloc(size, 0x20)]);
   const base = pad(0).length;
   const max = 2048;
   const exact = pad(max - base);
   const over = pad(max - base + 1);
   const bigFault = Buffer.concat([Buffer.from(fault({ text: 'x' }).replace('</s:Body>', '')), Buffer.alloc(5000, 0x20), Buffer.from('</s:Body></s:Envelope>')]);
-  const streamed = (payload) => ({ headersRaw: ['Content-Type', 'text/xml'], body: payload });
+  const streamed = (payload: Buffer) => ({ headersRaw: ['Content-Type', 'text/xml'], body: payload });
   const replies = [{ body: exact }, { body: over }, { status: 500, body: bigFault }, streamed(over), streamed(Buffer.alloc(200_000, 0x20)), streamed(exact)];
   await withSoapFixture({ protocol: 'http', replies }, async (fx) => {
     const post = createTransport(httpCfg(fx, { budgets: budgets({ 'max-soap-response': max }) }));
     assert.equal((await post(req11(), soon())).body.length, max);
-    const limited = (promise, check) => assert.rejects(promise, (error) => error.code === 'soap_response_limit' && error.delivery === 'possibly_sent' && error.limit.name === 'max-soap-response' && error.limit.max === max && check(error.limit) && !('body' in error));
+    const limited = (promise: Promise<unknown>, check: (limit: LimitInfo) => boolean) => assert.rejects(promise, (error: Limited) => error.code === 'soap_response_limit' && error.delivery === 'possibly_sent' && error.limit.name === 'max-soap-response' && error.limit.max === max && check(error.limit) && !('body' in error));
     await limited(post(req11(), soon()), (l) => l.actual === over.length && l.atLeast === undefined);        // заявленный Content-Length
     await limited(post(req11(), soon()), (l) => l.actual === bigFault.length);                              // Fault тоже ограничен
     await limited(post(req11(), soon()), (l) => l.actual > max && l.atLeast === true);                      // поток без длины: нижняя граница
@@ -218,10 +233,11 @@ test('обрывы: разрыв до ответа, неполное тело (C
 //  • часы транспорта (`now`) зафиксированы, остаток срока постоянен и не зависит от пауз раннера;
 //  • двойник сам отдаёт события socket/connect/response/data/end: установка соединения — микрозадача, она всегда раньше любого таймера;
 //  • ответ, который «заканчивается» строго позже срока, длится в разы дольше самого срока.
-function trickleDouble(parts, pauseMs) {
-  const calls = [];
-  const httpRequest = (options, callback) => {
-    let timer;
+function trickleDouble(parts: Buffer[], pauseMs: number) {
+  const calls: TrickleState[] = [];
+  // `as`: двойник реализует только `end`/`destroy` и события клиентского запроса.
+  const httpRequest = ((options: unknown, callback: (res: EventEmitter) => void) => {
+    let timer: NodeJS.Timeout | undefined;
     const state = { emitted: 0, ended: false, destroyed: false };
     calls.push(state);
     const req = Object.assign(new EventEmitter(), { end() {}, destroy() { state.destroyed = true; clearTimeout(timer); } });
@@ -240,7 +256,7 @@ function trickleDouble(parts, pauseMs) {
       next();
     });
     return req;
-  };
+  }) as HttpRequestDouble;
   return { httpRequest, calls };
 }
 
@@ -257,7 +273,7 @@ test('дедлайн абсолютен (двойник, часы зафикси
   for (const state of calls) assert.deepEqual([state.ended, state.destroyed, state.emitted > 0 && state.emitted < PARTS], [false, true, true], 'ответ начался, до конца не дошёл, запрос закрыт транспортом');
   const full = await post(req11(), { phase: 'method', deadlineMs: 30_000 });
   assert.equal(Buffer.from(full.body).toString('utf8'), body, 'при достаточном сроке медленный ответ принимается целиком');
-  assert.deepEqual([calls.length, calls[2].ended], [3, true]);
+  assert.deepEqual([calls.length, (calls[2] as TrickleState).ended], [3, true]);   // `as`: третий вызов есть (3 — в ожидаемом значении)
 });
 
 // Настоящий loopback: срок в прошлом не создаёт ни соединения, ни POST (проверяется ДО всех остальных обращений: счётчики двойника службы нулевые);
@@ -265,7 +281,7 @@ test('дедлайн абсолютен (двойник, часы зафикси
 // (30 с задержки либо порции с паузами по 1 с) заведомо длиннее срока. Перед итоговыми утверждениями ждём фактического прихода каждого запроса на двойник службы (до 10 с).
 test('дедлайн на loopback: срок в прошлом — ни соединения, ни POST; срок истёк после соединения (ответ порциями с паузами по 1 с либо задержка 30 с) — possibly_sent, запрос дошёл до службы; достаточный срок — медленный ответ принимается', async () => {
   const GRACE_MS = 1500;
-  const until = async (check, what) => {
+  const until = async (check: () => boolean, what: string) => {
     const limit = performance.now() + 10_000;
     while (!check()) {
       if (performance.now() > limit) assert.fail(`не дождались: ${what}`);
@@ -275,7 +291,7 @@ test('дедлайн на loopback: срок в прошлом — ни соед
   const trickling = { chunks: [{ body: ok11().slice(0, 20) }, { body: ok11().slice(20, 60), delayMs: 1000 }, { body: ok11().slice(60), delayMs: 1000 }] };   // паузы 1 с < срока 1,5 с; вместе ≈ 2 с > срока
   const slowButEnough = { chunks: [{ body: ok11().slice(0, 20) }, { body: ok11().slice(20, 40), delayMs: 120 }, { body: ok11().slice(40, 60), delayMs: 120 }, { body: ok11().slice(60), delayMs: 120 }] };
   // ответ выбирается по имени метода, а не по порядку прихода: три запроса идут одновременно
-  const replies = (post) => (post.text.includes('GetHang') ? { body: ok11(), delayMs: 30_000 } : post.text.includes('GetEnough') ? slowButEnough : post.text.includes('GetFast') ? { body: ok11() } : trickling);
+  const replies = (post: FixturePost) => (post.text.includes('GetHang') ? { body: ok11(), delayMs: 30_000 } : post.text.includes('GetEnough') ? slowButEnough : post.text.includes('GetFast') ? { body: ok11() } : trickling);
   const started = performance.now();
   const { counters } = await withSoapFixture({ protocol: 'http', replies }, async (fx) => {
     const post = createTransport(httpCfg(fx));
@@ -299,28 +315,31 @@ test('дедлайн на loopback: срок в прошлом — ни соед
 
 test('часы внедряются (монотонные): срок считается на `now` двойника; ошибки phase/deadline — internal_error до POST', async () => {
   const clock = 1000;
-  const sent = [];
-  const fake = (options, callback) => { sent.push(options); return Object.assign(new EventEmitter(), { end() {}, destroy() {} }); };
+  const sent: unknown[] = [];
+  // `as`: двойник реализует только `end`/`destroy` и события клиентского запроса.
+  const fake = ((options: unknown, callback: (res: EventEmitter) => void) => { sent.push(options); return Object.assign(new EventEmitter(), { end() {}, destroy() {} }); }) as HttpRequestDouble;
   const post = createTransport(cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true }), { now: () => clock, httpRequest: fake });
   await expectFailure(post(req11(), { phase: 'method', deadlineMs: 1000 }), 'transport_timeout', 'not_sent');
   assert.equal(sent.length, 0);
   const pending = post(req11(), { phase: 'method', deadlineMs: 1030 });             // остаток по часам двойника — 30 мс
   await expectFailure(pending, 'transport_timeout', 'not_sent');
+  // `as`: нарочно недопустимые параметры вызова (неизвестная фаза, срок не число, нет срока, нет параметров).
   for (const bad of [{ phase: 'other', deadlineMs: 5000 }, { phase: 'method', deadlineMs: Number.NaN }, { phase: 'method', deadlineMs: '5000' }, { phase: 'method' }, undefined]) {
-    await expectFailure(post(req11(), bad), 'internal_error', 'not_sent');
+    await expectFailure(post(req11(), bad as PostOptions), 'internal_error', 'not_sent');
   }
   assert.equal(sent.length, 1);
 });
 
 test('delivery по моменту соединения: срок до установки соединения — not_sent; после установки без ответа — possibly_sent (двойник httpRequest)', async () => {
-  const make = (connect) => (options, callback) => {
+  // `as`: двойник реализует только `end`/`destroy` и события клиентского запроса.
+  const make = (connect: boolean) => ((options: unknown, callback: (res: EventEmitter) => void) => {
     const req = Object.assign(new EventEmitter(), { end() {}, destroy() {} });
     queueMicrotask(() => { const socket = new EventEmitter(); req.emit('socket', socket); if (connect) socket.emit('connect'); });
     return req;
-  };
+  }) as HttpRequestDouble;
   const config = cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true });
   // Часы зафиксированы (остаток срока всегда 60 мс); соединение двойника — микрозадача, всегда раньше таймера срока: порядок событий не зависит от нагрузки.
-  const due = { phase: 'method', deadlineMs: 60 };
+  const due: PostOptions = { phase: 'method', deadlineMs: 60 };
   await expectFailure(createTransport(config, { now: () => 0, httpRequest: make(false) })(req11(), due), 'transport_timeout', 'not_sent');
   await expectFailure(createTransport(config, { now: () => 0, httpRequest: make(true) })(req11(), due), 'transport_timeout', 'possibly_sent');
   const throwing = () => { throw new Error('SYNTHETIC-INTERNAL'); };
@@ -337,7 +356,7 @@ test('политика HTTP при сборке: HTTP без флага, уда�
     cfg('https://example.test/S.asmx', { soap: '2.0' }), cfg('https://example.test/S.asmx', { budgets: budgets({ 'max-soap-request': 0 }) }), cfg('https://example.test/S.asmx', { budgets: budgets({ 'max-soap-response': -1 }) }),
     cfg('https://example.test/S.asmx', { budgets: undefined }), null,
   ];
-  for (const config of refused) assert.throws(() => createTransport(config), TypeError, JSON.stringify(config?.endpoint));
+  for (const config of refused) assert.throws(() => createTransport(config as TransportConfig), TypeError, JSON.stringify(config?.endpoint));   // `as`: в списке есть `null` — недопустимая конфигурация
   for (const config of [cfg('https://example.test/S.asmx'), cfg('https://example.test:8443/a/b/S.asmx'), cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true }), cfg('http://[::1]:9/S.asmx', { 'allow-insecure-http': true }),
     cfg('http://example.test/S.asmx', { 'allow-insecure-http': true, 'allow-remote-http': true }), cfg('https://example.test/S.asmx', { soap: '1.2' })]) assert.equal(typeof createTransport(config), 'function');
 });
@@ -347,37 +366,39 @@ test('адрес только из конфигурации: поля адрес
     const post = createTransport(httpCfg(fx));                          // сборка — ни одного соединения
     assert.deepEqual(fx.counters(), { tcp: 0, tls: 0, posts: 0, unexpected: 0, oversize: 0 });
     const request = { ...req11(), url: 'http://203.0.113.9/Evil.asmx', endpoint: 'http://203.0.113.9/Evil.asmx', host: '203.0.113.9', hostname: '203.0.113.9', path: '/Evil.asmx' };
-    await post(request, { ...soon(), endpoint: 'http://203.0.113.9/Evil.asmx', url: 'http://203.0.113.9/Evil.asmx' });
-  });
+    await post(request, { ...soon(), endpoint: 'http://203.0.113.9/Evil.asmx', url: 'http://203.0.113.9/Evil.asmx' } as PostOptions);   // `as`: нарочно лишние поля адреса в параметрах вызова
+  }) as Fixture<void>;   // `as`: двойник принял ровно один POST, `posts[0]` есть
   assert.deepEqual(counters, { tcp: 1, tls: 0, posts: 1, unexpected: 0, oversize: 0 });
   assert.equal(posts[0].url, '/IntegrationService.asmx');
 });
 
 test('параллельные вызовы независимы: два POST одновременно — два соединения, каждый получает свой ответ', async () => {
-  const replies = (post) => ({ body: soapResponse({ method: 'GetVersion', contents: `<GetVersionResult>${post.index}</GetVersionResult>` }), delayMs: post.index === 0 ? 80 : 0 });
+  const replies = (post: FixturePost) => ({ body: soapResponse({ method: 'GetVersion', contents: `<GetVersionResult>${post.index}</GetVersionResult>` }), delayMs: post.index === 0 ? 80 : 0 });
   const { result } = await withSoapFixture({ protocol: 'http', replies }, async (fx) => {
     const post = createTransport(httpCfg(fx));
     return Promise.all([post(req11(), soon()), post(req11(), soon())]);
   });
-  assert.deepEqual(result.map((reply) => /<GetVersionResult>(\d)</.exec(Buffer.from(reply.body).toString('utf8'))[1]).sort(), ['0', '1']);
+  assert.deepEqual(result.map((reply) => (/<GetVersionResult>(\d)</.exec(Buffer.from(reply.body).toString('utf8')) as RegExpExecArray)[1]).sort(), ['0', '1']);
 });
 
 test('HTTPS: проверка цепочки и имени — с доверием успех (параметры TLS: rejectUnauthorized и minVersion TLSv1.2); без доверия и при несовпадении имени — not_sent, POST нет; env=0 проверку не отключает', async (t) => {
   await tlsOrSkip(t, async () => {
-    const seen = [];
+    const seen: Seen[] = [];
     const { counters } = await withSoapFixture({ protocol: 'https', replies: [ok11(), ok11()] }, async (fx) => {
-      const pem = await readFile(fx.caFile);
-      const trusting = (options, callback) => { seen.push(options); return https.request({ ...options, ca: pem }, callback); };
+      const pem = await readFile(fx.caFile as string);   // `as`: у HTTPS-двойника путь к сертификату задан
+      // `as`: транспорт всегда передаёт объект параметров с собственным Agent; вызов проверяет только доверенный корень.
+      const trusting = ((options: Seen, callback: (res: IncomingMessage) => void) => { seen.push(options); return https.request({ ...options, ca: pem }, callback); }) as HttpsRequestDouble;
       const post = createTransport(cfg(fx.endpoint), { httpsRequest: trusting });
       assert.equal((await post(req11(), soon())).status, 200);
-      assert.equal(seen[0].rejectUnauthorized, true);
-      assert.equal(seen[0].minVersion, 'TLSv1.2');
-      assert.equal(seen[0].protocol, 'https:');
-      assert.ok(seen[0].agent && seen[0].agent.options.rejectUnauthorized === true && seen[0].agent.options.minVersion === 'TLSv1.2');
+      // `as`: первый запрос уже выполнен (статус 200 выше), `seen[0]` есть
+      assert.equal((seen[0] as Seen).rejectUnauthorized, true);
+      assert.equal((seen[0] as Seen).minVersion, 'TLSv1.2');
+      assert.equal((seen[0] as Seen).protocol, 'https:');
+      assert.ok((seen[0] as Seen).agent && (seen[0] as Seen).agent.options.rejectUnauthorized === true && (seen[0] as Seen).agent.options.minVersion === 'TLSv1.2');
       // без доверия к сертификату (нет ca): цепочка не проверена — запрос не доставлен
       await expectFailure(createTransport(cfg(fx.endpoint))(req11(), soon()), 'transport_failed', 'not_sent');
       // доверие есть, но имя не совпало (SAN — IP 127.0.0.1, CN — localhost): example.test, разрешённый в 127.0.0.1 двойником lookup, отвергается
-      const resolving = (options, callback) => { seen.push(options); return https.request({ ...options, ca: pem, lookup: (host, opts, done) => (opts?.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)) }, callback); };
+      const resolving = ((options: Seen, callback: (res: IncomingMessage) => void) => { seen.push(options); return https.request({ ...options, ca: pem, lookup: (host, opts, done) => (opts?.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)) }, callback); }) as HttpsRequestDouble;
       const byName = createTransport(cfg(fx.endpoint.replace('127.0.0.1', 'example.test')), { httpsRequest: resolving });
       await expectFailure(byName(req11(), soon()), 'transport_failed', 'not_sent');
       // контроль: тот же путь соединения с именем из сертификата (CN localhost) доставляется — отказ выше вызван именно несовпадением имени
@@ -395,7 +416,8 @@ test('HTTPS: проверка цепочки и имени — с доверие
 
 test('срок проверяется и при завершении ответа: часы двойника ушли за срок раньше таймера — transport_timeout/possibly_sent, ответ не выдаётся', async () => {
   let clock = 1000;
-  const lateReply = (options, callback) => {
+  // `as`: двойник реализует только `end`/`destroy` и события клиентского запроса.
+  const lateReply = ((options: unknown, callback: (res: EventEmitter) => void) => {
     const req = Object.assign(new EventEmitter(), {
       end() {
         queueMicrotask(() => {
@@ -407,7 +429,7 @@ test('срок проверяется и при завершении ответ�
       destroy() {},
     });
     return req;
-  };
+  }) as HttpRequestDouble;
   const config = cfg('http://127.0.0.1:9/S.asmx', { 'allow-insecure-http': true });
   await expectFailure(createTransport(config, { now: () => clock, httpRequest: lateReply })(req11(), { phase: 'method', deadlineMs: 61_000 - 1 }), 'transport_timeout', 'possibly_sent');
   clock = 1000;

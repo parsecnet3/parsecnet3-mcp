@@ -1,21 +1,24 @@
 // Исполнитель операций: хранилище ссылок — резерв/подготовка/публикация/карантин, привязка к виду и родителю, TTL, ёмкость, закрытие и поколения, непрозрачность.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { PrivateLease, RefKind, RefStore, Reservation } from '../contracts/kernel.d.mts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { createRefStore } from '../src/kernel/refs.ts';
 import { monotonicClock } from './helpers/contract-doubles.ts';
 import * as kernelShared from '../src/kernel/shared.ts';
 
 const KEY = 'SYNTH-SERVICE-KEY-0001';
+type StoreOptions = Parameters<typeof createRefStore>[0];
 /** Детерминированный «CSPRNG»: каждый вызов — новые байты (счётчик в первых байтах). */
-function counterRandom() { let n = 0; return (size) => { n += 1; const bytes = new Uint8Array(size); bytes[0] = n & 255; bytes[1] = n >> 8; bytes.fill(0xab, 2); return bytes; }; }
-const make = (extra = {}) => {
+function counterRandom() { let n = 0; return (size: number) => { n += 1; const bytes = new Uint8Array(size); bytes[0] = n & 255; bytes[1] = n >> 8; bytes.fill(0xab, 2); return bytes; }; }
+const make = (extra: Partial<StoreOptions> = {}) => {
   const clock = monotonicClock(1000);
   const store = createRefStore({ maxRefs: 8, ttlMs: 1000, now: clock.now, random: counterRandom(), ...extra });
   return { store, clock };
 };
-const fails = (fn) => { try { fn(); } catch (error) { return error; } return null; };
+const fails = (fn: () => unknown): KernelError => { try { fn(); } catch (error) { return error as KernelError; } return null as never; };   // `as`: тест читает поля ожидаемой ошибки ядра; отсутствие ошибки (`null`) проверяется отдельным утверждением
 /** Полный открывающий цикл: reserve → prepare → publish. */
-function open(store, kind, parentLease, key = KEY) {
+function open(store: RefStore, kind: RefKind, parentLease?: PrivateLease, key = KEY) {
   const reservation = store.reserve(kind, parentLease);
   const pending = store.prepare(reservation, key);
   return store.publish(pending);
@@ -56,8 +59,8 @@ test('refs.resolve: неизвестная, чужого вида и не стр
   const session = open(store, 'session');
   const lease = store.resolve(session, 'session');
   const report = open(store, 'report', lease);
-  for (const [ref, kind] of [['ses_nope', 'session'], [session, 'report'], [report, 'session'], [123, 'session'], [undefined, 'session'], ['', 'session']]) {
-    assert.equal(fails(() => store.resolve(ref, kind)).code, 'ref_invalid', String(ref));
+  for (const [ref, kind] of [['ses_nope', 'session'], [session, 'report'], [report, 'session'], [123, 'session'], [undefined, 'session'], ['', 'session']] satisfies [string | number | undefined, RefKind][]) {
+    assert.equal(fails(() => store.resolve(ref as string, kind)).code, 'ref_invalid', String(ref));   // `as`: ссылка нарочно не строка (число, `undefined`)
   }
   const error = fails(() => store.resolve('ses_nope', 'session'));
   assert.deepEqual([error.phase, error.closeState], ['resolve', 'not_attempted']);
@@ -71,7 +74,7 @@ test('refs.resolve: ссылка другого экземпляра храни�
   const lease = a.resolve(ref, 'session');
   assert.equal(fails(() => b.keyForWire(lease)).code, 'ref_invalid');
   assert.throws(() => b.invalidate(lease, 'confirmed_close'), TypeError);
-  assert.equal(fails(() => a.keyForWire({})).code, 'ref_invalid', 'поддельная аренда по форме');
+  assert.equal(fails(() => a.keyForWire({} as PrivateLease)).code, 'ref_invalid', 'поддельная аренда по форме');   // `as`: подделка нарочно не соответствует типу
 });
 
 test('refs: TTL считается от публикации, resolve его не продлевает; истёкшая — ref_expired (стабильно), ёмкость освобождается', () => {
@@ -123,7 +126,7 @@ test('refs: quarantine(reservation) без PendingRef — резерв оста�
   assert.equal(fails(() => store.reserve('session')).code, 'ref_capacity');
   assert.throws(() => store.finish(reservation, 'not_sent'), TypeError);
   assert.throws(() => store.prepare(reservation, KEY), TypeError);
-  assert.throws(() => store.quarantine({}), TypeError);
+  assert.throws(() => store.quarantine({} as Reservation), TypeError);   // `as`: подделка нарочно не соответствует типу
 });
 
 test('refs: непубликованная подготовленная ссылка недействительна до publish (ref_unconfirmed) и действует после; prepare требует непустой ключ', () => {
@@ -149,11 +152,11 @@ test('refs: подтверждённое закрытие инвалидируе
   assert.equal(store.keyForWire(store.resolve(session, 'session')), KEY);
   assert.equal(store.keyForWire(store.resolve(reportA, 'report', lease)), 'KEY-A');
   store.invalidate(lease, 'confirmed_close');
-  for (const [ref, kind] of [[session, 'session'], [reportA, 'report'], [reportB, 'report']]) assert.equal(fails(() => store.resolve(ref, kind)).code, 'ref_invalid');
+  for (const [ref, kind] of [[session, 'session'], [reportA, 'report'], [reportB, 'report']] satisfies [string, RefKind][]) assert.equal(fails(() => store.resolve(ref, kind)).code, 'ref_invalid');
   assert.equal(fails(() => store.keyForWire(lease)).code, 'ref_invalid', 'ранее выданная аренда перепроверяется');
   assert.throws(() => store.prepare(orphanReservation, 'X'), TypeError, 'резерв ребёнка закрыт вместе с родителем');
   store.invalidate(lease, 'documented_autoclose');     // повтор безвреден
-  assert.throws(() => store.invalidate(lease, 'other'), TypeError);
+  assert.throws(() => store.invalidate(lease, 'other' as string as 'confirmed_close'), TypeError);   // `as`: причина нарочно вне допустимых (литерал сначала расширяется до `string`)
 });
 
 test('refs: закрытие одного ребёнка не затрагивает родителя и соседей; ссылка ребёнка привязана к родителю', () => {
@@ -188,16 +191,16 @@ test('refs: закрытый родитель убивает детей и бе�
 
 test('refs: reserve проверяет аренду родителя и вид; неизвестный вид — TypeError; закрытие ресурса-ребёнка не требует подтверждения родителя', () => {
   const { store } = make();
-  assert.throws(() => store.reserve('nope'), TypeError);
-  assert.equal(fails(() => store.reserve('report', {})).code, 'ref_invalid');
+  assert.throws(() => store.reserve('nope' as string as RefKind), TypeError);   // `as`: вид нарочно неизвестный (литерал сначала расширяется до `string`)
+  assert.equal(fails(() => store.reserve('report', {} as PrivateLease)).code, 'ref_invalid');   // `as`: подделка нарочно не соответствует типу
   const session = open(store, 'session');
   const lease = store.resolve(session, 'session');
-  for (const kind of ['personEdit', 'orgUnitEdit']) assert.match(open(store, kind, lease), new RegExp(`^${kind === 'personEdit' ? 'ped' : 'oed'}_`));
+  for (const kind of ['personEdit', 'orgUnitEdit'] satisfies RefKind[]) assert.match(open(store, kind, lease), new RegExp(`^${kind === 'personEdit' ? 'ped' : 'oed'}_`));
 });
 
 test('refs: createRefStore проверяет параметры', () => {
   const ok = { maxRefs: 1, ttlMs: 1, now: () => 0, random: counterRandom() };
-  for (const bad of [{ maxRefs: 0 }, { maxRefs: 1.5 }, { ttlMs: 0 }, { now: null }, { random: null }]) assert.throws(() => createRefStore({ ...ok, ...bad }), TypeError);
+  for (const bad of [{ maxRefs: 0 }, { maxRefs: 1.5 }, { ttlMs: 0 }, { now: null }, { random: null }]) assert.throws(() => createRefStore({ ...ok, ...bad } as StoreOptions), TypeError);   // `as`: параметры нарочно недопустимы (ноль, дробь, `null`)
 });
 
 test('refs.publish перепроверяет родителя ДО смены состояния: истёк или закрыт во время запроса — карантин и ошибка, ссылка не публикуется', () => {
@@ -219,7 +222,7 @@ test('refs.publish перепроверяет родителя ДО смены �
 
 test('refs: завершённый резерв терминален — повторное finish/prepare/quarantine/publish невозможны; освобождение не затрагивает чужую запись', () => {
   const { store } = make({ maxRefs: 2 });
-  for (const outcome of ['not_sent', 'rejected', 'unknown']) {
+  for (const outcome of ['not_sent', 'rejected', 'unknown'] satisfies ('not_sent' | 'rejected' | 'unknown')[]) {
     const reservation = store.reserve('session');
     store.finish(reservation, outcome);
     assert.throws(() => store.finish(reservation, 'not_sent'), TypeError, outcome);

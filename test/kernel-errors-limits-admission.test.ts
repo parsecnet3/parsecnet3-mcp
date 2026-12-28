@@ -1,12 +1,13 @@
 // Исполнитель операций: ошибки, аннотации, бюджеты и допуск (независимые проверки: ожидаемые числа и формы заданы здесь, не берутся из реализации).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { BudgetRefusal, BudgetSpec, Budgets, Effect, KernelErrorCode, KernelErrorInit, KernelPhase, LimitInfo, RawBudgets } from '../contracts/kernel.d.mts';
 import { deriveAnnotations } from '../src/kernel/annotations.ts';
 import { KernelError, LaunchRefusal, TransportFailure, toToolFailure } from '../src/kernel/errors.ts';
 import { BUDGET_SPECS, createAdmission, resolveBudgets } from '../src/kernel/limits.ts';
 import { monotonicClock } from './helpers/contract-doubles.ts';
 
-const init = (extra = {}) => ({ code: 'rate_limited', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted', ...extra });
+const init = (extra: Partial<KernelErrorInit> = {}): KernelErrorInit => ({ code: 'rate_limited', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted', ...extra });
 
 test('errors: KernelError/TransportFailure — поля, сообщение из словаря без значений', () => {
   const error = new KernelError(init({ code: 'xml_nodes_limit', limit: { name: 'xml-max-nodes', max: 16, actual: 17, atLeast: true } }));
@@ -33,10 +34,10 @@ test('errors.toToolFailure: reason omit_field без отражения; лиш�
   const omit = toToolFailure(new KernelError(init({ code: 'invalid_arguments', reason: 'omit_field' }))).structuredContent.error;
   assert.equal(omit.reason, 'omit_field');
   assert.match(omit.message, /опустите поле/);
-  const tainted = new KernelError(init({ code: 'invalid_arguments', limit: { name: 'x', max: 1, actual: 2, secret: 'SYNTH-SECRET' } }));
+  const tainted = new KernelError(init({ code: 'invalid_arguments', limit: { name: 'x', max: 1, actual: 2, secret: 'SYNTH-SECRET' } as LimitInfo }));   // `as`: лишнее поле `secret` добавлено намеренно — оно не должно попасть в выдачу
   tainted.message = 'SYNTH-SECRET-IN-MESSAGE';
   assert.ok(!JSON.stringify(toToolFailure(tainted)).includes('SYNTH-SECRET'));
-  for (const bogus of [new Error('SYNTH-SECRET boom'), 'text', null, new KernelError({ code: 'nope', phase: 'validate', outcome: null, closeState: 'not_attempted' }), new KernelError(init({ phase: 'weird' }))]) {
+  for (const bogus of [new Error('SYNTH-SECRET boom'), 'text', null, new KernelError({ code: 'nope' as KernelErrorCode, phase: 'validate', outcome: null, closeState: 'not_attempted' }), new KernelError(init({ phase: 'weird' as KernelPhase }))]) {
     const body = toToolFailure(bogus);
     assert.equal(body.structuredContent.error.code, 'internal_error');
     assert.ok(!JSON.stringify(body).includes('SYNTH'));
@@ -45,17 +46,17 @@ test('errors.toToolFailure: reason omit_field без отражения; лиш�
 });
 
 test('annotations: только read даёт readOnly+idempotent; destructive — только destructive/hardware; credential_issue — всё false', () => {
-  const expected = {
+  const expected: Record<Effect, readonly [boolean, boolean, boolean]> = {
     read: [true, true, false], write: [false, false, false], security_write: [false, false, false], destructive: [false, false, true], hardware: [false, false, true],
     resource_open: [false, false, false], resource_close: [false, false, false], session_touch: [false, false, false], credential_issue: [false, false, false],
   };
-  for (const [effect, [readOnly, idempotent, destructive]] of Object.entries(expected)) {
+  for (const [effect, [readOnly, idempotent, destructive]] of Object.entries(expected) as [Effect, readonly [boolean, boolean, boolean]][]) {   // `as`: ключи `expected` — ровно значения Effect
     const a = deriveAnnotations('Название (Имя)', effect);
     assert.deepEqual(a, { title: 'Название (Имя)', readOnlyHint: readOnly, idempotentHint: idempotent, destructiveHint: destructive, openWorldHint: true }, effect);
-    for (const key of ['readOnlyHint', 'idempotentHint', 'destructiveHint']) assert.equal(typeof a[key], 'boolean');
+    for (const key of ['readOnlyHint', 'idempotentHint', 'destructiveHint'] as const) assert.equal(typeof a[key], 'boolean');
   }
   assert.throws(() => deriveAnnotations('', 'read'), TypeError);
-  assert.throws(() => deriveAnnotations('t', 'other'), TypeError);
+  assert.throws(() => deriveAnnotations('t', 'other' as Effect), TypeError);   // `as`: неизвестный эффект подан намеренно
 });
 
 test('limits: таблица бюджетов — значения по умолчанию и диапазоны §5', () => {
@@ -69,11 +70,11 @@ test('limits: таблица бюджетов — значения по умол
   });
   assert.ok(Object.isFrozen(BUDGET_SPECS));
   assert.ok(BUDGET_SPECS.every((row) => Object.isFrozen(row) && row.refusals.length > 0));
-  const refusal = Object.fromEntries(BUDGET_SPECS.map((row) => [row.flag, row.refusals.map((r) => r.code ?? r.rpcCode)]));
+  const refusal = Object.fromEntries(BUDGET_SPECS.map((row) => [row.flag, row.refusals.map((r: { readonly code?: string; readonly rpcCode?: number }) => r.code ?? r.rpcCode)]));
   assert.deepEqual(refusal['rate-limit'], ['rate_limited', 'busy']);
   assert.deepEqual(refusal['max-input-bytes'], [-32600]);
   assert.deepEqual(refusal['max-service-message-bytes'], ['service_message_omitted']);
-  assert.equal(BUDGET_SPECS.find((row) => row.flag === 'max-service-message-bytes').refusals[0].kind, 'warning');
+  assert.equal((BUDGET_SPECS.find((row) => row.flag === 'max-service-message-bytes') as BudgetSpec & { readonly refusals: readonly [BudgetRefusal] }).refusals[0].kind, 'warning');   // `as`: строка таблицы есть и имеет отказ
 });
 
 test('limits.resolveBudgets: умолчания, строки CLI, тройка таймаутов, границы включительно и отказы с именем флага', () => {
@@ -84,20 +85,20 @@ test('limits.resolveBudgets: умолчания, строки CLI, тройка 
   const custom = resolveBudgets({ 'rate-limit': '0', 'timeout-ms': '1,300000,5', 'max-refs': 16384, 'snapshot-bytes': 0 });
   assert.deepEqual([custom['rate-limit'], custom['timeout-ms'], custom['max-refs'], custom['snapshot-bytes']], [0, [1, 300000, 5], 16384, 0]);
   assert.deepEqual(resolveBudgets({ 'timeout-ms': [2, 3, 4] })['timeout-ms'], [2, 3, 4]);
-  const refusal = (raw) => { try { resolveBudgets(raw); } catch (error) { return error; } return null; };
+  const refusal = (raw: RawBudgets) => { try { resolveBudgets(raw); } catch (error) { return error; } return null; };
   for (const [raw, flag] of [[{ 'rate-limit': 3601 }, 'rate-limit'], [{ 'max-frame-bytes': 4095 }, 'max-frame-bytes'], [{ 'xml-max-depth': '7' }, 'xml-max-depth'], [{ 'max-refs': 0 }, 'max-refs'],
     [{ 'timeout-ms': '0,1,2' }, 'timeout-ms'], [{ 'timeout-ms': '1,2' }, 'timeout-ms'], [{ 'timeout-ms': [1, 2, 300001] }, 'timeout-ms'], [{ 'snapshot-ttl': 1.5 }, 'snapshot-ttl'],
-    [{ 'snapshot-ttl': '1e2' }, 'snapshot-ttl'], [{ 'ref-ttl': -1 }, 'ref-ttl'], [{ 'rate-limit-login': ' 5' }, 'rate-limit-login']]) {
+    [{ 'snapshot-ttl': '1e2' }, 'snapshot-ttl'], [{ 'ref-ttl': -1 }, 'ref-ttl'], [{ 'rate-limit-login': ' 5' }, 'rate-limit-login']] as [RawBudgets, string][]) {   // `as`: каждая строка — пара «сырой вход, имя флага»
     const error = refusal(raw);
     assert.ok(error instanceof LaunchRefusal && error.code === 'invalid_value' && error.flag === flag, JSON.stringify(raw));
   }
   const unknown = refusal({ 'no-such-budget': 1 });
   assert.ok(unknown instanceof LaunchRefusal && unknown.code === 'unknown_flag' && unknown.flag === undefined);
-  assert.throws(() => resolveBudgets(null), TypeError);
+  assert.throws(() => resolveBudgets(null as never), TypeError);   // `as`: заведомо неверный аргумент подан намеренно
 });
 
-const budgets = (extra = {}) => resolveBudgets(extra);
-const code = (fn) => { try { fn(); } catch (error) { return error.code; } return null; };
+const budgets = (extra: RawBudgets = {}) => resolveBudgets(extra);
+const code = (fn: () => unknown) => { try { fn(); } catch (error) { return (error as KernelError).code; } return null; };   // `as`: здесь бросается только KernelError
 
 test('limits.createAdmission: один активный вызов; освобождение идемпотентно и в finally; busy не расходует старт', () => {
   const clock = monotonicClock();
@@ -117,7 +118,7 @@ test('limits.createAdmission: скользящее окно 60 с по моно�
   clock.advance(30_000);
   admission.enter({ internalLogin: true })();                        // t=40000 (старт и вход)
   assert.equal(code(() => admission.enter({ internalLogin: false })), 'rate_limited');
-  const error = (() => { try { admission.enter({ internalLogin: false }); } catch (e) { return e; } })();
+  const error = (() => { try { admission.enter({ internalLogin: false }); } catch (e) { return e; } })() as KernelError;   // `as`: после трёх допущенных стартов бросается KernelError
   assert.deepEqual(error.limit, { name: 'rate-limit', max: 2, actual: 3 });
   clock.advance(29_999);                                             // 69_999: первый старт ещё в окне (прошло 59_999)
   assert.equal(code(() => admission.enter({ internalLogin: false })), 'rate_limited');
@@ -153,5 +154,5 @@ test('limits.createAdmission: часы не идут назад; отказ — 
   admission.enter({ internalLogin: false })();
   clock.advance(-90_000);                                            // сбой часов: окно не «омолаживается»
   assert.equal(code(() => admission.enter({ internalLogin: false })), 'rate_limited');
-  assert.throws(() => createAdmission({ budgets: null, now: clock.now }), TypeError);
+  assert.throws(() => createAdmission({ budgets: null as never, now: clock.now }), TypeError);   // `as`: заведомо неверный аргумент подан намеренно
 });

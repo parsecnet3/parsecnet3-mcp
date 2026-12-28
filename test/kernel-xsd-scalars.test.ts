@@ -2,30 +2,34 @@
 // Таблицы допустимых и недопустимых значений — независимые литералы; кодирование проверяется по тексту элемента, декодирование — по значению и LexicalView.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { FieldDecl, JsonObject, LexicalEntry, QName, RecordType, ResolvedField, WireNode } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { compileTypes, decodeRecord, encodeFields } from '../src/kernel/types.ts';
 import { parseXml } from '../src/kernel/xml.ts';
 import { WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 import { bytes, MS, NS, q, XS } from './fixtures/kernel-xsd/wsdl-declarations.ts';
 
-const field = (type) => ({ name: q('F'), type, min: 0, max: 1, nillable: false });
-function codec(type) {
+interface DecodedBinary { readonly value: JsonObject; readonly lexical: readonly [LexicalEntry & { readonly binary: Uint8Array }, ...LexicalEntry[]] }
+type Codec = ReturnType<typeof codec>;
+
+const field = (type: QName): FieldDecl => ({ name: q('F'), type, min: 0, max: 1, nillable: false });
+function codec(type: QName) {
   const table = compileTypes(WSDL_TYPES);
-  const record = table.bind({ kind: 'record', name: q('R'), base: null, fields: [field(type)] });
+  const record = table.bind({ kind: 'record', name: q('R'), base: null, fields: [field(type)] }) as RecordType & { readonly fields: readonly [FieldDecl, ...FieldDecl[]] };   // `as`: запись собрана строкой выше с одним полем
   return {
-    encode: (value) => encodeFields(record, [{ field: record.fields[0], value }])[0].content.join(''),
-    decode: (lexical) => decodeRecord(record, parseXml(bytes(`<R xmlns="${NS}"><F>${lexical}</F></R>`), { maxDepth: 8, maxNodes: 100 })),
+    encode: (value: unknown) => (encodeFields(record, [{ field: record.fields[0], value }] as ResolvedField[]) as readonly [WireNode, ...WireNode[]])[0].content.join(''),   // `as`: на вход нарочно идут и не-JSON значения (undefined, Date, Uint8Array) — кодек обязан их отклонить; результат кодирования одного поля непуст
+    decode: (lexical: string) => decodeRecord(record, parseXml(bytes(`<R xmlns="${NS}"><F>${lexical}</F></R>`), { maxDepth: 8, maxNodes: 100 })),
   };
 }
-const xsd = (local) => codec(q(local, XS));
-const isInvalidInput = (error) => error instanceof KernelError && error.code === 'invalid_arguments' && error.phase === 'validate' && error.outcome === 'not_sent';
-const isInvalidResponse = (error) => error instanceof KernelError && error.code === 'xml_invalid';
-const rejectsInput = (c, values) => { for (const value of values) assert.throws(() => c.encode(value), isInvalidInput, `вход ${String(value)}`); };
-const rejectsLexical = (c, values) => { for (const lexical of values) assert.throws(() => c.decode(lexical), isInvalidResponse, `лексика ${lexical}`); };
+const xsd = (local: string) => codec(q(local, XS));
+const isInvalidInput = (error: unknown) => error instanceof KernelError && error.code === 'invalid_arguments' && error.phase === 'validate' && error.outcome === 'not_sent';
+const isInvalidResponse = (error: unknown) => error instanceof KernelError && error.code === 'xml_invalid';
+const rejectsInput = (c: Codec, values: readonly unknown[]) => { for (const value of values) assert.throws(() => c.encode(value), isInvalidInput, `вход ${String(value)}`); };
+const rejectsLexical = (c: Codec, values: readonly string[]) => { for (const lexical of values) assert.throws(() => c.decode(lexical), isInvalidResponse, `лексика ${lexical}`); };
 
 test('типизированный скаляр: XSD-наследник разрешён, предок запрещён, диапазон фактического типа проверяется', () => {
   const table = compileTypes(WSDL_TYPES);
-  const read = (declared, actual, value) => {
+  const read = (declared: string, actual: string, value: string) => {
     const record = table.bind({ kind: 'record', name: q(`R_${declared}`), base: null, fields: [field(q(declared, XS))] });
     const element = `<F xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="${XS}" i:type="xs:${actual}">${value}</F>`;
     const node = parseXml(bytes(`<R xmlns="${NS}">${element}</R>`), { maxDepth: 8, maxNodes: 20 });
@@ -40,7 +44,7 @@ test('типизированный скаляр: XSD-наследник разр
 test('явные целые в anyType: точные границы, знаковые ограничения и лексика decimal', () => {
   const table = compileTypes(WSDL_TYPES);
   const record = table.bind({ kind: 'record', name: q('Explicit'), base: null, fields: [field(q('anyType', XS))] });
-  const lexical = (type, text) => decodeRecord(record, parseXml(bytes(`<Explicit xmlns="${NS}" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="${XS}"><F i:type="xs:${type}">${text}</F></Explicit>`), { maxDepth: 8, maxNodes: 20 })).value.F.lexical;
+  const lexical = (type: string, text: string) => (decodeRecord(record, parseXml(bytes(`<Explicit xmlns="${NS}" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="${XS}"><F i:type="xs:${type}">${text}</F></Explicit>`), { maxDepth: 8, maxNodes: 20 })).value.F as { readonly lexical: string }).lexical;   // `as`: явный i:type в anyType даёт объект с `lexical`
   for (const [type, good, bad] of [
     ['byte', ['127', '-128'], ['128', '-129']],
     ['unsignedByte', ['255'], ['256']],
@@ -54,14 +58,14 @@ test('явные целые в anyType: точные границы, знако�
     ['nonPositiveInteger', ['+0', '-1'], ['1']],
     ['negativeInteger', ['-1'], ['-000']],
     ['decimal', ['12.50', '.1'], ['1e2', '1.2.3']],
-  ]) {
+  ] as const) {
     for (const text of good) assert.equal(lexical(type, text), text, `${type}: ${text}`);
     for (const text of bad) assert.throws(() => lexical(type, text), isInvalidResponse, `${type}: ${text}`);
   }
 });
 
 test('int, short, unsignedByte, unsignedInt: точные границы, число на входе и выходе; строка и небезопасное число на входе отклоняются', () => {
-  const cases = [['int', -(2 ** 31), 2 ** 31 - 1], ['short', -32768, 32767], ['unsignedByte', 0, 255], ['unsignedInt', 0, 4294967295]];
+  const cases: [string, number, number][] = [['int', -(2 ** 31), 2 ** 31 - 1], ['short', -32768, 32767], ['unsignedByte', 0, 255], ['unsignedInt', 0, 4294967295]];
   for (const [name, min, max] of cases) {
     const c = xsd(name);
     assert.equal(c.encode(min), String(min));
@@ -138,12 +142,12 @@ test('base64Binary: XML-пробелы допустимы и снимаются,
   assert.equal(c.encode(' QU\tJD\r\nRA = = '), 'QUJDRA==', 'табуляция, CRLF и пробелы вокруг padding');
   assert.equal(c.encode(''), '');
   for (const lexical of ['QUJDRA==', 'QUJD  RA==', '\n QUJD\n RA==\n']) {
-    const { value, lexical: view } = c.decode(lexical);
+    const { value, lexical: view } = c.decode(lexical) as DecodedBinary;   // `as`: у бинарного значения ровно один лист с `binary`
     assert.equal(value.F, 'QUJDRA==');
     assert.deepEqual([...view[0].binary], [0x41, 0x42, 0x43, 0x44], 'бинарное представление в LexicalView — байты ABCD');
   }
   assert.equal(c.decode('').value.F, '');
-  assert.deepEqual([...c.decode('').lexical[0].binary], []);
+  assert.deepEqual([...(c.decode('') as DecodedBinary).lexical[0].binary], []);
   assert.equal(c.encode('QQ=='), 'QQ==');
   assert.equal(c.encode('QUI='), 'QUI=');
   assert.equal(c.encode('QUJD'), 'QUJD');
@@ -170,7 +174,7 @@ test('boolean: true/false/1/0 с XML-пробелами на выходе; на 
   const c = xsd('boolean');
   assert.equal(c.encode(true), 'true');
   assert.equal(c.encode(false), 'false');
-  for (const [lexical, value] of [['true', true], ['false', false], ['1', true], ['0', false], [' true\n', true]]) assert.equal(c.decode(lexical).value.F, value, lexical);
+  for (const [lexical, value] of [['true', true], ['false', false], ['1', true], ['0', false], [' true\n', true]] as const) assert.equal(c.decode(lexical).value.F, value, lexical);
   rejectsInput(c, ['true', 1, 0, null, 'false']);
   rejectsLexical(c, ['TRUE', 'yes', '2', '', 'True']);
 });

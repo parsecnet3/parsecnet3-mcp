@@ -5,6 +5,7 @@ import { listSourceFiles, logicalName } from '../scripts/lib/source-files.ts';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import type { LaunchRefusalCode } from '../contracts/kernel.d.mts';
 import { describeRefusal } from '../src/kernel/config-help.ts';
 import { LAUNCH_REFUSAL_CODES, LaunchRefusal } from '../src/kernel/errors.ts';
 import { REVISION } from '../src/kernel/revision.ts';
@@ -13,7 +14,7 @@ import { runKernel } from './helpers/integ-run.ts';
 
 const SERVER = fileURLToPath(new URL('../src/server.ts', import.meta.url));
 const baseEnv = Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH'].filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
-const start = (args, raw = false) => spawnSync(process.execPath, [SERVER, ...(raw ? args : launchArgv(args).args)], { input: '', encoding: 'utf8', env: baseEnv, timeout: 30_000, windowsHide: true });
+const start = (args: string[], raw = false) => spawnSync(process.execPath, [SERVER, ...(raw ? args : launchArgv(args).args)], { input: '', encoding: 'utf8', env: baseEnv, timeout: 30_000, windowsHide: true });
 
 test('каждый код из LAUNCH_REFUSAL_CODES виден в тексте: «Ошибка запуска [код]: …», подсказка сохраняется', () => {
   for (const code of LAUNCH_REFUSAL_CODES) {
@@ -28,8 +29,9 @@ test('код стоит и при названном ключе, и при ва�
   assert.match(describeRefusal(new LaunchRefusal({ code: 'pin_required', flag: 'expect-selection' })), /^Ошибка запуска \[pin_required\]: ключ expect-selection: /u);
   assert.match(describeRefusal(new LaunchRefusal({ code: 'config_invalid_value', flag: 'tls-ca-file' })), /^Ошибка запуска \[config_invalid_value\]: ключ tls-ca-file: /u);
   assert.match(describeRefusal(new LaunchRefusal({ code: 'unexpected_credentials', flag: 'username', hint: 'internal_session_allow' })), /^Ошибка запуска \[unexpected_credentials\]: ключ username: /u);
+  // `as`: тест нарочно подаёт значения вне закрытого списка кодов (и `undefined`), чтобы проверить, что чужое значение не отражается.
   for (const code of ['SYNTH-SECRET-CODE', undefined, 'config_secret_keyx']) {
-    const text = describeRefusal(new LaunchRefusal({ code }));
+    const text = describeRefusal(new LaunchRefusal({ code } as { code: LaunchRefusalCode }));
     assert.ok(text.startsWith('Ошибка запуска [launch_refused]: '), String(code));
     assert.ok(!text.includes('SYNTH-SECRET-CODE') && !text.includes('config_secret_keyx'));
   }
@@ -57,9 +59,9 @@ const LEGACY_CONTRACT = 'r' + '2'; // прежняя метка контракт
 const LEGACY_REVISION_SHA256 = '38e58e70c211393303e42b6433d7c68689495dd1bc3d5dc5055fd2f9ed6d2d10';
 const LEGACY_PIN_GET_VERSION = '7bc7058cf31199a5f333a533a31ec76cf17fc5f313aca494a95e6390fbe6d373';
 const CURRENT_PIN_GET_VERSION = '59c3d77440bab18ecb1cd9103d04167d103481ea8f90e92a6b74616a56e723c0';
-const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const legacyPin = (names) => digest({ catalog: '2026.09', revision: LEGACY_REVISION_SHA256, selected: [...names].sort().map((name) => ({ name, contract: LEGACY_CONTRACT })) });
-const currentPin = (names) => digest({ catalog: '2026.09', revision: REVISION.sha256, selected: [...names].sort() });
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const legacyPin = (names: readonly string[]) => digest({ catalog: '2026.09', revision: LEGACY_REVISION_SHA256, selected: [...names].sort().map((name) => ({ name, contract: LEGACY_CONTRACT })) });
+const currentPin = (names: readonly string[]) => digest({ catalog: '2026.09', revision: REVISION.sha256, selected: [...names].sort() });
 const IMPLEMENTED = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => /^[A-Z][A-Za-z0-9]*\.(?:mjs|ts)$/.test(file)).map(logicalName).sort();
 const SERVE = ['--catalog=2026.09', '--allow-insecure-http'];
 
@@ -93,7 +95,7 @@ test('миграция пина: широкий выбор domain:service (ли�
   assert.deepEqual(shown.selected, names, 'состав — литерал, не из проверяемого кода');
   assert.equal(shown.hash, currentPin(names));
   const argv = [...SERVE, '--allow-rule=domain:service'];
-  const run = (pin) => runKernel({ argv: pin === undefined ? argv : [...argv, `--expect-selection=${pin}`], fixture: { replies: [] }, messages: [] });
+  const run = (pin: string | undefined) => runKernel({ argv: pin === undefined ? argv : [...argv, `--expect-selection=${pin}`], fixture: { replies: [] }, messages: [] });
   assert.match((await run(undefined)).stderr, /^Ошибка запуска \[pin_required\]: /u);
   const old = await run(legacyPin(names));
   assert.deepEqual([old.code, /^Ошибка запуска \[pin_mismatch\]: /u.test(old.stderr)], [2, true]);
@@ -107,7 +109,7 @@ test('миграция пина: правило all — состав по фай
   assert.equal(shown.hash, currentPin(IMPLEMENTED));
   assert.notEqual(shown.hash, legacyPin(IMPLEMENTED));
   const argv = [...SERVE, '--allow-rule=all'];
-  const run = (pin) => runKernel({ argv: [...argv, `--expect-selection=${pin}`], fixture: { replies: [] }, messages: [] });
+  const run = (pin: string) => runKernel({ argv: [...argv, `--expect-selection=${pin}`], fixture: { replies: [] }, messages: [] });
   const old = await run(legacyPin(IMPLEMENTED));
   assert.deepEqual([old.code, /^Ошибка запуска \[pin_mismatch\]: /u.test(old.stderr)], [2, true], 'прежний пин all отвергнут');
   assert.ok(!old.stderr.includes(legacyPin(IMPLEMENTED)));
