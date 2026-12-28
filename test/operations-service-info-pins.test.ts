@@ -22,8 +22,8 @@ const PRIOR = [
   'SendHardwareCommand', 'SendVerificationCommand', 'SetHolidays', 'SetIdentifierExtraData', 'SetIdentifierPrivileges',
   'SetInheritedAccessGroups', 'SetScheduleDays', 'SetScheduleFix',
 ];
-// `as`: у сохраняемых имён операция есть; тип записи реестра не допускает явный `undefined` в `operation` (exactOptionalPropertyTypes).
-const snapshot = (keep: readonly string[]): Registry => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) ? { ...entry, operation } as RegistryEntry : entry);
+const withoutOperation = ({ operation: _operation, ...entry }: RegistryEntry): RegistryEntry => entry;   // запись без адаптера: ключ `operation` опущен
+const snapshot = (keep: readonly string[]): Registry => REGISTRY.map((entry) => keep.includes(entry.name) ? entry : withoutOperation(entry));
 const BEFORE = snapshot(PRIOR);
 const AFTER = snapshot([...PRIOR, ...SERVICE_INFO]);
 type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];

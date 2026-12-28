@@ -94,7 +94,8 @@ test('допуск S2 «до набора операторских сеансо�
 
 test('явный выбор имени без адаптера останавливает запуск (код 2, missing_adapter), а широкое правило выбирает только исполнимое и запуск не останавливает (нужен пин); страница говорит это прямо', async () => {
   const missing = 'LicenseRegisterFeatureObject';
-  const registry = REGISTRY.map((entry) => entry.name === missing ? { ...entry, operation: undefined as never } : entry);   // `as`: явный undefined — именно то, что проверяет сценарий; exactOptionalPropertyTypes допускает только пропуск ключа
+  const withoutOperation = ({ operation: _operation, ...entry }: RegistryEntry): RegistryEntry => entry;   // запись без адаптера: ключ `operation` опущен (так её читает и реестр: `operation !== undefined`)
+  const registry = REGISTRY.map((entry) => entry.name === missing ? withoutOperation(entry) : entry);
   const explicit = await runKernel({ registry, argv: [...S1_ARGV, `--allow-rule=name:${missing}`], messages: [], fixture: { replies: [] } });
   assert.equal(explicit.code, 2);
   assert.match(explicit.stderr, /явно названная операция не реализована/);

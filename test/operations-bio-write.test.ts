@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
 import { G, b64, bioFields, bioRequestField, canonical } from './helpers/bio-kit.ts';
 import type { BioField } from './helpers/bio-kit.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
@@ -156,7 +156,7 @@ test('(входной бюджет 1 МиБ по умолчанию): строк
   const exact = await callOnce({ name: 'AddBioIdentifier', args: withPad(spaces), contents: ok(OPS[0]) });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3], 'ровно 1 МиБ');
   assert.ok(exact.run.posts[1]!.text.includes(`<BIO_DESCRIPTOR>${chars}</BIO_DESCRIPTOR>`), 'на провод ушла каноническая форма без пробелов');
-  const over = await callOnce({ name: 'AddBioIdentifier', args: withPad(spaces + 1), contents: ok(OPS[0]) });
+  const over = await callOnceRaw({ name: 'AddBioIdentifier', args: withPad(spaces + 1), contents: ok(OPS[0]) });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true, 'на 1 байт больше');
   assert.equal(over.frame, undefined, 'результата инструмента (исхода not_sent и имени лимита) нет — только ошибка JSON-RPC');
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
@@ -167,7 +167,7 @@ test('-max-input-bytes: шаблон 100 КиБ — строка ровно в �
   const line = lineBytes(args);
   const exact = await callOnce({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.equal(over.frame, undefined, 'результата инструмента нет — только ошибка JSON-RPC без исхода');
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0], 'ни одного запроса, в том числе частичных');

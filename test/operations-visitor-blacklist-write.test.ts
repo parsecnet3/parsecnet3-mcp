@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
-import { bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
 import { C, L, T, cyclePosts } from './helpers/schedule-xml.ts';
 import type { RecordLike, ScheduleNode } from './helpers/schedule-xml.ts';
 import type { JsonObject, SoapVersion } from '../contracts/kernel.d.mts';

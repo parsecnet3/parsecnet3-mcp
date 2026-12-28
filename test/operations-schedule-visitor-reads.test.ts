@@ -6,7 +6,7 @@ import { fault, request } from './helpers/expected-xml.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import { CASES, DATE, ID, KEY, ZERO, assertClean, contentsOf, opOf, payload } from './helpers/schedule-visitor-reads-kit.ts';
 import type { CaseName, Row } from './helpers/schedule-visitor-reads-kit.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, closeReply, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, closeReply, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, xmlReply } from './helpers/op-kit.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
 
 type Rows = readonly (Row | null)[];

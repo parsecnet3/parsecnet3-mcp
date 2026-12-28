@@ -6,7 +6,7 @@
 // Ожидаемые данные строятся из исходных лексических значений независимо от кода; службы нет, макет на loopback.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { S1_ARGV, callOnce, frameBytesOf, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnceFrame as callOnce, frameBytesOf, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
 import type { ServerApi } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { PagedFrame } from './helpers/territory-reads-kit.ts';

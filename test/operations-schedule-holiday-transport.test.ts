@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AbsentReceiptBranch, Failure, JsonObject, Present, SoapVersion, Warning } from '../contracts/kernel.d.mts';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { FixtureRun, KernelRun } from './helpers/integ-run.ts';

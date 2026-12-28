@@ -14,7 +14,7 @@ import { declaration as registerServer } from '../src/operations/LicenseRegister
 import { declaration as registerFeature } from '../src/operations/LicenseRegisterFeatureObject.ts';
 import { declaration as getComponent } from '../src/operations/LicenseGetComponent.ts';
 import { declaration as getComponentInfo } from '../src/operations/LicenseGetComponentInfo.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, stringResult, withServer } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, stringResult, withServer } from './helpers/op-kit.ts';
 import { request as xmlRequest } from './helpers/expected-xml.ts';
 import { KEY, LONG, SHORT, LICENSE_REGISTER_OPS, methodPosts, receiptXml } from './helpers/license-register-kit.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';

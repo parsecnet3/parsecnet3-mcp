@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Failure, JsonObject, Warning } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, resultOf, runKernel, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, resultOf, runKernel, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import { expectedHeaders } from './helpers/expected-xml.ts';
 import { L, cyclePosts, daysNode, holidaysNode, datesNode, scheduleNode } from './helpers/schedule-xml.ts';

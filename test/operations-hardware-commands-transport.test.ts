@@ -7,7 +7,7 @@
 //  • ссылка сеанса `sessionRef` (настоящие модули ядра с Post-двойником): один POST с ключом на месте sessionID, внутренний вход и закрытие не вызываются, чужая и просроченная ссылка — not_sent.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { REGISTRY } from '../src/registry.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
@@ -18,7 +18,7 @@ import type { Failure, Present, SoapVersion, Warning } from '../contracts/kernel
 
 /** Квитанция StringResult (и её производного) в `data`; `mcp` — служебный блок выдачи. */
 type Receipt = { readonly Result: number; readonly ErrorMessage: string; readonly $type: string; readonly Value: string };
-type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: string };
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: string | undefined };
 type ReceiptFrame = Omit<CycleFrame, 'structuredContent'> & { readonly structuredContent: Omit<CycleFrame['structuredContent'], 'data'> & { readonly data: Receipt } };
 type Called = { run: FixtureRun; frame: ReceiptFrame };
 type ReceiptPresent = Omit<Present, 'data'> & { readonly data: Receipt };
@@ -234,7 +234,7 @@ test('--max-input-bytes — строка запроса ровно в преде
     const big = { ...op.args, наполнитель: filler };
     const exact = await callOnce({ name: op.name, args: big, replies: [], argv: [`--max-input-bytes=${line(big)}`] });
     assert.deepEqual([exact.frame.isError, errorOf(exact.frame).code, exact.run.posts.length], [true, 'invalid_arguments', 0], `${op.name}: строка ровно в пределе доходит до проверки аргументов`);
-    const over = await callOnce({ name: op.name, args: big, replies: [], argv: [`--max-input-bytes=${line(big) - 1}`] });
+    const over = await callOnceRaw({ name: op.name, args: big, replies: [], argv: [`--max-input-bytes=${line(big) - 1}`] });
     assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true, `${op.name}: −32600`);
     assert.equal(over.frame, undefined, `${op.name}: результата инструмента нет`);
     assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0], op.name);

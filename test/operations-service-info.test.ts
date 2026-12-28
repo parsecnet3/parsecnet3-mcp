@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Failure, Json, JsonObject, Page } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
-import { CREDENTIALS, KEYS, CATALOG_FLAG, S1_ARGV, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, KEYS, CATALOG_FLAG, S1_ARGV, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request } from './helpers/expected-xml.ts';
 import { assertKeyAbsent, assertValueAbsent } from './helpers/leak-detect.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';

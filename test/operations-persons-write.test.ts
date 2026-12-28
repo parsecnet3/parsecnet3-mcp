@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { el, envelope, fault, NS, request, serialize, XSI } from './helpers/expected-xml.ts';
-import { EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, nilElement, openReply, rig, s1Posts, s1Replies, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, rig, s1Posts, s1Replies, stringResult, xmlReply } from './helpers/op-kit.ts';
 import type { Failure, Warning } from '../contracts/kernel.d.mts';
 import type { ExpectedNode, FieldEntry } from './helpers/expected-xml.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';

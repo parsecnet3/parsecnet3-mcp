@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JsonObject } from '../contracts/kernel.d.mts';
-import { S1_ARGV, callOnce, frameBytesOf, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnceFrame as callOnce, frameBytesOf, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
 import type { RpcMessage } from './helpers/integ-run.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import { G, NAMES, OPERATIONS, assemble, assertContiguous, dataFor, pageOf, replyFor, syntheticSpecs, walk } from './helpers/territory-reads-kit.ts';

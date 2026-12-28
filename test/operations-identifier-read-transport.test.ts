@@ -6,7 +6,7 @@
 //    не вызываются; чужая и просроченная ссылка — отказ до сети.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, identifierFields, openReply, plainIdentifierFields, recordXml, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, identifierFields, openReply, plainIdentifierFields, recordXml, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { REGISTRY } from '../src/registry.ts';
 import type { FixtureRun } from './helpers/integ-run.ts';

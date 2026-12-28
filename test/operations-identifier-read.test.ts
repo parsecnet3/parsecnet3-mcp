@@ -5,20 +5,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { KEYS, bodiesOf, callOnce, identifierFields, nilElement, plainIdentifierFields, recordXml, resultOf, runKernel, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { KEYS, bodiesOf, callOnceFrame as callOnce, identifierFields, nilElement, plainIdentifierFields, recordXml, resultOf, runKernel, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
 import type { XmlField } from './helpers/op-kit.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { Warning } from '../contracts/kernel.d.mts';
 
 /** Служебный блок выдачи с полем `dataState`, которое читает тест. */
-type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string };
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string | undefined };
 /** Запись выдачи (поля читаются по имени); непустой список записей — по замыслу тестов (читается [0]). */
 type Row = Readonly<Record<string, unknown>>;
 type Rows = readonly [Row, ...Row[]];
 type Owned = { readonly OWNED_COMPONENT_IDS: readonly string[] };
 
-// `as … as`: тест намеренно передаёт поле со значением undefined (его пропускает recordXml), а тип extra у helper'а — Record<string, string>; нужна правка подписи helper'а
 const VERSIONS = ['1.1', '1.2'] as const;
 const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const PERSON = G(0xa1);
@@ -31,7 +30,7 @@ const expectedOf = (fields: readonly XmlField[], type?: string) => Object.fromEn
 // ───────────── GetPersonIdentifiers ─────────────
 
 test('GetPersonIdentifiers: Identifier, IdentifierTemp, StockIdentifier и nil-позиция в одном ответе — все поля, $type, PRIVILEGE_MASK ≥ 2^53 точной строкой, пропущенные CODE/NAME без ключей; точные POST обеих версий', async () => {
-  const plain = plainIdentifierFields({ PRIVILEGE_MASK: '9007199254740993', CODE: undefined, NAME: undefined } as Record<string, string | undefined> as Record<string, string>);
+  const plain = plainIdentifierFields({ PRIVILEGE_MASK: '9007199254740993', CODE: undefined, NAME: undefined });
   const temp = identifierFields();
   const stock = identifierFields({ CODE: 'FFFFFFFF', PRIVILEGE_MASK: '-9223372036854775808' });
   const contents = wrap('GetPersonIdentifiersResult', [recordXml('Identifier', plain), recordXml('Identifier', temp, 'IdentifierTemp'), recordXml('Identifier', stock, 'StockIdentifier'), nilElement('Identifier')].join(''));
@@ -80,7 +79,7 @@ test('GetPersonIdentifiers: запись неверной формы (неизв
 // ───────────── GetAllStockIdentifiers ─────────────
 
 test('GetAllStockIdentifiers: 0 / 1 / много записей, PERSON_ID нулевой и ненулевой, nil-позиции, пропущенные CODE и NAME не становятся "", три POST; поля StockIdentifier целиком', async () => {
-  const free = identifierFields({ PERSON_ID: G(0), CODE: undefined, NAME: undefined } as Record<string, string | undefined> as Record<string, string>);
+  const free = identifierFields({ PERSON_ID: G(0), CODE: undefined, NAME: undefined });
   const taken = identifierFields({ CODE: '01020304', PERSON_ID: PERSON });
   const many = Array.from({ length: 40 }, (_, i) => identifierFields({ CODE: `0000${String(i).padStart(4, '0')}`, PERSON_ID: i % 2 === 0 ? G(0) : G(i + 1) }));
   // `as`: элементы таблицы сценариев — кортежи (имя, аргументы…); без приведения литерал выводится как массив массивов (здесь и в таблицах ниже)
@@ -91,7 +90,7 @@ test('GetAllStockIdentifiers: 0 / 1 / много записей, PERSON_ID ну�
     assert.deepEqual(data(frame), [...items.map((fields) => expectedOf(fields)), ...(withNil ? [null] : [])], label);
     assert.deepEqual(bodiesOf(run), s1Posts('1.1', 'GetAllStockIdentifiers', []), `${label}: ровно три POST, без скрытых чтений`);
   }
-  const { frame } = await callOnce({ name: 'GetAllStockIdentifiers', contents: wrap('GetAllStockIdentifiersResult', recordXml('StockIdentifier', identifierFields({ CODE: undefined, NAME: undefined, PERSON_ID: G(0) } as Record<string, string | undefined> as Record<string, string>))) });
+  const { frame } = await callOnce({ name: 'GetAllStockIdentifiers', contents: wrap('GetAllStockIdentifiersResult', recordXml('StockIdentifier', identifierFields({ CODE: undefined, NAME: undefined, PERSON_ID: G(0) }))) });
   assert.equal(Object.hasOwn(data<Rows>(frame)[0], 'CODE') || Object.hasOwn(data<Rows>(frame)[0], 'NAME'), false);
   assert.equal(data<Rows>(frame)[0].PERSON_ID, G(0), 'нулевой GUID — обычное значение (свободный идентификатор)');
 });

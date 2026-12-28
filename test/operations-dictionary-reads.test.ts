@@ -4,7 +4,7 @@ import type { Failure, JsonObject, Present, ToolResult } from '../contracts/kern
 import { ARGS, CASES, DELETED_GUID, GOLDEN, KEY, METHODS, ZERO, assertClean, contentsOf, opOf, payload } from './helpers/dictionary-reads-kit.ts';
 import type { CaseName } from './helpers/dictionary-reads-kit.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, closeReply, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, closeReply, nilElement, openReply, resultOf, rig, runKernel, s1Posts, tag, toolCall, wrap, xmlReply } from './helpers/op-kit.ts';
 import { fault, request } from './helpers/expected-xml.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import { assertKeyAbsent, assertKeyDiagnosticsAbsent } from './helpers/leak-detect.ts';

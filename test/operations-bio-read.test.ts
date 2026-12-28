@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
 import { G, bioArray, bioArrayData, bioData, bioFields, bioXml } from './helpers/bio-kit.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { sampleOperation } from './helpers/wsdl-golden.ts';
 import { schema } from './helpers/wsdl-facts.ts';
 import { serializeFields } from './helpers/expected-xml.ts';
-import { CREDENTIALS, S1_ARGV, XSI, callOnce, recordXml, s1Replies, withServer, wrap } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, XSI, callOnceFrame as callOnce, recordXml, s1Replies, withServer, wrap } from './helpers/op-kit.ts';
 import type { XmlField } from './helpers/op-kit.ts';
 import { assemble, assertContiguous, pageOf, walk } from './helpers/territory-reads-kit.ts';
 import type { PagedFrame } from './helpers/territory-reads-kit.ts';

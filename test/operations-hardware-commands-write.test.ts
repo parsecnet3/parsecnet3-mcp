@@ -11,13 +11,13 @@ import { REVISION } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { DELETE_ORG_UNIT } from './helpers/integ-samples.ts';
-import { CATALOG_FLAG, S1_ARGV, bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, withServer, wrap } from './helpers/op-kit.ts';
+import { CATALOG_FLAG, S1_ARGV, bodiesOf, callOnceFrame as callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, withServer, wrap } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { Warning } from '../contracts/kernel.d.mts';
 
 /** Квитанция BaseResult в `data`; служебный блок выдачи и инструмент листинга — с полями, которые читает тест. */
 type Receipt = { readonly Result: number; readonly ErrorMessage?: string };
-type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string };
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string | undefined };
 type ListedTool = { readonly name: string; readonly annotations: { readonly readOnlyHint: boolean; readonly idempotentHint: boolean; readonly destructiveHint: boolean; readonly openWorldHint: boolean } };
 
 const VERSIONS = ['1.1', '1.2'] as const;

@@ -5,7 +5,7 @@
 // У ошибки инструмента `data` входит в поиск. Справочники называют: значения «могут сохраниться в истории чата и журналах хоста — зависит от хоста».
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, KEYS, bodiesOf, callOnce, closeReply, openReply, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, openReply, rig, stringResult, tag, wrap, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import { escapeText, fault } from './helpers/expected-xml.ts';
 import { assertDiagnosticsAbsent, assertExact, assertValueAbsent, inProcess } from './helpers/leak-needles.ts';

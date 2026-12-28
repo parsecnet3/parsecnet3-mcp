@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Failure, Fragment, Json, Page, ToolResult, Warning } from '../contracts/kernel.d.mts';
 import { CASES, KEY, assertClean, contentsOf, payload } from './helpers/schedule-visitor-reads-kit.ts';
 import type { ListName, Row } from './helpers/schedule-visitor-reads-kit.ts';
-import { S1_ARGV, callOnce, frameBytesOf, s1Replies, withServer } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnceFrame as callOnce, frameBytesOf, s1Replies, withServer } from './helpers/op-kit.ts';
 
 // `as`: фильтр по `item` оставляет случаи-списки (ListName), у них `data` — массив записей.
 const arrays = Object.entries(CASES).filter(([, { item }]) => item) as [ListName, (typeof CASES)[ListName]][];

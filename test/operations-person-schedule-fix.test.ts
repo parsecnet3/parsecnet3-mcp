@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expectedHeaders, fault, serializeFields } from './helpers/expected-xml.ts';
 import { CASES, GOLDEN, KEY, READER, WRITES, assertClean, contentsOf, opOf, payload } from './helpers/person-schedule-fix-kit.ts';
-import { CREDENTIALS, callOnce, closeReply, nilElement, openReply, rig, tag, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, callOnceFrame as callOnce, closeReply, nilElement, openReply, rig, tag, wrap, xmlReply } from './helpers/op-kit.ts';
 import type { Failure, ToolResult, Warning } from '../contracts/kernel.d.mts';
 import type { CaseName } from './helpers/person-schedule-fix-kit.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';

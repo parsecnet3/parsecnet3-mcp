@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DECLARATIONS } from '../src/operations/index.ts';
 import { REGISTRY } from '../src/registry.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel,
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel,
   s1Posts, s1Replies, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request } from './helpers/expected-xml.ts';
 import { assertKeyAbsent, assertValueAbsent } from './helpers/leak-detect.ts';

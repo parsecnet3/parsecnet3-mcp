@@ -4,7 +4,7 @@ import type { Failure, Json, ToolResult, Warning } from '../contracts/kernel.d.m
 import { escapeText } from './helpers/expected-xml.ts';
 import { CASES, KEY, assertClean, contentsOf, payload } from './helpers/schedule-visitor-reads-kit.ts';
 import type { CaseName, Row } from './helpers/schedule-visitor-reads-kit.ts';
-import { CREDENTIALS, callOnce, closeReply, openReply, tag, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, callOnceFrame as callOnce, closeReply, openReply, tag, wrap, xmlReply } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { FixtureRun } from './helpers/integ-run.ts';
 

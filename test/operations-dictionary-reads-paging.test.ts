@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Failure, Fragment, ToolResult } from '../contracts/kernel.d.mts';
 import { ARGS, CASES, KEY, METHODS, assertClean, contentsOf, payload } from './helpers/dictionary-reads-kit.ts';
 import type { CaseName } from './helpers/dictionary-reads-kit.ts';
-import { S1_ARGV, callOnce, frameBytesOf, s1Replies, withServer } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnceFrame as callOnce, frameBytesOf, s1Replies, withServer } from './helpers/op-kit.ts';
 import { assemble, assertContiguous, pageOf, walk } from './helpers/territory-reads-kit.ts';
 
 const COUNT = 503;

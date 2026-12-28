@@ -8,7 +8,7 @@
 // Значения реквизитов доступа (код карты, значение QR) и точные иглы по ним — operations-identifier-write-leak.test.ts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { OPS, STRING_OPS, okReceipt } from './helpers/identifier-write-ops.ts';
 import { REGISTRY } from '../src/registry.ts';
@@ -21,7 +21,7 @@ import type { Failure, JsonObject, Present, SoapVersion, Warning } from '../cont
 
 /** Квитанция StringResult (и её производного) в `data`; `mcp` — служебный блок выдачи (у внутреннего цикла — с `close`). */
 type Receipt = { readonly Result: number; readonly ErrorMessage: string; readonly $type: string; readonly Value: string };
-type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: string };
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: string | undefined };
 
 const receipt = stringResult;
 const FAULT_TEXT = 'SYNTH-FAULT-TEXT';
@@ -265,7 +265,7 @@ test('--max-input-bytes — строка запроса записи ровно 
   const contents = okReceipt(OPS[0]!);
   const exact = await callOnce({ name: 'CreateStockIdentifier', args, contents, argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'CreateStockIdentifier', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'CreateStockIdentifier', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.equal(over.frame, undefined, 'исхода инструмента нет');
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CASES, FIX, KEY, READER, ZERO, assertClean, contentsOf, payload } from './helpers/person-schedule-fix-kit.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, frameBytesOf, nilElement, s1Replies, withServer } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, frameBytesOf, nilElement, s1Replies, withServer } from './helpers/op-kit.ts';
 import type { Failure, ToolResult, Warning } from '../contracts/kernel.d.mts';
 
 /** Страница выдачи (`mcp.page`) в читаемых полях. */

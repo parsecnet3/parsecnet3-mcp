@@ -7,7 +7,7 @@
 //  • ссылка сеанса `sessionRef` (настоящие модули ядра с Post-двойником): один POST с ключом на месте sessionID, чужая и просроченная ссылка — отказ до сети с исходом not_sent.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, stringResult, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';

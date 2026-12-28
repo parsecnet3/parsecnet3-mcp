@@ -4,7 +4,7 @@ import type { Failure, Warning } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import type { FixtureReply } from './helpers/soap-fixture.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, stringResult, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, stringResult, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request } from './helpers/expected-xml.ts';
 import { assertKeyAbsent, assertValueAbsent } from './helpers/leak-detect.ts';
 

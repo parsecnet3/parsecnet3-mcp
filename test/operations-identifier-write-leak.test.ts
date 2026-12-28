@@ -5,7 +5,7 @@
 // Справочники семи операций называют это предупреждением: значение «может сохраниться в истории чата и журналах хоста — зависит от хоста».
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KEYS, bodiesOf, callOnce, closeReply, openReply, resultOf, rig, runKernel, stringResult, tag, toolCall, wrap, xmlReply } from './helpers/op-kit.ts';
+import { KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, openReply, resultOf, rig, runKernel, stringResult, tag, toolCall, wrap, xmlReply } from './helpers/op-kit.ts';
 import { fault } from './helpers/expected-xml.ts';
 import { OPS, QR, STRING_OPS, okReceipt } from './helpers/identifier-write-ops.ts';
 import { REGISTRY } from '../src/registry.ts';
@@ -186,7 +186,7 @@ test('значение QR в ответе: у каждого из сценари
       ['frame_limit (Value длиннее кадра 4096 Б), Result=-1', { responseBudgetTest: true, contents: stringResult(op.name, { result: -1, value: BIG }), argv: ['--max-frame-bytes=4096'] }, { code: 'frame_limit', phase: 'deliver', outcome: 'rejected', posts: 3 }],
     ];
     for (const [label, extra, expect] of scenarios) {
-      const result = await callOnce({ name: op.name, args: op.args, ...extra });
+      const result = await callOnceRaw({ name: op.name, args: op.args, ...extra });
       const text = `${op.name} ${label}`;
       assertExact(text, result, expect);
       // ФАКТИЧЕСКОЕ значение именно этого сценария (полное — у frame_limit и soap_response_limit) И маркер-префикс
@@ -250,7 +250,7 @@ test('значения запроса (код карты, даты qrData): у �
     ];
     for (const [label, extra, expect] of scenarios) {
       const { args: scenarioArgs, ...rest } = extra;
-      const result = await callOnce({ name: op.name, args: scenarioArgs, ...rest });
+      const result = await callOnceRaw({ name: op.name, args: scenarioArgs, ...rest });
       const text = `${op.name} ${label}`;
       assertExact(text, result, expect);
       const code = scenarioArgs.cardCode ?? scenarioArgs.Code;
@@ -313,7 +313,7 @@ test('SetIdentifierPrivileges: сама privilegesMask (длинная деся�
   ];
   for (const [label, extra, expect, secrets] of branches) {
     const { args: callArgs, ...rest } = extra;
-    const result = await callOnce({ name, args: callArgs, ...rest });
+    const result = await callOnceRaw({ name, args: callArgs, ...rest });
     assertExact(`${name} ${label}`, result, expect);
     for (const secret of secrets) assertDiagnosticsAbsent(result, `${name} ${label}`, secret);
   }

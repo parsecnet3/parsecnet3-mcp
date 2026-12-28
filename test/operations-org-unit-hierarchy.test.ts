@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { CREDENTIALS, EXPLICIT_SESSION, XSI, callOnce, closeReply, nilElement, openReply, recordXml, rig, s1Posts, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, XSI, callOnceFrame as callOnce, closeReply, nilElement, openReply, recordXml, rig, s1Posts, wrap, xmlReply } from './helpers/op-kit.ts';
 import { fault, request } from './helpers/expected-xml.ts';
 import type { Failure } from '../contracts/kernel.d.mts';
 import type { CycleFrame } from './helpers/op-cycles.ts';

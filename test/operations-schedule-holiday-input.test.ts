@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SoapVersion } from '../contracts/kernel.d.mts';
-import { bodiesOf, callOnce, stringResult } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, stringResult } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import { L, C, cyclePosts, datesNode, daysNode, holidaysNode, scheduleNode } from './helpers/schedule-xml.ts';
 import type { ScheduleNode } from './helpers/schedule-xml.ts';

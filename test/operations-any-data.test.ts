@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION } from '../src/kernel/revision.ts';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { assemble, assertContiguous, pageOf, walk } from './helpers/territory-reads-kit.ts';
 import type { PagedFrame } from './helpers/territory-reads-kit.ts';
@@ -252,7 +252,7 @@ test('--max-input-bytes — строка запроса ровно в преде
   const line = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: NAME, arguments: args } }), 'utf8');
   const exact = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.equal(over.frame, undefined);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);

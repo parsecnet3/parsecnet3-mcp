@@ -8,20 +8,19 @@ import { bindOperation, WSDL_CODECS } from '../src/operations/bind.ts';
 import { NS } from '../src/operations/declare.ts';
 import { createExecutor } from '../src/kernel/operation.ts';
 import { createSessionEngine } from '../src/kernel/session.ts';
+import { buildInternalOps } from '../src/kernel/bootstrap-internal.ts';
 import { createRefStore } from '../src/kernel/refs.ts';
 import { createPager } from '../src/kernel/pagination.ts';
 import { createAdmission, resolveBudgets } from '../src/kernel/limits.ts';
 import { createRpcFrame } from '../src/kernel/rpc-tools-frame.ts';
 import { validateJson } from '../src/kernel/schema.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
-import type { Operation, RegistryEntry, SessionDeps, SoapVersion } from '../contracts/kernel.d.mts';
+import type { Operation, RegistryEntry, SoapVersion } from '../contracts/kernel.d.mts';
 
 /** Заявка посетителя в форме проводных полей; необязательные поля добавляют сами сценарии. */
 type Req = ReturnType<typeof makeRequest>;
 /** Запись с аудитом: производный тип заявки. */
 type Audited = Req & { $type: string; ISSUER_ID: string; RVISION_DATE: string; REVISOR_ID: string; ACTIVATE_DATE: string; ACTIVATOR_ID: string };
-/** Зависимости сеанса теста: без domain (необязателен по смыслу) и с пустым internalOps (внутренний вход запрещён). */
-type WithoutDomain = Omit<SessionDeps, 'domain' | 'internalOps'> & { readonly internalOps: object };
 /** Карточка в ответе метода: произвольные поля заявки. */
 type Card = Readonly<Record<string, unknown>>;
 
@@ -58,7 +57,7 @@ async function call(op: Operation, request: Req | undefined, card: Card, { small
   const refs = createRefStore({ maxRefs: 2, ttlMs: 120000, now, random });
   const sessionRef = refs.publish(refs.prepare(refs.reserve('session'), randomUUID()));
   let total = 0, target = 0;
-  const session = createSessionEngine({ refs, budgets, now, codecs: WSDL_CODECS, credentials: null, internalOps: {}, internalSession: 'deny',
+  const session = createSessionEngine({ refs, budgets, now, codecs: WSDL_CODECS, credentials: null, domain: undefined, internalOps: buildInternalOps(REGISTRY), internalSession: 'deny',
     bindingFor: o => ({ version, action: o.wsdl.actions[version], requestQName: o.request.name, responseQName: o.response.name }),
     async post(req, meta) {
       total++;
@@ -69,7 +68,7 @@ async function call(op: Operation, request: Req | undefined, card: Card, { small
       afterSend?.();
       return { status: 200, contentType: version === '1.2' ? 'application/soap+xml' : 'text/xml', body: resultBytes(op, card, version) };
     },
-  } as WithoutDomain as SessionDeps);   // `as`: при internalSession 'deny' внутренний вход не используется (internalOps пуст), domain не задан — как и раньше
+  });
   const execute = createExecutor({ session, refs, budgets, admission: createAdmission({ budgets, now }),
     pager: createPager({ maxBytes: 0, ttlMs: 60000, now, random }), credentials: null, credentialReflection: 'exact', serviceMessages: 'hide' });
   const result = await execute(op, request === undefined ? { sessionRef } : { sessionRef, request }, frame);

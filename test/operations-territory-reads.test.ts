@@ -9,7 +9,7 @@ import test from 'node:test';
 import type { JsonObject } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
-import { bodiesOf, callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';
 import {

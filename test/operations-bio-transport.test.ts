@@ -8,7 +8,7 @@
 //  • ссылка сеанса `sessionRef` (настоящие модули ядра с Post-двойником): один POST, чужая и просроченная ссылка — отказ до сети (not_sent у записей).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce, closeReply, frameBytesOf, openReply, rig, s1Replies, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, openReply, rig, s1Replies, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { REGISTRY } from '../src/registry.ts';
 import { G, bioArray, bioFields, bioRequestField } from './helpers/bio-kit.ts';
@@ -254,19 +254,20 @@ const rpcTooLarge = (run: FixtureRun) => run.frames.some((frame) => frame.error?
  * Каждый сценарий называет ТОЧНЫЙ исход: `ok` (успех), либо код ошибки инструмента + исход + число POST, либо `rpc` (ошибка JSON-RPC -32600 БЕЗ результата инструмента) + число POST.
  * Только после этого проверяется отсутствие значения шаблона в диагностике MCP (stderr, ошибки, весь вывод); данные ответа службы к диагностике не относятся.
  */
-function assertExact(label: string, { run, frame }: { run: FixtureRun; frame: CycleFrame }, expect: Expect) {
+function assertExact(label: string, { run, frame }: { run: FixtureRun; frame: CycleFrame | undefined }, expect: Expect) {
+  // `!`: кадр есть, когда сценарий ждёт исход инструмента (не `rpc`); иначе TypeError, как и раньше
   if (expect.rpc) {
     assert.equal(rpcTooLarge(run), true, `${label}: ошибка JSON-RPC -32600 «Message too large»`);
     assert.equal(frame, undefined, `${label}: результата инструмента нет (исхода инструмента нет)`);
   } else if (expect.service) {
-    assert.deepEqual([frame.isError, mcp(frame).outcome], [true, expect.service], `${label}: исход службы`);
+    assert.deepEqual([frame!.isError, mcp(frame!).outcome], [true, expect.service], `${label}: исход службы`);
   } else if (expect.ok) {
-    assert.equal(frame.isError, undefined, `${label}: успех`);
+    assert.equal(frame!.isError, undefined, `${label}: успех`);
   } else {
-    const error = errorOf(frame);
+    const error = errorOf(frame!);
     assert.ok(error !== undefined && Object.hasOwn(error, 'phase') && Object.hasOwn(error, 'outcome'), `${label}: ошибка инструмента обязана нести И phase, И outcome (отсутствие поля ≠ null)`);
     assert.ok(expect.phase !== undefined && Object.hasOwn(expect, 'outcome'), `${label}: ожидание называет phase и outcome (outcome может быть null)`);
-    assert.deepEqual([frame.isError, error.code, error.phase, error.outcome], [true, expect.code, expect.phase, expect.outcome], `${label}: код, фаза, исход`);
+    assert.deepEqual([frame!.isError, error.code, error.phase, error.outcome], [true, expect.code, expect.phase, expect.outcome], `${label}: код, фаза, исход`);
   }
   assert.deepEqual([run.posts.length, run.counters.tcp > 0], [expect.posts, expect.posts > 0], `${label}: число POST`);
 }
@@ -294,7 +295,7 @@ test('шаблон (Add/Save): у КАЖДОГО из 13 сценариев сн
       ['--max-input-bytes (JSON-RPC -32600, исхода инструмента нет)', { args: { bioIdentifier: large }, contents: op.ok, argv: ['--max-input-bytes=1024'] }, { rpc: true, posts: 0 }],
     ];
     for (const [label, extra, expect] of scenarios) {
-      const result = await callOnce({ name: op.name, ...extra });
+      const result = await callOnceRaw({ name: op.name, ...extra });
       const text = `${op.name} ${label}`;
       assertExact(text, result, expect);
       const actual = extra.args.bioIdentifier.BIO_DESCRIPTOR;     // ФАКТИЧЕСКИЙ шаблон именно этого сценария
@@ -352,7 +353,7 @@ test('шаблон (чтения): шаблон присутствует ТОЛ�
       ['неверный base64 в ответе', { contents: bioArray(op.name, [bioFields({ BIO_DESCRIPTOR: `${TEMPLATE_B64}!`, BIO_ID: 'ПРИМЕР-ЗАПИСИ' })]) }, { code: 'xml_invalid', phase: 'method', outcome: null, posts: 3 }],
     ];
     for (const [label, extra, expect] of failures) {
-      const result = await callOnce({ name: op.name, args: op.args, ...extra });
+      const result = await callOnceRaw({ name: op.name, args: op.args, ...extra });
       const text = `${op.name} ${label}`;
       assertExact(text, result, expect);
       absentAll(result.run.stderr, `${text}: stderr`);

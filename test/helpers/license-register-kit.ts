@@ -1,12 +1,12 @@
 // Оснастка тестов квитанции у двух операций license-register (LicenseRegisterServer, LicenseRegisterFeatureObject; S1, security_write; componentKey — обычный аргумент, проектное решение): синтетические маркеры, независимые
 // построители ответов макета и внутрипроцессный движок на НАСТОЯЩИХ модулях ядра с подставным Post (как rig из op-kit.ts, но Post задаёт тест — например, обычный Error без квитанции).
 // Экспорты: LICENSE_REGISTER_OPS, KEY, LONG, SHORT, receiptXml, callLicenseRegister, methodPosts, assertForms, leakForms, unifyNewlines, assertClean, licenseRegisterEngine.
-// Потребляет: op-kit.ts (callOnce, CREDENTIALS, NS, wrap, tag, xmlReply, openReply, closeReply, XSI), expected-xml.ts (escapeText), contract-doubles.ts (fakeFrame, monotonicClock),
+// Потребляет: op-kit.ts (callOnceFrame, CREDENTIALS, NS, wrap, tag, xmlReply, openReply, closeReply, XSI), expected-xml.ts (escapeText), contract-doubles.ts (fakeFrame, monotonicClock),
 // настоящие src/registry.ts, src/kernel/{session,operation,limits,refs,pagination,bootstrap-internal}.ts. Код src/ не копируется: ожидаемая разметка строится независимо. Службы нет, значения синтетические.
 import assert from 'node:assert/strict';
 import { randomFillSync } from 'node:crypto';
 import type { Binding, JsonObject, Operation, RefStore, Request, SoapVersion, ToolResult } from '../../contracts/kernel.d.mts';
-import { CREDENTIALS, XSI, bodiesOf, callOnce, closeReply, openReply, tag, xmlReply } from './op-kit.ts';
+import { CREDENTIALS, XSI, bodiesOf, callOnceFrame, closeReply, openReply, tag, xmlReply } from './op-kit.ts';
 import { escapeText } from './expected-xml.ts';
 import type { FieldEntry } from './expected-xml.ts';
 import { fakeFrame, monotonicClock } from './contract-doubles.ts';
@@ -52,7 +52,7 @@ export function receiptXml(name: string, { result, message, type, value }: { res
 
 /** Один вызов операции license-register через штатный bootstrap и loopback-макет: `componentKey` (по умолчанию LONG; undefined в `args` — пропуск), `contents` — ответ метода. */
 export function callLicenseRegister(op: LicenseOp, { version = '1.1', componentKey = LONG, args, contents, argv = [], replies, responseBudgetTest = false }: { version?: SoapVersion; componentKey?: string | undefined; args?: unknown; contents?: string | undefined; argv?: readonly string[]; replies?: readonly FixtureReply[] | undefined; responseBudgetTest?: boolean } = {}) {
-  return callOnce({ name: op.name, args: args ?? op.args(componentKey), version, contents, argv, key: KEY, responseBudgetTest, ...(replies === undefined ? {} : { replies }) });
+  return callOnceFrame({ name: op.name, args: args ?? op.args(componentKey), version, contents, argv, key: KEY, responseBudgetTest, ...(replies === undefined ? {} : { replies }) });
 }
 /** Тела POST целевого метода (вход и закрытие внутреннего цикла отсеяны по имени метода). */
 export const methodPosts = (run: Parameters<typeof bodiesOf>[0], name: string): string[] => bodiesOf(run).filter((body) => body.includes(`<${name} xmlns=`));

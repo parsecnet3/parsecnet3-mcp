@@ -10,7 +10,7 @@ import test from 'node:test';
 import type { JsonObject, Warning } from '../contracts/kernel.d.mts';
 import { fault } from './helpers/expected-xml.ts';
 import { assertKeyAbsent } from './helpers/leak-detect.ts';
-import { KEYS, S1_ARGV, bodiesOf, callOnce, s1Posts, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
+import { KEYS, S1_ARGV, bodiesOf, callOnceFrame as callOnce, s1Posts, s1Replies, withServer, xmlReply } from './helpers/op-kit.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import type { CycleFrame } from './helpers/op-cycles.ts';

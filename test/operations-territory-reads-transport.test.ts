@@ -7,7 +7,7 @@
 //  • --service-messages=hide на массивах ничего не меняет (поля ErrorMessage у результата нет).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnceFrame as callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import type { FieldEntry } from './helpers/expected-xml.ts';
 import type { CallOnceOptions } from './helpers/op-kit.ts';
