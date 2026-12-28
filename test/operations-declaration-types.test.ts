@@ -542,20 +542,41 @@ test('the transitional cast: the one cast with its marker is accepted while modu
  */
 function declarationsFormProblems(indexSource: string): string[] {
   const file = ts.createSourceFile('index.ts', indexSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const lists = file.statements.flatMap((statement) => ts.isVariableStatement(statement) ? statement.declarationList.declarations.filter((declared) => ts.isIdentifier(declared.name) && declared.name.text === 'DECLARATIONS') : []);
+  const statements = [...file.statements];
+  const statementsOfList = statements.filter((statement): statement is ts.VariableStatement => ts.isVariableStatement(statement) && statement.declarationList.declarations.some((declared) => ts.getNameOfDeclaration(declared)?.getText(file) === 'DECLARATIONS'));
+  const lists = statementsOfList.flatMap((statement) => statement.declarationList.declarations.filter((declared) => ts.isIdentifier(declared.name) && declared.name.text === 'DECLARATIONS'));
   const [list] = lists;
-  if (lists.length !== 1 || list === undefined) return [`${lists.length} declarations of DECLARATIONS instead of one`];
+  const [statement] = statementsOfList;
+  if (lists.length !== 1 || list === undefined || statement === undefined) return [`${lists.length} declarations of DECLARATIONS instead of one`];
+  const problems: string[] = [];
+  // The list is one exported `const` of its own, without a type of its own: an annotation would replace the inferred type that `IndexConforms` compares.
+  if (!(statement.declarationList.flags & ts.NodeFlags.Const) || statement.declarationList.declarations.length !== 1 || statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword) === true || statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) !== true) problems.push('DECLARATIONS is not one `export const` (not `declare`, not `let`, not a list of declarations)');
+  if (list.type !== undefined) problems.push('DECLARATIONS has a type annotation, which replaces the inferred type that IndexConforms compares');
+  // Nothing else may export, re-export or shadow: `export { x as DECLARATIONS }`, `export *`, a local `Object`, a module augmentation.
+  if (statements.some((other) => ts.isExportDeclaration(other) || ts.isExportAssignment(other) || ts.isModuleDeclaration(other))) problems.push('the file has an export declaration, an export assignment or a module declaration besides the list');
+  const imported = new Set<string>();
+  for (const other of statements) {
+    if (!ts.isImportDeclaration(other)) continue;
+    const bindings = other.importClause?.namedBindings;
+    if (other.importClause?.name !== undefined) imported.add(other.importClause.name.text);
+    if (bindings !== undefined && ts.isNamedImports(bindings)) for (const element of bindings.elements) imported.add(element.name.text);
+    if (bindings !== undefined && ts.isNamespaceImport(bindings)) imported.add(bindings.name.text);
+  }
+  if (imported.has('Object')) problems.push('`Object` is imported, so `Object.freeze` is not the built-in one');
+  if (statements.some((other) => !ts.isImportDeclaration(other) && other !== statement)) problems.push('the file holds a statement besides the imports and the list (a local `Object`, a helper or a re-assignment)');
   const call = list.initializer;
-  if (call === undefined || !ts.isCallExpression(call) || call.expression.getText(file) !== 'Object.freeze' || call.arguments.length !== 1) return ['DECLARATIONS is not `Object.freeze(<one argument>)`'];
+  if (call === undefined || !ts.isCallExpression(call) || call.expression.getText(file) !== 'Object.freeze' || call.arguments.length !== 1) return [...problems, 'DECLARATIONS is not `Object.freeze(<one argument>)` (no cast, `satisfies`, `!` or brackets around the call)'];
+  if (call.typeArguments !== undefined) problems.push('`Object.freeze` has an explicit type argument, which widens the type of the list');
   const [argument] = call.arguments;
-  if (argument === undefined || !ts.isAsExpression(argument) || !ts.isTypeReferenceNode(argument.type) || argument.type.typeName.getText(file) !== 'const') return ['the list is not a tuple `[ … ] as const` (a plain array loses the optional fields of the declarations in the type)'];
-  if (!ts.isArrayLiteralExpression(argument.expression)) return ['`as const` is not applied to an array literal'];
-  return argument.expression.elements.some((element) => !ts.isIdentifier(element)) ? ['a member of the list is not a plain imported declaration'] : [];
+  if (argument === undefined || !ts.isAsExpression(argument) || !ts.isTypeReferenceNode(argument.type) || argument.type.typeName.getText(file) !== 'const') return [...problems, 'the list is not a tuple `[ … ] as const` (a plain array loses the optional fields of the declarations in the type)'];
+  if (!ts.isArrayLiteralExpression(argument.expression)) return [...problems, '`as const` is not applied to an array literal'];
+  if (argument.expression.elements.some((element) => !ts.isIdentifier(element) || !imported.has(element.text))) problems.push('a member of the list is not a plain imported declaration');
+  return problems;
 }
 
 test('the list of the declarations in index.ts is a tuple `as const`, so IndexConforms compares every declaration, not a reduced union', () => {
   assert.deepEqual(declarationsFormProblems(readFileSync(join(OPERATIONS, 'index.ts'), 'utf8')), []);
-  const list = (tail: string): string => `import { declaration as A } from './A.ts';\nimport { declaration as B } from './B.ts';\nexport const DECLARATIONS = ${tail};\n`;
+  const list = (tail: string, head = 'export const DECLARATIONS', before = '', after = ''): string => `import { declaration as A } from './A.ts';\nimport { declaration as B } from './B.ts';\n${before}${head} = ${tail};\n${after}`;
   assert.deepEqual(declarationsFormProblems(list('Object.freeze([A, B] as const)')), []);
   const refused: Record<string, [string, RegExp]> = {
     'a plain array': [list('Object.freeze([A, B])'), /not a tuple/],
@@ -564,6 +585,23 @@ test('the list of the declarations in index.ts is a tuple `as const`, so IndexCo
     'without freeze': [list('[A, B] as const'), /not `Object\.freeze/],
     'a cast of a variable, not a literal': [list('Object.freeze(ALL as const)'), /not applied to an array literal/],
     'a computed member': [list('Object.freeze([A, ...B] as const)'), /not a plain imported/],
+    // The forms that widen the type of the list while the tuple stays: the mutation of a wrong `check` or `warnings` then passes `IndexConforms` again.
+    'a type annotation of the constant': [list('Object.freeze([A, B] as const)', 'export const DECLARATIONS: readonly Declaration[]'), /type annotation/],
+    'an explicit type argument of freeze': [list('Object.freeze<readonly Declaration[]>([A, B] as const)'), /explicit type argument/],
+    // The other cheap ways around the form.
+    'a cast of the whole call': [list('Object.freeze([A, B] as const) as readonly Declaration[]'), /not `Object\.freeze/],
+    'a satisfies of the whole call': [list('Object.freeze([A, B] as const) satisfies readonly Declaration[]'), /not `Object\.freeze/],
+    'a non-null of the whole call': [list('Object.freeze([A, B] as const)!'), /not `Object\.freeze/],
+    'brackets around the call': [list('(Object.freeze([A, B] as const))'), /not `Object\.freeze/],
+    'a let': [list('Object.freeze([A, B] as const)', 'export let DECLARATIONS'), /not one `export const`/],
+    'not exported': [list('Object.freeze([A, B] as const)', 'const DECLARATIONS'), /not one `export const`/],
+    'a re-export of another list': [list('Object.freeze([A, B] as const)', 'const DECLARATIONS', '', 'export { DECLARATIONS as default };\n'), /export declaration/],
+    'a re-export under the name': [list('Object.freeze([A, B] as const)', 'const OTHER', '', 'export { OTHER as DECLARATIONS };\n'), /instead of one/],
+    'a star re-export': [list('Object.freeze([A, B] as const)', 'export const DECLARATIONS', '', "export * from './Other.ts';\n"), /export declaration/],
+    'a local Object': [list('Object.freeze([A, B] as const)', 'export const DECLARATIONS', 'const Object = { freeze: <T>(value: T): unknown => value };\n'), /besides the imports/],
+    'an imported Object': [`import { Object } from './Fake.ts';\n${list('Object.freeze([A, B] as const)')}`, /`Object` is imported/],
+    'a local value as a member': [list('Object.freeze([A, C] as const)', 'export const DECLARATIONS', 'const C = { name: 1 };\n'), /besides the imports/],
+    'a member that is not imported': [list('Object.freeze([A, C] as const)'), /not a plain imported/],
   };
   for (const [name, [text, expected]] of Object.entries(refused)) {
     const problems = declarationsFormProblems(text);
