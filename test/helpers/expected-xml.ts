@@ -63,7 +63,7 @@ export function envelope({ version = '1.1', body, header, prefix = 's' }: { vers
   return `<?xml version="1.0" encoding="utf-8"?><${p}:Envelope xmlns:${p}="${ENVELOPE_NS[version]}">${header ? `<${p}:Header>${header}</${p}:Header>` : ''}<${p}:Body>${body}</${p}:Body></${p}:Envelope>`;
 }
 /** Ожидаемое тело запроса операции: `<Метод xmlns="ns">поля</Метод>`; поле без содержимого — самозакрывающееся. */
-export function request({ version = '1.1', method, fields = [], ns = NS, header, prefix }: { version?: SoapVersion; method: string; fields?: readonly FieldEntry[]; ns?: string; header?: string | undefined; prefix?: string | undefined }): string {
+export function request({ version = '1.1', method, fields = [], ns = NS, header, prefix }: { version?: SoapVersion; method: string; fields?: readonly FieldEntry[] | undefined; ns?: string; header?: string | undefined; prefix?: string | undefined }): string {
   const inner = fields.map(field).join('');
   const open = `<${method} xmlns="${escapeAttr(ns)}"`;
   return envelope({ version, header, prefix, body: inner === '' ? `${open}/>` : `${open}>${inner}</${method}>` });

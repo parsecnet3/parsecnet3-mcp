@@ -16,11 +16,12 @@ import { withSoapFixture } from '../../test/helpers/soap-fixture.ts';
 import type { FixtureOptions, FixturePost } from '../../test/helpers/soap-fixture.ts';
 import { assertNoAttemptsBeforeCall, call, listAllTools, runKernelStdio, SERVER_FILE } from './kernel-stdio.ts';
 import type { ParsedResult, WireTool } from './kernel-stdio.ts';
+import type { CycleFrame } from '../../test/helpers/op-cycles.ts';
 
 /** Вызов инструмента: `arguments` передаются как есть (null — тоже), без `id` берётся 100 + номер. */
 export type ExerciseCall = { arguments?: unknown; id?: number };
 /** Ожидание к кадру ответа: образец для deepEqual с `result` либо проверочная функция. */
-export type FrameExpectation = ((result: ParsedResult | undefined) => void) | { readonly [key: string]: unknown };
+export type FrameExpectation = ((result: CycleFrame) => void) | { readonly [key: string]: unknown };
 /** Параметры сквозного прогона (см. шапку файла). */
 export type ExerciseOptions = {
   op: { name: string }; argv?: readonly string[]; calls: readonly ExerciseCall[]; expectedPosts?: readonly (Buffer | string)[] | ((posts: FixturePost[]) => void) | undefined;
@@ -64,7 +65,10 @@ export async function exerciseOperation({ op, argv = [], calls, expectedPosts, e
   }
   if (expectedFrames !== undefined) {
     assert.equal(result.frames.length, expectedFrames.length, 'число кадров');
-    for (const [i, want] of expectedFrames.entries()) { if (typeof want === 'function') want(result.frames[i]); else assert.deepEqual(result.frames[i], want); }
+    for (const [i, want] of expectedFrames.entries()) {
+      if (typeof want === 'function') want(result.frames[i] as CycleFrame);   // `as`: проверочная функция читает кадр успешного `tools/call` (форма результата ядра); `result` в кадре есть
+      else assert.deepEqual(result.frames[i], want);
+    }
   }
-  return { frames: result.frames, ids: result.ids, posts, counters, exit: result.exit, list: result.seen.list };
+  return { frames: result.frames, ids: result.ids, posts, counters, exit: result.exit, list: result.seen.list! };   // `!`: список записан в exchange до вызовов (иначе прогон уже упал бы)
 }
