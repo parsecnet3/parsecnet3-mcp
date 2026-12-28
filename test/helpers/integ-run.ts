@@ -29,11 +29,16 @@ export const toolCall = (id: number, name: string, args: unknown = {}) => rpc(id
 /** Параметры внутрипроцессного запуска: настройки, сообщения после handshake, макет SOAP, реестр и редакция подстановки. */
 export type RunKernelOptions = {
   argv: readonly string[]; messages?: readonly RpcRequest[]; fixture?: FixtureOptions | undefined; registry?: Registry | undefined; revision?: Revision | undefined; env?: StartEnv;
-  output?: PassThrough | undefined; input?: PassThrough | undefined; withEndpoint?: boolean; responseBudgetTest?: boolean;
+  output?: PassThrough | undefined; input?: PassThrough | undefined; withEndpoint?: boolean; responseBudgetTest?: boolean | undefined;
 };
 /** Итог запуска: код выхода, stdout/stderr и разобранные кадры; с макетом — ещё принятые POST и счётчики. */
 export type KernelRun = { code: number; stdout: string; stderr: string; frames: RpcMessage[]; posts?: FixturePost[]; counters?: FixtureCounters };
 
+/** Итог запуска с макетом: принятые POST и счётчики есть всегда. */
+export type FixtureRun = KernelRun & { posts: FixturePost[]; counters: FixtureCounters };
+
+export function runKernel(options: RunKernelOptions & { fixture: FixtureOptions }): Promise<FixtureRun>;
+export function runKernel(options: RunKernelOptions): Promise<KernelRun>;
 export async function runKernel({ argv, messages = [], fixture, registry, revision, env = {}, output, input, withEndpoint = true, responseBudgetTest = false }: RunKernelOptions): Promise<KernelRun> {
   if (responseBudgetTest && (!messages.some(({ method }) => method === 'tools/call') || messages.some(({ method }) => method === 'tools/list'))) {
     throw new TypeError('responseBudgetTest предназначен только для сценария tools/call без tools/list');

@@ -7,10 +7,17 @@
 //  • --service-messages=hide на массивах ничего не меняет (поля ErrorMessage у результата нет).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, openReply, rig, xmlReply } from './helpers/op-kit.ts';
 import { fault, request as xmlRequest } from './helpers/expected-xml.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CallOnceOptions } from './helpers/op-kit.ts';
+import type { FixtureRun } from './helpers/integ-run.ts';
+import type { FixtureReply } from './helpers/soap-fixture.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { Json, JsonObject, SoapVersion } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { G, NAMES, OPERATIONS, hierarchyReply, replyFor, statesReply, subGroupsReply, subItemsReply, syntheticSpecs } from './helpers/territory-reads-kit.ts';
+import type { OperationName } from './helpers/territory-reads-kit.ts';
 
 const FAULT_TEXT = 'SYNTH-FAULT-TEXT';
 /** Типичный успешный ответ каждой операции: одна запись с маркерами. */
@@ -21,18 +28,26 @@ const OK = Object.freeze({
   GetSubAccessGroups: subGroupsReply([{ SubGroupID: G(0x61), ScheduleID: G(0x62), Territories: [G(0x63)] }]),
   GetHardwareState: statesReply([{ TerritoryID: G(0x64), State: '4097' }]),
 });
-const OPS = NAMES.map((name) => ({ ...OPERATIONS[name], ok: OK[name] }));
-const methodPosts = (run, name) => bodiesOf(run).filter((body) => body.includes(`<${name} xmlns=`));
-const errorOf = (frame) => frame.structuredContent.error;
-const mcp = (frame) => frame.structuredContent.mcp;
-const typeOf = (version) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
-const entryOf = (name) => REGISTRY.find((item) => item.name === name).operation;
+// Кадр с полями `mcp.dataState` и `mcp.close` (у `CycleFrame` их нет).
+type Frame = Omit<CycleFrame, 'structuredContent'> & { readonly structuredContent: CycleFrame['structuredContent'] & { readonly mcp?: { readonly dataState?: string | undefined; readonly close?: string | undefined } } };
+type Op = { readonly name: OperationName; readonly args: JsonObject; readonly fields: readonly FieldEntry[]; readonly ok: string };
+type TextOp = { readonly name: OperationName; readonly reply: (NAME: string) => string; readonly text: (data: Json | undefined) => string };
+type GuidOp = { readonly name: OperationName; readonly variants: Readonly<Record<string, (v: string) => string>> };
+type TextRows = readonly [{ readonly NAME: string }];
+// `as`: ключ `name` — имя одной из четырёх операций (OPERATIONS[name].name); форма data текстовых операций — массив записей с NAME.
+const OPS = NAMES.map((name) => ({ ...OPERATIONS[name], ok: OK[name] }) as Op);
+const methodPosts = (run: FixtureRun, name: string) => bodiesOf(run).filter((body) => body.includes(`<${name} xmlns=`));
+// `!`: `error`/`mcp` проверяемого кадра и операция штатного реестра есть по замыслу теста; иначе TypeError, как и раньше.
+const errorOf = (frame: Frame) => frame.structuredContent.error!;
+const mcp = (frame: Frame) => frame.structuredContent.mcp!;
+const typeOf = (version: SoapVersion) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
+const entryOf = (name: string) => REGISTRY.find((item) => item.name === name)!.operation!;
 
 // ───────────── ─────────────
 
-for (const version of ['1.1', '1.2']) {
+for (const version of ['1.1', '1.2'] as const) {
   test(`SOAP ${version}: Fault метода (HTTP 500), HTTP 503 без Fault, обрыв после отправки — soap_fault / http_status / transport_failed, исход чтения null, закрытие выполнено, метод отправлен один раз, текст Fault и ключ не выдаются`, async () => {
-    const cases = [
+    const cases: readonly (readonly [reply: FixtureReply, code: string])[] = [
       [{ status: 500, body: fault({ version, text: FAULT_TEXT }), contentType: typeOf(version) }, 'soap_fault'],
       [{ status: 503, body: 'недоступно SYNTH-503', contentType: 'text/plain' }, 'http_status'],
       [{ destroy: true }, 'transport_failed'],
@@ -92,23 +107,23 @@ test('неподтверждённое закрытие (Fault на CloseSession
 
 /** Ключ сеанса со строчными буквами a–f: проверка регистра осмысленна (в ключе макета по умолчанию букв нет). */
 const KEY = 'abcdef12-abcd-4abc-8abc-abcdef123456';
-const callWithKey = (options) => callOnce({ key: KEY, ...options });
+const callWithKey = (options: CallOnceOptions) => callOnce({ key: KEY, ...options });
 const SECRETS = [KEY, CREDENTIALS.password, CREDENTIALS.username];
-const assertNoSecrets = (run, secrets, text) => {
-  for (const secret of secrets) for (const [stream, out] of [['stdout', run.stdout], ['stderr', run.stderr]]) assert.ok(!out.toLowerCase().includes(secret.toLowerCase()), `${text}: ${stream} содержит секрет`);
+const assertNoSecrets = (run: FixtureRun, secrets: readonly string[], text: string) => {
+  for (const secret of secrets) for (const [stream, out] of [['stdout', run.stdout], ['stderr', run.stderr]] as const) assert.ok(!out.toLowerCase().includes(secret.toLowerCase()), `${text}: ${stream} содержит секрет`);
 };
 /** Точный исход отказа выдачи ДО поиска маркеров: код unsafe_output, фаза, исход чтения null, три POST, данных нет. */
-const assertRejectedOutput = (result, text) => {
+const assertRejectedOutput = (result: { run: FixtureRun; frame: Frame }, text: string) => {
   const { run, frame } = result;
   assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, errorOf(frame).closeState, 'data' in frame.structuredContent, run.posts.length], [true, 'unsafe_output', null, 'closed', false, 3], text);
 };
 /** Операции с СТРОКОВЫМИ полями записи (территории): значение подставляется в NAME. */
-const WITH_TEXT = [
-  { name: 'GetTerritoriesHierarhy', reply: (NAME) => hierarchyReply([['component', { NAME }]]), text: (data) => data[0].NAME },
-  { name: 'GetTerritorySubItems', reply: (NAME) => subItemsReply([['territory', { NAME }]]), text: (data) => data[0].NAME },
+const WITH_TEXT: readonly TextOp[] = [
+  { name: 'GetTerritoriesHierarhy', reply: (NAME) => hierarchyReply([['component', { NAME }]]), text: (data) => (data as TextRows)[0].NAME },
+  { name: 'GetTerritorySubItems', reply: (NAME) => subItemsReply([['territory', { NAME }]]), text: (data) => (data as TextRows)[0].NAME },
 ];
 /** Операции только с GUID-полями: подставляется ключ (имя и пароль — не GUID: xml_invalid). */
-const WITH_GUID = [
+const WITH_GUID: readonly GuidOp[] = [
   { name: 'GetSubAccessGroups', variants: { SubGroupID: (v) => subGroupsReply([{ SubGroupID: v }]), ScheduleID: (v) => subGroupsReply([{ ScheduleID: v }]), Territories: (v) => subGroupsReply([{ Territories: [G(1), v] }]) } },
   { name: 'GetHardwareState', variants: { TerritoryID: (v) => statesReply([{ TerritoryID: v }]) } },
 ];
@@ -178,7 +193,7 @@ test('значения топологии и оборудования (NAME, DES
     assert.equal(success.run.stderr.includes(MARK) || success.run.stderr.includes(G(0x63)) || success.run.stderr.includes(G(0x64)), false, `${op.name}: stderr при успехе`);
     const bigger = replyFor(op.name, syntheticSpecs(op.name, 30, (i) => (i === 0 ? { NAME: `${MARK}-0` } : {})));
     assert.ok(Buffer.byteLength(xmlReply(op.name, bigger).body, 'utf8') > 1024, `${op.name}: ответ для проверки предела больше 1024 Б`);
-    const failures = [
+    const failures: readonly (readonly [label: string, extra: Omit<CallOnceOptions, 'name' | 'args'>, code: string])[] = [
       ['xml_invalid', { contents: op.ok.replace('</', '<ЛИШНИЙ>1</ЛИШНИЙ></') }, 'xml_invalid'],
       ['soap_response_limit', { contents: bigger, argv: ['--max-soap-response=1024'] }, 'soap_response_limit'],
       ['soap_fault', { replies: [openReply('1.1'), { status: 500, body: fault({ text: FAULT_TEXT }), contentType: typeOf('1.1') }, closeReply('1.1')] }, 'soap_fault'],
@@ -197,17 +212,18 @@ test('значения топологии и оборудования (NAME, DES
 
 // ───────────── ссылка сеанса: один POST ─────────────
 
-const frameOf = (result) => result.structuredContent;
-for (const version of ['1.1', '1.2']) {
+// Ветви (успех, отказ) взаимоисключающи: `mcp` и `error` необязательны и читаются через `!` там, где сценарий ожидает ветвь.
+const frameOf = (result: Frame) => result.structuredContent;
+for (const version of ['1.1', '1.2'] as const) {
   test(`SOAP ${version}: sessionRef — ровно один POST метода с ключом сеанса на месте sessionID, внутренний вход и закрытие не вызываются, ключ в выдаче нет; четыре операции`, async () => {
     for (const { name, args, fields, ok } of OPS) {
       const kit = rig({ version, replies: [xmlReply(name, ok, version)] });
       const result = await kit.run(entryOf(name), { ...args, sessionRef: kit.openRef() });
       assert.equal(result.isError, undefined, name);
       assert.equal(kit.calls.length, 1, `${name}: один POST`);
-      assert.equal(new TextDecoder().decode(kit.calls[0].request.body), xmlRequest({ version, method: name, fields: [['sessionID', EXPLICIT_SESSION], ...fields] }), `${name}: тело`);
+      assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), xmlRequest({ version, method: name, fields: [['sessionID', EXPLICIT_SESSION], ...fields] }), `${name}: тело`);
       assert.deepEqual(kit.calls.map((call) => call.options.phase), ['method']);
-      assert.equal(frameOf(result).mcp.close, undefined, 'внутреннего цикла не было — поля close нет');
+      assert.equal(frameOf(result).mcp!.close, undefined, 'внутреннего цикла не было — поля close нет');
       assert.ok(!JSON.stringify(result).includes(EXPLICIT_SESSION), 'ключ сеанса не выдаётся');
     }
   });
@@ -221,7 +237,7 @@ test('sessionRef: ключ сеанса ссылки в данных ответ�
   for (const { name, args } of OPS) {
     const kit = rig({ replies: [xmlReply(name, replies[name])] });
     const result = await kit.run(entryOf(name), { ...args, sessionRef: kit.openRef() });
-    assert.deepEqual([result.isError, frameOf(result).error.code, 'data' in frameOf(result), kit.calls.length], [true, 'unsafe_output', false, 1], name);
+    assert.deepEqual([result.isError, frameOf(result).error!.code, 'data' in frameOf(result), kit.calls.length], [true, 'unsafe_output', false, 1], name);
     assert.ok(!JSON.stringify(result).toLowerCase().includes(EXPLICIT_SESSION), name);
   }
 });
@@ -229,12 +245,12 @@ test('sessionRef: ключ сеанса ссылки в данных ответ�
 test('sessionRef: без результата — Absent, Fault — soap_fault (исход чтения null) после ровно одного POST; повторов нет; ключ и текст Fault в выдаче нет', async () => {
   for (const { name, args } of OPS) {
     const silent = rig({ replies: [xmlReply(name, '')] });
-    const absent = await silent.run(entryOf(name), { ...args, sessionRef: silent.openRef() });
-    assert.deepEqual([absent.isError, absent.structuredContent.mcp.dataState], [undefined, 'absent'], name);
+    const absent: Frame = await silent.run(entryOf(name), { ...args, sessionRef: silent.openRef() });
+    assert.deepEqual([absent.isError, absent.structuredContent.mcp!.dataState], [undefined, 'absent'], name);
     assert.equal(silent.calls.length, 1, name);
     const broken = rig({ replies: [{ status: 500, body: fault({ text: FAULT_TEXT }), contentType: 'text/xml; charset=utf-8' }] });
-    const failed = await broken.run(entryOf(name), { ...args, sessionRef: broken.openRef() });
-    assert.deepEqual([failed.isError, failed.structuredContent.error.code, failed.structuredContent.error.outcome, broken.calls.length], [true, 'soap_fault', null, 1], name);
+    const failed: Frame = await broken.run(entryOf(name), { ...args, sessionRef: broken.openRef() });
+    assert.deepEqual([failed.isError, failed.structuredContent.error!.code, failed.structuredContent.error!.outcome, broken.calls.length], [true, 'soap_fault', null, 1], name);
     assert.ok(!JSON.stringify(failed).includes(FAULT_TEXT) && !JSON.stringify(failed).includes(EXPLICIT_SESSION), name);
   }
 });
@@ -244,15 +260,15 @@ test('sessionRef: чужая и просроченная ссылка — ref_in
     const entry = entryOf(name);
     const kit = rig({ replies: [xmlReply(name, '')] });
     const foreign = await kit.run(entry, { ...args, sessionRef: 'ref_чужая' });
-    assert.deepEqual([foreign.isError, frameOf(foreign).error.code, frameOf(foreign).error.outcome, frameOf(foreign).error.closeState], [true, 'ref_invalid', null, 'not_attempted'], name);
+    assert.deepEqual([foreign.isError, frameOf(foreign).error!.code, frameOf(foreign).error!.outcome, frameOf(foreign).error!.closeState], [true, 'ref_invalid', null, 'not_attempted'], name);
     const live = kit.openRef();
     kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
     const expired = await kit.run(entry, { ...args, sessionRef: live });
-    assert.deepEqual([frameOf(expired).error.code, frameOf(expired).error.outcome], ['ref_expired', null], name);
+    assert.deepEqual([frameOf(expired).error!.code, frameOf(expired).error!.outcome], ['ref_expired', null], name);
     assert.equal(kit.calls.length, 0, `${name}: ни одного POST (в том числе внутреннего входа)`);
     const denied = rig({ internalSession: 'deny', replies: [] });
     const refused = await denied.run(entry, args);
-    assert.deepEqual([frameOf(refused).error.code, frameOf(refused).error.outcome, denied.calls.length], ['internal_session_denied', null, 0], name);
+    assert.deepEqual([frameOf(refused).error!.code, frameOf(refused).error!.outcome, denied.calls.length], ['internal_session_denied', null, 0], name);
   }
 });
 
@@ -275,10 +291,10 @@ test('GetHardwareState: длинный territoryIDs выше пределов �
   const limit = await callOnce({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-soap-request=1024'] });
   const error = errorOf(limit.frame);
   assert.deepEqual([limit.frame.isError, error.code, error.phase, error.outcome, limit.run.posts.length, limit.run.counters.tcp], [true, 'soap_request_limit', 'validate', null, 0, 0], 'граница запроса пересечена по-настоящему');
-  const input = await callOnce({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-input-bytes=1024'] });
+  const input = await callOnceRaw({ name, args: { territoryIDs: ids }, contents: OK[name], argv: ['--max-input-bytes=1024'] });
   assert.equal(input.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true, 'ошибка JSON-RPC -32600');
   assert.deepEqual([input.frame, input.run.posts.length, input.run.counters.tcp], [undefined, 0, 0], 'результата инструмента нет, сети нет');
-  for (const result of [limit, input]) for (const id of [ids[0], ids.at(-1)]) {
+  for (const result of [limit, input]) for (const id of [ids[0]!, ids.at(-1)!]) {   // `!`: во входе 100 идентификаторов
     assert.ok(!result.run.stderr.includes(id), 'GUID запроса в stderr не пишется');
     assert.ok(!JSON.stringify(result.frame ?? null).includes(id) && !JSON.stringify(result.run.frames.filter((frame) => frame.error !== undefined)).includes(id), 'GUID запроса в ошибках не отражается');
   }

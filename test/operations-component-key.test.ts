@@ -14,30 +14,45 @@ import { declaration as registerServer } from '../src/operations/LicenseRegister
 import { declaration as registerFeature } from '../src/operations/LicenseRegisterFeatureObject.ts';
 import { declaration as getComponent } from '../src/operations/LicenseGetComponent.ts';
 import { declaration as getComponentInfo } from '../src/operations/LicenseGetComponentInfo.ts';
-import { CREDENTIALS, S1_ARGV, callOnce, stringResult, withServer } from './helpers/op-kit.ts';
+import { CREDENTIALS, S1_ARGV, callOnceFrame as callOnce, stringResult, withServer } from './helpers/op-kit.ts';
 import { request as xmlRequest } from './helpers/expected-xml.ts';
 import { KEY, LONG, SHORT, LICENSE_REGISTER_OPS, methodPosts, receiptXml } from './helpers/license-register-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { JsonObject, SoapVersion } from '../contracts/kernel.d.mts';
 
-const VERSIONS = ['1.1', '1.2'];
-const opOf = (name) => REGISTRY.find((entry) => entry.name === name).operation;
-const sc = (frame) => frame.structuredContent;
+/** Ответ метода для разметки: код, служебное сообщение и Value. */
+type Reply = { readonly result: number; readonly message?: string | undefined; readonly value?: string | undefined };
+/** Единый вид четырёх операций: аргументы, поля запроса после sessionID и ответ метода. */
+type Op = { readonly name: string; readonly args: (componentKey?: string) => JsonObject; readonly fields: (componentKey?: string) => FieldEntry[]; readonly reply: (reply: Reply) => string };
+/** Параметры вызова сценария: версия SOAP, значение componentKey, ответ и дополнительные флаги. */
+type CallOptions = { readonly version: SoapVersion; readonly componentKey?: string | undefined; readonly reply: Reply; readonly argv?: readonly string[] };
+/** Выдача ответа метода: ветви (успех, отказ службы, отказ ядра) взаимоисключающи, поэтому `data` (квитанция StringResult/BaseResult), `mcp` и `error` необязательны; ветвь сужается при чтении. */
+type Sc = Omit<CycleFrame['structuredContent'], 'data'> & { readonly data?: { readonly Result: number; readonly Value?: string } };
+/** Описание инструмента в tools/list: поля, которые читает проверка. */
+type ToolInfo = { readonly name: string; readonly description: string };
+
+const VERSIONS = ['1.1', '1.2'] as const;
+const opOf = (name: string) => REGISTRY.find((entry) => entry.name === name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть operation
+// `as`: у ответа метода data — квитанция (при отказе ядра её нет), mcp — служебные сведения; ветви читаются поимённо
+const sc = (frame: CycleFrame) => frame.structuredContent as Sc;
 const CLOSED = Object.freeze({ close: 'closed' });
 const SAFE_TEXT = 'Нет прав на операцию';
 
 /** Две записи (оснастка license-register) и два чтения: единый вид — аргументы, поля запроса после sessionID и ответ метода. */
-const READS = ['LicenseGetComponent', 'LicenseGetComponentInfo'].map((name) => Object.freeze({
+const READS = ['LicenseGetComponent', 'LicenseGetComponentInfo'].map((name): Op => Object.freeze({
   name,
-  args: (componentKey) => (componentKey === undefined ? {} : { componentKey }),
-  fields: (componentKey) => (componentKey === undefined ? [] : [['componentKey', componentKey]]),
-  reply: ({ result, message, value }) => stringResult(name, { result, message, value }),
+  args: (componentKey?: string): JsonObject => (componentKey === undefined ? {} : { componentKey }),
+  fields: (componentKey?: string): FieldEntry[] => (componentKey === undefined ? [] : [['componentKey', componentKey]]),
+  reply: ({ result, message, value }: Reply) => stringResult(name, { result, message, value }),
 }));
-const WRITES = LICENSE_REGISTER_OPS.map((op) => Object.freeze({
+const WRITES = LICENSE_REGISTER_OPS.map((op): Op => Object.freeze({
   ...op,
-  reply: ({ result, message, value }) => receiptXml(op.name, { result, message, ...(value === undefined ? {} : { type: 'StringResult', value }) }),
+  reply: ({ result, message, value }: Reply) => receiptXml(op.name, { result, message, ...(value === undefined ? {} : { type: 'StringResult', value }) }),
 }));
 const ALL = [...WRITES, ...READS];
 
-const call = (op, { version, componentKey, reply, argv = [] }) => callOnce({ name: op.name, args: op.args(componentKey), version, contents: op.reply(reply), argv, key: KEY });
+const call = (op: Op, { version, componentKey, reply, argv = [] }: CallOptions) => callOnce({ name: op.name, args: op.args(componentKey), version, contents: op.reply(reply), argv, key: KEY });
 
 for (const version of VERSIONS) {
   for (const op of ALL) {
@@ -52,7 +67,7 @@ for (const version of VERSIONS) {
     });
 
     test(`componentKey (б) ${op.name}, SOAP ${version}: ключ в ErrorMessage выдаётся без отказа — show оставляет текст, hide убирает без предупреждения; предупреждений об опускании нет`, async () => {
-      for (const [componentKey, message] of [[LONG, `(${LONG.toUpperCase()})`], [LONG, `x${LONG.toLowerCase()}y`], [SHORT, SHORT], [SHORT, `(${SHORT})`], ['17', '17']]) {
+      for (const [componentKey, message] of [[LONG, `(${LONG.toUpperCase()})`], [LONG, `x${LONG.toLowerCase()}y`], [SHORT, SHORT], [SHORT, `(${SHORT})`], ['17', '17']] as const) {
         for (const result of [17, 0]) {
           const where = `${op.name} ${version} Result=${result} ключ ${[...componentKey].length} точек`;
           const shown = await call(op, { version, componentKey, reply: { result, message }, argv: ['--service-messages=show'] });
@@ -65,36 +80,37 @@ for (const version of VERSIONS) {
     });
 
     test(`componentKey (б) ${op.name}, SOAP ${version}: ключ в данных (Value) выдаётся без отказа — unsafe_output не возникает; Result=17 при ключе «17» — обычный подтверждённый отказ`, async () => {
-      for (const [componentKey, value] of [[LONG, LONG], [LONG, `(${LONG.toUpperCase()})`], [SHORT, SHORT.toLowerCase()], [SHORT, `(${SHORT})`]]) {
-        for (const [result, isError, mcp] of [[0, undefined, CLOSED], [17, true, { ...CLOSED, outcome: 'rejected' }]]) {
+      for (const [componentKey, value] of [[LONG, LONG], [LONG, `(${LONG.toUpperCase()})`], [SHORT, SHORT.toLowerCase()], [SHORT, `(${SHORT})`]] as const) {
+        for (const [result, isError, mcp] of [[0, undefined, CLOSED], [17, true, { ...CLOSED, outcome: 'rejected' }]] as const) {
           const where = `${op.name} ${version} Result=${result} Value ${[...value].length} точек`;
           const { run, frame } = await call(op, { version, componentKey, reply: { result, value } });
           assert.equal(run.code, 0, run.stderr);
           assert.ok(!('error' in sc(frame)), `${where}: ошибки выдачи нет`);
-          assert.deepEqual([frame.isError, sc(frame).data.Result, sc(frame).data.Value, sc(frame).mcp], [isError, result, value, mcp], where);
+          assert.deepEqual([frame.isError, sc(frame).data!.Result, sc(frame).data!.Value, sc(frame).mcp], [isError, result, value, mcp], where);
           assert.deepEqual(JSON.parse(frame.content[0].text), sc(frame), `${where}: формы совпадают`);
         }
       }
       // Короткий ключ «17» и код ответа 17: совпадение числа — не повод отказа.
       const same = await call(op, { version, componentKey: '17', reply: { result: 17 } });
-      assert.deepEqual([same.frame.isError, sc(same.frame).data, sc(same.frame).mcp.outcome, 'error' in sc(same.frame)], [true, { Result: 17 }, 'rejected', false], `${op.name}: Result=17, ключ «17»`);
+      assert.deepEqual([same.frame.isError, sc(same.frame).data, sc(same.frame).mcp!.outcome, 'error' in sc(same.frame)], [true, { Result: 17 }, 'rejected', false], `${op.name}: Result=17, ключ «17»`);
       const ok17 = await call(op, { version, componentKey: '17', reply: { result: 0, value: '17' } });
-      assert.deepEqual([ok17.frame.isError, sc(ok17.frame).data.Value, 'error' in sc(ok17.frame)], [undefined, '17', false], `${op.name}: Value «17» при ключе «17»`);
+      assert.deepEqual([ok17.frame.isError, sc(ok17.frame).data!.Value, 'error' in sc(ok17.frame)], [undefined, '17', false], `${op.name}: Value «17» при ключе «17»`);
     });
 
     test(`componentKey (б) ${op.name}, SOAP ${version}: общие правила сохранены — лимит служебного сообщения опускает текст с предупреждением, реквизиты оператора по-прежнему защищены`, async () => {
       // Общий лимит max-service-message-bytes: текст длиннее предела опускается независимо от ключа.
+      // `!`: у ответов с опущенным служебным сообщением предупреждение service_message_omitted есть
       const long = await call(op, { version, componentKey: LONG, reply: { result: 17, message: 'ПРЕВЫШЕНИЕ-ПРЕДЕЛА-ДЛИНЫ' }, argv: ['--service-messages=show', '--max-service-message-bytes=8'] });
-      assert.deepEqual([sc(long.frame).data, sc(long.frame).mcp.warnings.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: лимит служебного сообщения`);
+      assert.deepEqual([sc(long.frame).data, sc(long.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: лимит служебного сообщения`);
       // Пароль оператора в ErrorMessage (exact — целиком) опускает сообщение, в Value — защитный отказ: ключ сеанса и реквизиты не зависят от componentKey.
       const password = CREDENTIALS.password;
       const message = await call(op, { version, componentKey: LONG, reply: { result: 17, message: password }, argv: ['--credential-reflection=exact'] });
-      assert.deepEqual([sc(message.frame).data, sc(message.frame).mcp.warnings.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: пароль оператора в ErrorMessage`);
+      assert.deepEqual([sc(message.frame).data, sc(message.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: пароль оператора в ErrorMessage`);
       const value = await call(op, { version, componentKey: LONG, reply: { result: 0, value: password }, argv: ['--credential-reflection=exact'] });
       assert.deepEqual([value.frame.isError, sc(value.frame).error?.code, 'data' in sc(value.frame)], [true, 'unsafe_output', false], `${op.name}: пароль оператора в Value`);
       // Пароль оператора внутри текста при substring — опускание сообщения; отдельно от ключа.
       const inside = await call(op, { version, componentKey: LONG, reply: { result: 17, message: `x${password}y` }, argv: ['--credential-reflection=substring'] });
-      assert.deepEqual([sc(inside.frame).data, sc(inside.frame).mcp.warnings.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: substring`);
+      assert.deepEqual([sc(inside.frame).data, sc(inside.frame).mcp!.warnings!.map(({ code }) => code)], [{ Result: 17 }, ['service_message_omitted']], `${op.name}: substring`);
     });
   }
 }
@@ -109,7 +125,7 @@ test('componentKey (в) описание каждой из четырёх опе
     assert.equal(description.split(COMPONENT_KEY_HISTORY_WARNING).length - 1, 1, `${name}: формулировка ровно один раз`);
     assert.ok(!/\(секрет\)/.test(description), `${name}: ключ не назван секретом — защиты эха нет`);
   }
-  const { value } = await withServer({ argv: [...S1_ARGV, ...names.map((name) => `--allow-rule=name:${name}`)], replies: [] }, ({ listTools }) => listTools());
+  const { value } = await withServer({ argv: [...S1_ARGV, ...names.map((name) => `--allow-rule=name:${name}`)], replies: [] }, ({ listTools }) => listTools() as Promise<ToolInfo[]>);
   for (const name of names) {
     const tool = value.find((item) => item.name === name);
     assert.ok(tool, `${name}: опубликован`);
@@ -123,7 +139,7 @@ test('componentKey (г) в декларациях четырёх операци�
     assert.ok(!Object.hasOwn(declaration, 'secretArgs'), `${declaration.name}: нет secretArgs в декларации`);
     assert.ok(!Object.hasOwn(opOf(declaration.name), 'secretArgs'), `${declaration.name}: нет secretArgs в операции`);
     // componentKey — обычное необязательное поле xs:string, единое у всех четырёх.
-    const arg = declaration.request.fields.find((item) => item.name.local === 'componentKey');
+    const arg = declaration.request.fields.find((item) => item.name.local === 'componentKey')!;   // `!`: поле componentKey объявлено у всех четырёх операций
     assert.deepEqual([arg.type.local, arg.min, arg.max, arg.nillable], ['string', 0, 1, false], declaration.name);
   }
 });

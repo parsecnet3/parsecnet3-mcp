@@ -4,18 +4,21 @@
 // Ожидаемые XML составлены независимо от кода (test/helpers/schedule-xml.ts: собственная модель xsi:type/xsi:nil и области префикса, expected-xml.ts).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bodiesOf, callOnce, stringResult } from './helpers/op-kit.ts';
+import type { SoapVersion } from '../contracts/kernel.d.mts';
+import { bodiesOf, callOnceFrame as callOnce, stringResult } from './helpers/op-kit.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 import { L, C, cyclePosts, datesNode, daysNode, holidaysNode, scheduleNode } from './helpers/schedule-xml.ts';
+import type { ScheduleNode } from './helpers/schedule-xml.ts';
 
-const VERSIONS = ['1.1', '1.2'];
-const g = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const VERSIONS = ['1.1', '1.2'] as const;
+const g = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SCHEDULE_ID = g(0xa1);
 const MONDAY = '2026-01-05T00:00:00';
 const SHIFT = [{ START: '2026-01-05T09:00:00', END: '2026-01-05T18:00:00' }];
-const errorOf = (frame) => frame.structuredContent.error;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;   // `!`: у отказа структура ошибки есть; иначе TypeError, как и раньше
 
 /** Один вызов на обеих версиях SOAP: успех без isError и точные три POST. */
-async function accepted(name, args, nodes, label, versions = VERSIONS) {
+async function accepted(name: string, args: unknown, nodes: readonly ScheduleNode[], label: string, versions: readonly SoapVersion[] = VERSIONS) {
   for (const version of versions) {
     const contents = stringResult(name, { result: 0, ...(name === 'CreateAccessSchedule' ? { value: g(0xe1) } : {}) });
     const { run, frame } = await callOnce({ name, args, version, contents });
@@ -24,7 +27,7 @@ async function accepted(name, args, nodes, label, versions = VERSIONS) {
   }
 }
 /** Отказ до сети: invalid_arguments, исход not_sent, ноль POST и TCP. */
-async function refused(name, args, label) {
+async function refused(name: string, args: unknown, label: string) {
   const { run, frame } = await callOnce({ name, args, replies: [] });
   assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, run.counters.tcp, run.counters.posts], [true, 'invalid_arguments', 'not_sent', 0, 0], `${name}: ${label}`);
 }
@@ -149,10 +152,10 @@ test('DeleteSchedule: нулевой и ненулевой GUID, регистр 
 
 test('DeleteScheduleDays: days пропущен / [] / 1 / N / дубликаты и порядок сохраняются; элементы <dateTime>; дробь и пояс не меняются', async () => {
   const many = Array.from({ length: 40 }, (_, i) => `2026-03-${String((i % 28) + 1).padStart(2, '0')}T00:00:00`);
-  const cases = [[undefined, 'пропуск'], [[], 'пустой'], [[MONDAY], 'одна'], [['2026-02-01T00:00:00Z', '2026-01-01T00:00:00+03:00', '2026-01-01T00:00:00+03:00', '2026-01-05T10:20:30.123456'], 'порядок и дубликаты'], [many, '40 дат']];
+  const cases: readonly (readonly [days: readonly string[] | undefined, label: string])[] = [[undefined, 'пропуск'], [[], 'пустой'], [[MONDAY], 'одна'], [['2026-02-01T00:00:00Z', '2026-01-01T00:00:00+03:00', '2026-01-01T00:00:00+03:00', '2026-01-05T10:20:30.123456'], 'порядок и дубликаты'], [many, '40 дат']];
   for (const [days, label] of cases) {
     const args = days === undefined ? { scheduleID: SCHEDULE_ID } : { scheduleID: SCHEDULE_ID, days };
-    await accepted('DeleteScheduleDays', args, [L('scheduleID', SCHEDULE_ID), days === undefined ? undefined : days.length === 0 ? C('days') : datesNode(days)].filter((node) => node !== undefined), label);
+    await accepted('DeleteScheduleDays', args, [L('scheduleID', SCHEDULE_ID), days === undefined ? undefined : days.length === 0 ? C('days') : datesNode(days)].filter((node): node is ScheduleNode => node !== undefined), label);
   }
 });
 

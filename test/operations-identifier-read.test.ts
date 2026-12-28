@@ -5,15 +5,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { KEYS, bodiesOf, callOnce, identifierFields, nilElement, plainIdentifierFields, recordXml, resultOf, runKernel, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { KEYS, bodiesOf, callOnceFrame as callOnce, identifierFields, nilElement, plainIdentifierFields, recordXml, resultOf, runKernel, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import type { XmlField } from './helpers/op-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { Warning } from '../contracts/kernel.d.mts';
 
-const VERSIONS = ['1.1', '1.2'];
-const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+/** Служебный блок выдачи с полем `dataState`, которое читает тест. */
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string | undefined };
+/** Запись выдачи (поля читаются по имени); непустой список записей — по замыслу тестов (читается [0]). */
+type Row = Readonly<Record<string, unknown>>;
+type Rows = readonly [Row, ...Row[]];
+type Owned = { readonly OWNED_COMPONENT_IDS: readonly string[] };
+
+const VERSIONS = ['1.1', '1.2'] as const;
+const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const PERSON = G(0xa1);
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
+// `as`: форма data задаётся аргументом-типом вызова; `!`: тест читает mcp без проверки ветви выдачи (при отсутствии — TypeError, как и раньше)
+const data = <D = unknown>(frame: CycleFrame) => frame.structuredContent.data as D;
+const mcp = (frame: CycleFrame): Mcp => frame.structuredContent.mcp!;
 /** Типизированный JSON записи по её лексике (независимо от кода): boolean, int и поля без значения опущены, 64-битное — строкой. */
-const expectedOf = (fields, type) => Object.fromEntries([...(type === undefined ? [] : [['$type', type]]), ...fields.filter(([, value]) => value !== undefined).map(([key, value]) => [key, key === 'IS_PRIMARY' ? value === 'true' : key === 'IDENTIFTYPE' ? Number(value) : value])]);
+const expectedOf = (fields: readonly XmlField[], type?: string) => Object.fromEntries([...(type === undefined ? [] : [['$type', type]]), ...fields.filter(([, value]) => value !== undefined).map(([key, value]) => [key, key === 'IS_PRIMARY' ? value === 'true' : key === 'IDENTIFTYPE' ? Number(value) : value])]);
 
 // ───────────── GetPersonIdentifiers ─────────────
 
@@ -27,8 +39,8 @@ test('GetPersonIdentifiers: Identifier, IdentifierTemp, StockIdentifier и nil-�
     assert.equal(run.code, 0);
     assert.equal(frame.isError, undefined);
     assert.deepEqual(data(frame), [expectedOf(plain), expectedOf(temp, 'IdentifierTemp'), expectedOf(stock, 'StockIdentifier'), null]);
-    assert.equal(data(frame)[0].PRIVILEGE_MASK, '9007199254740993');
-    assert.equal(Object.hasOwn(data(frame)[0], 'CODE') || Object.hasOwn(data(frame)[0], 'NAME'), false, 'отсутствие поля ≠ пустая строка');
+    assert.equal(data<Rows>(frame)[0].PRIVILEGE_MASK, '9007199254740993');
+    assert.equal(Object.hasOwn(data<Rows>(frame)[0], 'CODE') || Object.hasOwn(data<Rows>(frame)[0], 'NAME'), false, 'отсутствие поля ≠ пустая строка');
     assert.deepEqual(bodiesOf(run), s1Posts(version, 'GetPersonIdentifiers', [['personID', PERSON]]), `SOAP ${version}: три POST точно`);
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent), 'content — полная копия structuredContent');
   }
@@ -46,7 +58,7 @@ test('GetPersonIdentifiers и GetAllStockIdentifiers: пустой массив,
     assert.equal(mcp(absent).dataState, 'absent', name);
     const nil = (await callOnce({ name, args, contents: nilElement(`${name}Result`) })).frame;
     assert.equal(nil.isError, true, name);
-    assert.equal(nil.structuredContent.error.code, 'bad_receipt', `${name}: xsi:nil на не-nillable результате — ошибка квитанции, не data:null`);
+    assert.equal(nil.structuredContent.error!.code, 'bad_receipt', `${name}: xsi:nil на не-nillable результате — ошибка квитанции, не data:null`);
   }
 });
 
@@ -59,7 +71,7 @@ test('GetPersonIdentifiers: запись неверной формы (неизв
   for (const contents of broken) {
     const { frame } = await callOnce({ name: 'GetPersonIdentifiers', args: { personID: PERSON }, contents });
     assert.equal(frame.isError, true);
-    assert.equal(frame.structuredContent.error.code, 'xml_invalid', 'ответ не соответствует контракту WSDL — xml_invalid (bad_receipt — только для квитанции: nil, нет Result)');
+    assert.equal(frame.structuredContent.error!.code, 'xml_invalid', 'ответ не соответствует контракту WSDL — xml_invalid (bad_receipt — только для квитанции: nil, нет Result)');
     assert.equal('data' in frame.structuredContent, false);
   }
 });
@@ -70,7 +82,8 @@ test('GetAllStockIdentifiers: 0 / 1 / много записей, PERSON_ID ну�
   const free = identifierFields({ PERSON_ID: G(0), CODE: undefined, NAME: undefined });
   const taken = identifierFields({ CODE: '01020304', PERSON_ID: PERSON });
   const many = Array.from({ length: 40 }, (_, i) => identifierFields({ CODE: `0000${String(i).padStart(4, '0')}`, PERSON_ID: i % 2 === 0 ? G(0) : G(i + 1) }));
-  for (const [label, items, withNil] of [['ноль', [], false], ['одна', [taken], false], ['свободная и занятая и nil', [free, taken], true], ['много', many, false]]) {
+  // `as`: элементы таблицы сценариев — кортежи (имя, аргументы…); без приведения литерал выводится как массив массивов (здесь и в таблицах ниже)
+  for (const [label, items, withNil] of [['ноль', [], false], ['одна', [taken], false], ['свободная и занятая и nil', [free, taken], true], ['много', many, false]] as [string, XmlField[][], boolean][]) {
     const contents = wrap('GetAllStockIdentifiersResult', items.map((fields) => recordXml('StockIdentifier', fields)).join('') + (withNil ? nilElement('StockIdentifier') : ''));
     const { run, frame } = await callOnce({ name: 'GetAllStockIdentifiers', contents });
     assert.equal(frame.isError, undefined, label);
@@ -78,8 +91,8 @@ test('GetAllStockIdentifiers: 0 / 1 / много записей, PERSON_ID ну�
     assert.deepEqual(bodiesOf(run), s1Posts('1.1', 'GetAllStockIdentifiers', []), `${label}: ровно три POST, без скрытых чтений`);
   }
   const { frame } = await callOnce({ name: 'GetAllStockIdentifiers', contents: wrap('GetAllStockIdentifiersResult', recordXml('StockIdentifier', identifierFields({ CODE: undefined, NAME: undefined, PERSON_ID: G(0) }))) });
-  assert.equal(Object.hasOwn(data(frame)[0], 'CODE') || Object.hasOwn(data(frame)[0], 'NAME'), false);
-  assert.equal(data(frame)[0].PERSON_ID, G(0), 'нулевой GUID — обычное значение (свободный идентификатор)');
+  assert.equal(Object.hasOwn(data<Rows>(frame)[0], 'CODE') || Object.hasOwn(data<Rows>(frame)[0], 'NAME'), false);
+  assert.equal(data<Rows>(frame)[0].PERSON_ID, G(0), 'нулевой GUID — обычное значение (свободный идентификатор)');
 });
 
 // ───────────── StringResult: GetFreeStockIdentifier, GetUnique4bCardCode, GetCardCodeFromUID ─────────────
@@ -88,7 +101,7 @@ const STRING_OPS = [
   { name: 'GetFreeStockIdentifier', args: { expectedAccessGroupID: G(0xb1) }, fields: [['expectedAccessGroupID', G(0xb1)]] },
   { name: 'GetUnique4bCardCode', args: {}, fields: [] },
   { name: 'GetCardCodeFromUID', args: { UID: '04A1B2C3', reverseByteOrder: false }, fields: [['UID', '04A1B2C3'], ['reverseByteOrder', 'false']] },
-];
+] as const;
 
 test('StringResult-операции: Value присутствует / отсутствует / пустая строка различаются; все поля результата (Result, ErrorMessage, Value) выдаются; ровно три POST в обеих версиях SOAP', async () => {
   for (const { name, args, fields } of STRING_OPS) for (const version of VERSIONS) {
@@ -124,7 +137,7 @@ test('StringResult-операции: отсутствие результата �
     for (const contents of [nilElement(`${name}Result`), wrap(`${name}Result`, tag('Value', 'x')), wrap(`${name}Result`, tag('Result', 'abc'))]) {
       const broken = (await callOnce({ name, args, contents })).frame;
       assert.equal(broken.isError, true, `${name}: ${contents.slice(0, 40)}`);
-      assert.equal(broken.structuredContent.error.code, 'bad_receipt', name);
+      assert.equal(broken.structuredContent.error!.code, 'bad_receipt', name);
     }
   }
 });
@@ -145,7 +158,7 @@ test('GetUnique4bCardCode: Value отсутствует / пустой / 8 hex, 
 });
 
 test('GetCardCodeFromUID: UID пропущен / "" / пробелы / строчные и прописные hex / не-hex — разные точные XML; оба значения reverseByteOrder; формат UID MCP не проверяет', async () => {
-  const cases = [[undefined, [['reverseByteOrder', 'true']]], ['', [['UID', ''], ['reverseByteOrder', 'false']]], ['   ', [['UID', '   '], ['reverseByteOrder', 'true']]],
+  const cases: [uid: string | undefined, fields: FieldEntry[]][] = [[undefined, [['reverseByteOrder', 'true']]], ['', [['UID', ''], ['reverseByteOrder', 'false']]], ['   ', [['UID', '   '], ['reverseByteOrder', 'true']]],
     ['04a1b2c3', [['UID', '04a1b2c3'], ['reverseByteOrder', 'false']]], ['04A1B2C3', [['UID', '04A1B2C3'], ['reverseByteOrder', 'true']]], ['не-hex <&>', [['UID', 'не-hex <&>'], ['reverseByteOrder', 'false']]]];
   const flags = [true, false, true, false, true, false];
   for (const [i, [uid, fields]] of cases.entries()) {
@@ -160,7 +173,7 @@ test('GetCardCodeFromUID: UID пропущен / "" / пробелы / стро�
 
 // ───────────── GetIdentifierExtraData ─────────────
 
-const extra = ({ role = G(0xc1), limit = '5', owned = G(0xd1), ids } = {}) => wrap('GetIdentifierExtraDataResult',
+const extra = ({ role = G(0xc1), limit = '5', owned = G(0xd1), ids }: { role?: string; limit?: string; owned?: string; ids?: readonly string[] } = {}) => wrap('GetIdentifierExtraDataResult',
   tag('PASSAGE_ROLE_ID', role) + tag('ENTRY_LIMIT', limit) + tag('OWNED_COMPONENT_ID', owned) + (ids === undefined ? '' : ids.length === 0 ? '<OWNED_COMPONENT_IDS/>' : wrap('OWNED_COMPONENT_IDS', ids.map((id) => tag('guid', id)).join(''))));
 
 test('GetIdentifierExtraData: (1) элемент результата пропущен → Absent (data нет, dataState absent), не {} и не null; (2) корректная запись → Present; (3) xsi:nil → bad_receipt, не data:null; SOAP Fault — отдельный исход soap_fault', async () => {
@@ -170,17 +183,17 @@ test('GetIdentifierExtraData: (1) элемент результата пропу
   assert.equal(present.isError, undefined);
   assert.deepEqual(data(present), { PASSAGE_ROLE_ID: G(0xc1), ENTRY_LIMIT: 5, OWNED_COMPONENT_ID: G(0xd1), OWNED_COMPONENT_IDS: [G(0xe1)] });
   const nil = (await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, contents: nilElement('GetIdentifierExtraDataResult') })).frame;
-  assert.deepEqual([nil.isError, nil.structuredContent.error.code, 'data' in nil.structuredContent], [true, 'bad_receipt', false]);
+  assert.deepEqual([nil.isError, nil.structuredContent.error!.code, 'data' in nil.structuredContent], [true, 'bad_receipt', false]);
 });
 
 test('GetIdentifierExtraData: ENTRY_LIMIT — предметный максимум PDF (127) MCP не навязывает: 128, −2 и границы xs:int выдаются как пришли; вне xs:int — xml_invalid', async () => {
-  for (const [limit, expected] of [['127', 127], ['128', 128], ['-2', -2], ['2147483647', 2147483647], ['-2147483648', -2147483648]]) {
+  for (const [limit, expected] of [['127', 127], ['128', 128], ['-2', -2], ['2147483647', 2147483647], ['-2147483648', -2147483648]] as [string, number][]) {
     const { frame } = await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, contents: extra({ limit }) });
-    assert.deepEqual([frame.isError, data(frame).ENTRY_LIMIT], [undefined, expected], `ENTRY_LIMIT ${limit}`);
+    assert.deepEqual([frame.isError, data<{ ENTRY_LIMIT: number }>(frame).ENTRY_LIMIT], [undefined, expected], `ENTRY_LIMIT ${limit}`);
   }
   for (const limit of ['2147483648', '-2147483649']) {
     const { frame } = await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, contents: extra({ limit }) });
-    assert.deepEqual([frame.isError, frame.structuredContent.error.code], [true, 'xml_invalid'], `ENTRY_LIMIT ${limit}`);
+    assert.deepEqual([frame.isError, frame.structuredContent.error!.code], [true, 'xml_invalid'], `ENTRY_LIMIT ${limit}`);
   }
 });
 
@@ -190,18 +203,18 @@ test('GetIdentifierExtraData: OWNED_COMPONENT_IDS отсутствует / пу�
     const none = await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, version, contents: extra({ limit: '-1' }) });
     assert.deepEqual(data(none.frame), { PASSAGE_ROLE_ID: G(0xc1), ENTRY_LIMIT: -1, OWNED_COMPONENT_ID: G(0xd1) }, 'нет массива — нет ключа');
     assert.deepEqual(bodiesOf(none.run), s1Posts(version, 'GetIdentifierExtraData', [['cardCode', '0A0B0C0D']]));
-    assert.deepEqual(data((await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, version, contents: extra({ limit: '0', ids: [] }) })).frame).OWNED_COMPONENT_IDS, [], 'пустой контейнер — []');
-    assert.deepEqual(data((await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, version, contents: extra({ limit: '127', ids }) })).frame).OWNED_COMPONENT_IDS, ids);
+    assert.deepEqual(data<Owned>((await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, version, contents: extra({ limit: '0', ids: [] }) })).frame).OWNED_COMPONENT_IDS, [], 'пустой контейнер — []');
+    assert.deepEqual(data<Owned>((await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, version, contents: extra({ limit: '127', ids }) })).frame).OWNED_COMPONENT_IDS, ids);
   }
 });
 
 test('GetIdentifierExtraData: ENTRY_LIMIT вне диапазона xs:int (2147483648) — ответ невалиден по WSDL и отвергается (xml_invalid, без частичной выдачи); расхождение с карточкой: «выдаётся как есть» невозможно для xs:int', async () => {
   const { frame } = await callOnce({ name: 'GetIdentifierExtraData', args: { cardCode: '0A0B0C0D' }, contents: extra({ limit: '2147483648' }) });
-  assert.deepEqual([frame.isError, frame.structuredContent.error.code, 'data' in frame.structuredContent], [true, 'xml_invalid', false]);
+  assert.deepEqual([frame.isError, frame.structuredContent.error!.code, 'data' in frame.structuredContent], [true, 'xml_invalid', false]);
 });
 
 test('GetIdentifierExtraData: cardCode пропущен / "" / пробелы / не-hex — различаются на проводе; формат кода карты MCP не проверяет', async () => {
-  for (const [code, fields] of [[undefined, []], ['', [['cardCode', '']]], [' ', [['cardCode', ' ']]], ['ZZ <&>', [['cardCode', 'ZZ <&>']]], ['0a0b0c0d', [['cardCode', '0a0b0c0d']]]]) {
+  for (const [code, fields] of [[undefined, []], ['', [['cardCode', '']]], [' ', [['cardCode', ' ']]], ['ZZ <&>', [['cardCode', 'ZZ <&>']]], ['0a0b0c0d', [['cardCode', '0a0b0c0d']]]] as [string | undefined, FieldEntry[]][]) {
     const { run } = await callOnce({ name: 'GetIdentifierExtraData', args: code === undefined ? {} : { cardCode: code }, contents: extra() });
     assert.deepEqual(bodiesOf(run), s1Posts('1.1', 'GetIdentifierExtraData', fields), JSON.stringify(code));
   }
@@ -209,7 +222,7 @@ test('GetIdentifierExtraData: cardCode пропущен / "" / пробелы / 
 
 // ───────────── неверные аргументы: ноль сети ─────────────
 
-const BAD = [
+const BAD: [name: string, args: object, code: string][] = [
   ['GetPersonIdentifiers', {}, 'invalid_arguments'], ['GetPersonIdentifiers', { personID: 'не-guid' }, 'invalid_arguments'], ['GetPersonIdentifiers', { personID: PERSON, лишний: 1 }, 'invalid_arguments'],
   ['GetPersonIdentifiers', { personID: null }, 'invalid_arguments'], ['GetPersonIdentifiers', { personID: '00000000-0000-4000-8000-00000000000' }, 'invalid_arguments'], ['GetPersonIdentifiers', { sessionRef: 'чужая', personID: PERSON }, 'ref_invalid'],
   ['GetAllStockIdentifiers', { лишний: 1 }, 'invalid_arguments'], ['GetAllStockIdentifiers', { sessionRef: 7 }, 'invalid_arguments'], ['GetAllStockIdentifiers', { sessionRef: 'чужая' }, 'ref_invalid'],
@@ -224,25 +237,25 @@ test('неверные аргументы всех шести операций (
   for (const [name, args, code] of BAD) {
     const { run, frame } = await callOnce({ name, args, replies: [] });
     assert.equal(frame.isError, true, `${name} ${JSON.stringify(args)}`);
-    assert.equal(frame.structuredContent.error.code, code, `${name} ${JSON.stringify(args)}`);
-    assert.equal(frame.structuredContent.error.outcome, null, `${name}: у чтения исход не заявляется`);
-    assert.equal(frame.structuredContent.error.closeState, 'not_attempted', name);
+    assert.equal(frame.structuredContent.error!.code, code, `${name} ${JSON.stringify(args)}`);
+    assert.equal(frame.structuredContent.error!.outcome, null, `${name}: у чтения исход не заявляется`);
+    assert.equal(frame.structuredContent.error!.closeState, 'not_attempted', name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], `${name} ${JSON.stringify(args)}: сеть не использовалась`);
   }
 });
 
 test('null у необязательного не-nillable поля (UID, cardCode) — invalid_arguments с подсказкой «опустите поле» (reason omit_field), значение не отражается', async () => {
-  for (const [name, args] of [['GetCardCodeFromUID', { UID: null, reverseByteOrder: true }], ['GetIdentifierExtraData', { cardCode: null }]]) {
+  for (const [name, args] of [['GetCardCodeFromUID', { UID: null, reverseByteOrder: true }], ['GetIdentifierExtraData', { cardCode: null }]] as [string, object][]) {
     const { frame } = await callOnce({ name, args, replies: [] });
-    assert.deepEqual([frame.structuredContent.error.code, frame.structuredContent.error.reason], ['invalid_arguments', 'omit_field'], name);
+    assert.deepEqual([frame.structuredContent.error!.code, frame.structuredContent.error!.reason], ['invalid_arguments', 'omit_field'], name);
   }
 });
 
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, ноль POST); по умолчанию внутренний сеанс запрещён', async () => {
-  for (const [name, args] of [['GetPersonIdentifiers', { personID: PERSON }], ['GetAllStockIdentifiers', {}], ['GetFreeStockIdentifier', { expectedAccessGroupID: G(0) }], ['GetUnique4bCardCode', {}], ['GetCardCodeFromUID', { reverseByteOrder: true }], ['GetIdentifierExtraData', {}]]) {
+  for (const [name, args] of [['GetPersonIdentifiers', { personID: PERSON }], ['GetAllStockIdentifiers', {}], ['GetFreeStockIdentifier', { expectedAccessGroupID: G(0) }], ['GetUnique4bCardCode', {}], ['GetCardCodeFromUID', { reverseByteOrder: true }], ['GetIdentifierExtraData', {}]] as [string, object][]) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${name}`], messages: [toolCall(2, name, args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
-    assert.deepEqual([frame.isError, frame.structuredContent.error.code], [true, 'internal_session_denied'], name);
+    const frame = resultOf(run) as CycleFrame;   // `as`: result ответа tools/call имеет форму кадра результата
+    assert.deepEqual([frame.isError, frame.structuredContent.error!.code], [true, 'internal_session_denied'], name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], name);
   }
 });
@@ -254,12 +267,12 @@ test('ключ сеанса и пароль не попадают в stdout и s
 
 // ───────────── предупреждения о хранении кодов в истории чата и журналах хоста ─────────────
 
-const CODE_OPS = ['GetFreeStockIdentifier', 'GetUnique4bCardCode', 'GetCardCodeFromUID'];
+const CODE_OPS = ['GetFreeStockIdentifier', 'GetUnique4bCardCode', 'GetCardCodeFromUID'] as const;
 const WARNING = 'могут сохраниться в истории чата и журналах хоста';
 
 test('описания GetFreeStockIdentifier, GetUnique4bCardCode, GetCardCodeFromUID явно предупреждают, что возвращённый код (у GetCardCodeFromUID и переданный UID) может сохраниться в истории чата и журналах хоста; неподтверждённых заверений о безопасности кодов нет; резервирование не обещается', async () => {
   for (const name of CODE_OPS) {
-    const op = REGISTRY.find((entry) => entry.name === name).operation;
+    const op = REGISTRY.find((entry) => entry.name === name)!.operation!;   // `!`: операция есть в штатном реестре
     assert.ok([...op.description].length <= 400, name);
     const phrase = name === 'GetCardCodeFromUID' ? 'Переданный UID и возвращённый код ' + WARNING : 'Возвращённый код может сохраниться в истории чата и журналах хоста';
     assert.ok(op.description.includes(phrase), `${name}: описание инструмента: ${op.description}`);

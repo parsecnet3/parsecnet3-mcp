@@ -7,26 +7,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
 import { G, b64, bioFields, bioRequestField, canonical } from './helpers/bio-kit.ts';
+import type { BioField } from './helpers/bio-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { JsonObject } from '../contracts/kernel.d.mts';
 
-const VERSIONS = ['1.1', '1.2'];
+type Op = { readonly name: string; readonly args: JsonObject; readonly fields: readonly FieldEntry[]; readonly risk: string; readonly guid?: boolean };
+/** Данные ответа записи (BaseResult): поле, которое читают проверки. */
+type ReceiptData = { readonly Result: number };
+/** Служебные сведения ответа: `dataState` в общем типе кадра не описан. */
+type McpInfo = NonNullable<CycleFrame['structuredContent']['mcp']> & { readonly dataState?: string };
+
+const VERSIONS = ['1.1', '1.2'] as const;
 const ZERO = '00000000-0000-0000-0000-000000000000';
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+// `as`: data ответа записи — BaseResult/GuidResult; служебные сведения дополняются полем dataState. `!`: `error` читается только там, где по замыслу теста ответ — отказ ядра
+const data = (frame: CycleFrame) => frame.structuredContent.data as ReceiptData;
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as McpInfo;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;
 const BIO = Object.freeze({ IDENTIFIER_ID: G(0x11), PERSON_ID: G(0xa1), SYSTEM_ID: 'SYS-1', BIO_ID: 'BIO-1', BIO_DESCRIPTOR: 'AQID' });
 const PERSON = G(0xa1);
 
 /** Четыре записи: аргументы, ожидаемые поля запроса (после sessionID), риск; guid — результат GuidResult с Value. */
-const OPS = [
+const OPS: readonly [Op, Op, Op, Op] = [
   { name: 'AddBioIdentifier', args: { bioIdentifier: BIO }, fields: [bioRequestField('bioIdentifier', bioFields())], risk: 'write', guid: true },
   { name: 'SaveBioIdentifier', args: { bioIdentifier: BIO }, fields: [bioRequestField('bioIdentifier', bioFields())], risk: 'write' },
   { name: 'DeleteBioIdentifier', args: { identifierID: G(0x11) }, fields: [['identifierID', G(0x11)]], risk: 'destructive' },
   { name: 'DeletePersonBioIdentifier', args: { personID: PERSON, systemID: 'SYS-1', bioID: 'BIO-1' }, fields: [['personID', PERSON], ['systemID', 'SYS-1'], ['bioID', 'BIO-1']], risk: 'destructive' },
 ];
-const receipt = (name, { result, message, value }) => wrap(`${name}Result`, tag('Result', result) + (message === undefined ? '' : tag('ErrorMessage', message)) + (value === undefined ? '' : tag('Value', value)));
-const ok = (op, extra = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
+const receipt = (name: string, { result, message, value }: { result: number | string; message?: string; value?: string }) => wrap(`${name}Result`, tag('Result', result) + (message === undefined ? '' : tag('ErrorMessage', message)) + (value === undefined ? '' : tag('Value', value)));
+const ok = (op: Op, extra: { readonly message?: string } = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: G(0xe1) } : {}), ...extra });
 const BIO_OPS = OPS.slice(0, 2);
 
 // ───────────── ─────────────
@@ -59,7 +70,7 @@ test('AddBioIdentifier: GuidResult.Value — как пришёл (регистр
 // ───────────── BioIdentifier: поля, пропуск ≠ "" ≠ значение, base64 ─────────────
 
 /** [подпись, поля записи на входе (undefined — пропуск), ожидаемое значение дескриптора на проводе (undefined — элемента нет)]. */
-const DESCRIPTORS = [
+const DESCRIPTORS: readonly (readonly [label: string, input: string | undefined, wire: string | undefined])[] = [
   ['пропуск', undefined, undefined],
   ['пустая строка (≠ пропуск)', '', ''],
   ['1 байт, паддинг ==', b64([0x41]), 'QQ=='],
@@ -77,23 +88,23 @@ test('BioIdentifier на входе (AddBioIdentifier и SaveBioIdentifier): BIO
     const bio = { IDENTIFIER_ID: G(0x11), PERSON_ID: G(0xa1), ...(input === undefined ? {} : { BIO_DESCRIPTOR: input }) };
     const { run, frame } = await callOnce({ name: op.name, args: { bioIdentifier: bio }, version, contents: ok(op) });
     assert.equal(frame.isError, undefined, `${op.name}: ${label}`);
-    const expected = [['IDENTIFIER_ID', G(0x11)], ['PERSON_ID', G(0xa1)], ['BIO_DESCRIPTOR', wire]];
+    const expected: BioField[] = [['IDENTIFIER_ID', G(0x11)], ['PERSON_ID', G(0xa1)], ['BIO_DESCRIPTOR', wire]];
     assert.deepEqual(bodiesOf(run), s1Posts(version, op.name, [bioRequestField('bioIdentifier', expected)]), `${op.name} SOAP ${version}: ${label}`);
     if (input !== undefined) assert.equal(canonical(input), wire, `${label}: эталон канонической формы получен независимо (Buffer)`);
   }
 });
 
 test('QUJDRA== и QUJD  RA== дают ОДИН И ТОТ ЖЕ запрос (те же 4 байта, один канонический вид)', async () => {
-  const bodies = [];
+  const bodies: string[] = [];
   for (const descriptor of ['QUJDRA==', 'QUJD  RA==']) {
     const { run } = await callOnce({ name: 'AddBioIdentifier', args: { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: descriptor } }, contents: ok(OPS[0]) });
-    bodies.push(bodiesOf(run)[1]);
+    bodies.push(bodiesOf(run)[1]!);   // `!`: внутренний цикл S1 — три POST, метод вторым
   }
   assert.equal(bodies[0], bodies[1]);
-  assert.ok(bodies[0].includes('<BIO_DESCRIPTOR>QUJDRA==</BIO_DESCRIPTOR>'));
+  assert.ok(bodies[0]!.includes('<BIO_DESCRIPTOR>QUJDRA==</BIO_DESCRIPTOR>'));
 });
 
-const STRING_CASES = [
+const STRING_CASES: readonly (readonly [label: string, extra: Record<string, string>])[] = [
   ['SYSTEM_ID и BIO_ID пропущены', {}],
   ['SYSTEM_ID задан, BIO_ID пропущен', { SYSTEM_ID: 'SYS-1' }],
   ['BIO_ID задан, SYSTEM_ID пропущен', { BIO_ID: 'BIO-1' }],
@@ -133,19 +144,19 @@ test('крупный шаблон на входе: 100 КиБ сырых бай�
 // ───────────── граница входного бюджета: 1 МиБ ± 1 Б ─────────────
 
 /** Строка запроса tools/call (JSON + LF не входит) как её измеряет предел `--max-input-bytes` (UTF-8 без LF). */
-const lineBytes = (args) => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'AddBioIdentifier', arguments: args } }), 'utf8');
+const lineBytes = (args: unknown) => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'AddBioIdentifier', arguments: args } }), 'utf8');
 
 test('(входной бюджет 1 МиБ по умолчанию): строка запроса ровно 1 048 576 Б обрабатывается (запись выполнена, три POST), на 1 байт больше — «Message too large» (код -32600) ДО сети (ноль POST и TCP); допустимые XSD пробелы увеличивают вход, но не выход', async () => {
   const chars = 'QUJD'.repeat(180_000);                                   // 720 000 символов base64, канонически 540 000 байт
-  const withPad = (spaces) => ({ bioIdentifier: { ...BIO, BIO_DESCRIPTOR: chars + ' '.repeat(spaces) } });
+  const withPad = (spaces: number) => ({ bioIdentifier: { ...BIO, BIO_DESCRIPTOR: chars + ' '.repeat(spaces) } });
   const base = lineBytes(withPad(0));
   const spaces = 1_048_576 - base;
   assert.ok(spaces > 0, 'опорная строка меньше предела');
   assert.equal(lineBytes(withPad(spaces)), 1_048_576);
   const exact = await callOnce({ name: 'AddBioIdentifier', args: withPad(spaces), contents: ok(OPS[0]) });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3], 'ровно 1 МиБ');
-  assert.ok(exact.run.posts[1].text.includes(`<BIO_DESCRIPTOR>${chars}</BIO_DESCRIPTOR>`), 'на провод ушла каноническая форма без пробелов');
-  const over = await callOnce({ name: 'AddBioIdentifier', args: withPad(spaces + 1), contents: ok(OPS[0]) });
+  assert.ok(exact.run.posts[1]!.text.includes(`<BIO_DESCRIPTOR>${chars}</BIO_DESCRIPTOR>`), 'на провод ушла каноническая форма без пробелов');
+  const over = await callOnceRaw({ name: 'AddBioIdentifier', args: withPad(spaces + 1), contents: ok(OPS[0]) });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true, 'на 1 байт больше');
   assert.equal(over.frame, undefined, 'результата инструмента (исхода not_sent и имени лимита) нет — только ошибка JSON-RPC');
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
@@ -156,7 +167,7 @@ test('-max-input-bytes: шаблон 100 КиБ — строка ровно в �
   const line = lineBytes(args);
   const exact = await callOnce({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.equal(over.frame, undefined, 'результата инструмента нет — только ошибка JSON-RPC без исхода');
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0], 'ни одного запроса, в том числе частичных');
@@ -166,7 +177,7 @@ test('-max-soap-request: при поднятом --max-input-bytes (16 МиБ) �
   const args = { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QUJD'.repeat(1_310_720) } };   // 5 242 880 символов
   const { run, frame } = await callOnce({ name: 'AddBioIdentifier', args, contents: ok(OPS[0]), argv: ['--max-input-bytes=16777216'] });
   const error = errorOf(frame);
-  assert.deepEqual([frame.isError, error.code, error.outcome, error.limit.name, error.limit.max], [true, 'soap_request_limit', 'not_sent', 'max-soap-request', 4_194_304]);
+  assert.deepEqual([frame.isError, error.code, error.outcome, error.limit!.name, error.limit!.max], [true, 'soap_request_limit', 'not_sent', 'max-soap-request', 4_194_304]);
   assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0]);
 });
 
@@ -174,11 +185,11 @@ test('-max-soap-request: запрос метода записи с шаблон�
   const args = { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: Buffer.alloc(100 * 1024, 9).toString('base64') } };
   for (const op of BIO_OPS) {
     const base = await callOnce({ name: op.name, args, contents: ok(op) });
-    const size = base.run.posts[1].body.length;
+    const size = base.run.posts[1]!.body.length;   // `!`: внутренний цикл S1 — три POST, метод вторым
     const exact = await callOnce({ name: op.name, args, contents: ok(op), argv: [`--max-soap-request=${size}`] });
     assert.equal(exact.run.posts.length, 3, `${op.name}: ровно в пределе`);
     const over = await callOnce({ name: op.name, args, contents: ok(op), argv: [`--max-soap-request=${size - 1}`] });
-    assert.deepEqual([over.frame.isError, errorOf(over.frame).code, errorOf(over.frame).outcome, errorOf(over.frame).limit.max], [true, 'soap_request_limit', 'not_sent', size - 1]);
+    assert.deepEqual([over.frame.isError, errorOf(over.frame).code, errorOf(over.frame).outcome, errorOf(over.frame).limit!.max], [true, 'soap_request_limit', 'not_sent', size - 1]);
     assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0], op.name);
   }
 });
@@ -210,7 +221,7 @@ test('ответ метода без элемента …Result — исход �
   for (const op of OPS) {
     const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: '' });
     assert.deepEqual([frame.isError, mcp(frame).outcome, mcp(frame).dataState, 'data' in frame.structuredContent], [true, 'unknown', 'absent', false], op.name);
-    assert.deepEqual(mcp(frame).warnings.map((warning) => warning.code), ['receipt_absent'], op.name);
+    assert.deepEqual(mcp(frame).warnings!.map((warning) => warning.code), ['receipt_absent'], op.name);   // `!`: у ответа без …Result предупреждение есть
     assert.equal(run.posts.length, 3, `${op.name}: метод отправлен один раз`);
   }
 });
@@ -232,7 +243,7 @@ test('неизвестное поле результата при ПОЛОЖИТ
     assert.deepEqual([confirmed.frame.isError, errorOf(confirmed.frame).code, errorOf(confirmed.frame).outcome, 'data' in confirmed.frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], `${op.name}: лишнее поле при Result=0`);
     assert.equal(confirmed.run.posts.length, 3, `${op.name}: повторов нет`);
     const refused = await callOnce({ name: op.name, args: op.args, contents: wrap(`${op.name}Result`, `${tag('Result', -1)}${guid}${tag('EXTRA', '1')}`) });
-    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
+    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp!.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
   }
   for (const op of OPS.filter((item) => !item.guid)) {
     const typed = `<${op.name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="НетТакогоТипа">${tag('Result', 0)}</${op.name}Result>`;
@@ -244,7 +255,7 @@ test('неизвестное поле результата при ПОЛОЖИТ
 // ───────────── неверные аргументы — ноль сети, значение шаблона не отражается ─────────────
 
 const SECRET_TEMPLATE = Buffer.from('SYNTH-BIO-TEMPLATE-MARKER-0001').toString('base64');
-const BAD = [
+const BAD: readonly (readonly [name: string, args: unknown])[] = [
   ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: `${SECRET_TEMPLATE}!` } }], ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: `${SECRET_TEMPLATE.replace(/=+$/, '')}=` } }],
   ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QUJDRA=' } }], ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QUJDRA' } }], ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QUJDRB==' } }],
   ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QUJ=RA==' } }], ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'QU-D' } }], ['AddBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: 'Q' } }],
@@ -274,7 +285,7 @@ test('неверные аргументы четырёх записей (нед�
 
 test('null у необязательного не-nillable поля (SYSTEM_ID, BIO_DESCRIPTOR, systemID, bioID) — invalid_arguments с подсказкой «опустите поле» (reason omit_field)', async () => {
   for (const [name, args] of [['AddBioIdentifier', { bioIdentifier: { ...BIO, SYSTEM_ID: null } }], ['SaveBioIdentifier', { bioIdentifier: { ...BIO, BIO_DESCRIPTOR: null } }],
-    ['DeletePersonBioIdentifier', { personID: PERSON, systemID: null }], ['DeletePersonBioIdentifier', { personID: PERSON, bioID: null }], ['AddBioIdentifier', { bioIdentifier: null }]]) {
+    ['DeletePersonBioIdentifier', { personID: PERSON, systemID: null }], ['DeletePersonBioIdentifier', { personID: PERSON, bioID: null }], ['AddBioIdentifier', { bioIdentifier: null }]] as const) {
     const { frame } = await callOnce({ name, args, replies: [] });
     assert.deepEqual([errorOf(frame).code, errorOf(frame).reason], ['invalid_arguments', 'omit_field'], name);
   }
@@ -283,7 +294,7 @@ test('null у необязательного не-nillable поля (SYSTEM_ID, 
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, исход not_sent, ноль POST); по умолчанию внутренний сеанс запрещён', async () => {
   for (const op of OPS) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${op.name}`], messages: [toolCall(2, op.name, op.args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
+    const frame = resultOf(run) as CycleFrame;   // `as`: форма result ответа tools/call — CycleFrame; кадра нет — TypeError, как и раньше
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'internal_session_denied', 'not_sent'], op.name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], op.name);
   }
@@ -292,7 +303,7 @@ test('без --internal-session=allow и без sessionRef: вызов отве�
 // ───────────── DeletePersonBioIdentifier: пропуск ≠ "" ≠ пробелы ─────────────
 
 test('DeletePersonBioIdentifier: personID — нулевой и ненулевой GUID (регистр сохраняется); systemID и bioID — пропуск обеих / одной / "" / пробелы — разные точные XML обеих версий; значений MCP не подставляет', async () => {
-  const cases = [
+  const cases: readonly (readonly [args: Record<string, string>, fields: readonly FieldEntry[]])[] = [
     [{ personID: PERSON }, [['personID', PERSON]]],
     [{ personID: ZERO, systemID: 'SYS' }, [['personID', ZERO], ['systemID', 'SYS']]],
     [{ personID: PERSON, bioID: 'BIO' }, [['personID', PERSON], ['bioID', 'BIO']]],
@@ -322,7 +333,7 @@ test('DeleteBioIdentifier: нулевой и ненулевой GUID, регис
 
 test('записи объявлены честно: write → destructiveHint=false, destructive → destructiveHint=true, readOnlyHint=false и idempotentHint=false у всех четырёх; описание ≤400 символов и называет изменение/удаление данных службы; MCP не обещает откат; метки biometrics', () => {
   for (const op of OPS) {
-    const entry = REGISTRY.find((item) => item.name === op.name).operation;
+    const entry = REGISTRY.find((item) => item.name === op.name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть operation
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass, entry.resultPolicy, entry.paging], [op.risk, op.risk, true, 'S1', 'baseResult', 'none'], op.name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [false, false, op.risk === 'destructive', true], op.name);
     assert.ok([...entry.description].length <= 400, `${op.name}: ${[...entry.description].length}`);
@@ -330,5 +341,5 @@ test('записи объявлены честно: write → destructiveHint=fa
     assert.ok(!/можно откатить|откат возможен|восстанавлива|вернёт назад/i.test(entry.description), `${op.name}: откат не обещается`);
     assert.deepEqual([entry.domain, [...entry.data]], ['biometrics', ['biometrics']], op.name);
   }
-  for (const name of ['AddBioIdentifier', 'SaveBioIdentifier']) assert.match(REGISTRY.find((item) => item.name === name).operation.description, /особо чувствительн/, `${name}: предупреждение о чувствительности`);
+  for (const name of ['AddBioIdentifier', 'SaveBioIdentifier']) assert.match(REGISTRY.find((item) => item.name === name)!.operation!.description, /особо чувствительн/, `${name}: предупреждение о чувствительности`);
 });

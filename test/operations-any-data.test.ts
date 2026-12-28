@@ -8,23 +8,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
 import { REVISION } from '../src/kernel/revision.ts';
-import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { CREDENTIALS, EXPLICIT_SESSION, KEYS, S1_ARGV, bodiesOf, callOnce as callOnceRaw, callOnceFrame as callOnce, closeReply, frameBytesOf, nilElement, openReply, resultOf, rig, runKernel, s1Posts, s1Replies, tag, toolCall, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
 import { escapeText, fault, request as xmlRequest } from './helpers/expected-xml.ts';
 import { assemble, assertContiguous, pageOf, walk } from './helpers/territory-reads-kit.ts';
+import type { PagedFrame } from './helpers/territory-reads-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { FixtureReply } from './helpers/soap-fixture.ts';
+import type { SoapVersion, ToolAnnotations } from '../contracts/kernel.d.mts';
+
+/** Служебные сведения ответа: `close` и `dataState` в общем типе кадра не описаны. */
+type McpInfo = NonNullable<CycleFrame['structuredContent']['mcp']> & { readonly close?: string; readonly dataState?: string };
+type ToolInfo = { readonly name: string; readonly annotations: ToolAnnotations };
+type WalkCall = Parameters<typeof walk>[0];
 
 const NAME = 'GetAnyData';
-const VERSIONS = ['1.1', '1.2'];
-const entry = () => REGISTRY.find((item) => item.name === NAME).operation;
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+const VERSIONS = ['1.1', '1.2'] as const;
+const entry = () => REGISTRY.find((item) => item.name === NAME)!.operation!;   // `!`: GetAnyData есть в реестре, у записи есть operation
+const data = (frame: CycleFrame) => frame.structuredContent.data;
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as McpInfo;   // `as`: служебные сведения ответа дополняются полями close и dataState
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;   // `!`: вызывается только там, где по замыслу теста ответ — отказ ядра
 const FAULT_TEXT = 'SYNTH-FAULT-TEXT';
-const typeOf = (version) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
+const typeOf = (version: SoapVersion) => (version === '1.1' ? 'text/xml; charset=utf-8' : 'application/soap+xml; charset=utf-8');
 /** Ответ ArrayOfString: null → элемент xsi:nil, строка → <string>. */
-const strings = (items) => wrap(`${NAME}Result`, items.map((item) => (item === null ? nilElement('string') : tag('string', escapeText(item)))).join(''));
-const argvFor = (...extra) => [...S1_ARGV, `--allow-rule=name:${NAME}`, ...extra];
+const strings = (items: readonly (string | null)[]) => wrap(`${NAME}Result`, items.map((item) => (item === null ? nilElement('string') : tag('string', escapeText(item)))).join(''));
+const argvFor = (...extra: string[]) => [...S1_ARGV, `--allow-rule=name:${NAME}`, ...extra];
 /** Ожидаемое поле data запроса: undefined — пропуск. */
-const dataFields = (value) => (value === undefined ? [] : [['data', value]]);
+const dataFields = (value: string | undefined): FieldEntry[] => (value === undefined ? [] : [['data', value]]);
 
 // ───────────── ─────────────
 
@@ -51,7 +61,7 @@ test('массив строк в порядке службы — nil-позиц�
     assert.equal(frame.isError, undefined);
     assert.deepEqual(data(frame), items, `SOAP ${version}`);
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent));
-    assert.equal(frame.structuredContent.operation, NAME);
+    assert.equal((frame.structuredContent as { readonly operation?: string }).operation, NAME);   // `as`: в общем типе кадра поле operation не описано
   }
 });
 
@@ -64,14 +74,14 @@ test('пустой контейнер — [], [null], [null,"a"] различа�
   assert.deepEqual(data(mixed.frame), [null, 'a']);
   const absent = await callOnce({ name: NAME, contents: '' });
   assert.deepEqual([absent.frame.isError, mcp(absent.frame).outcome, mcp(absent.frame).dataState, 'data' in absent.frame.structuredContent], [true, 'unknown', 'absent', false]);
-  assert.deepEqual(mcp(absent.frame).warnings.map((warning) => warning.code), ['receipt_absent']);
+  assert.deepEqual(mcp(absent.frame).warnings!.map((warning) => warning.code), ['receipt_absent']);   // `!`: у ответа без …Result предупреждение есть
   // Данных нет и в разобранном тексте content (вторая копия ответа), не только в structuredContent (утечка через вторую копию ответа).
   assert.equal('data' in JSON.parse(absent.frame.content[0].text), false, 'receipt_absent: data нет и в тексте content');
   assert.equal(absent.run.posts.length, 3, 'метод отправлен один раз, повтора нет');
 });
 
 test('квитанция неверной формы — без частичной выдачи и с исходом unknown (положительной квитанции у value-операции нет): xsi:nil на результате, чужое имя элемента массива, вложенный элемент, атрибут, повтор элемента результата — bad_receipt; невалидный XML в строке — xml_invalid; три POST, повторов нет', async () => {
-  const broken = [
+  const broken: readonly (readonly [label: string, contents: string, code: string])[] = [
     ['xsi:nil на результате', nilElement(`${NAME}Result`), 'bad_receipt'],
     ['чужое имя элемента массива', wrap(`${NAME}Result`, tag('item', 'x')), 'bad_receipt'],
     ['вложенный элемент в string', wrap(`${NAME}Result`, wrap('string', tag('вложенный', 'x'))), 'bad_receipt'],
@@ -103,12 +113,12 @@ test('неверные аргументы (null у data — «опустите �
 
 test('без --internal-session=allow и без sessionRef: internal_session_denied до сети (исход not_sent, ноль POST и TCP); листинг без правил пуст, с явным именем — одно имя с честными аннотациями (readOnlyHint=false, idempotentHint=false, destructiveHint=false), ноль соединений', async () => {
   const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${NAME}`], messages: [toolCall(2, NAME, { data: 'x' })], fixture: { replies: [] } });
-  const denied = resultOf(run);
+  const denied = resultOf(run) as CycleFrame;   // `as`: форма result ответа tools/call — CycleFrame; кадра нет — TypeError, как и раньше
   assert.deepEqual([denied.isError, errorOf(denied).code, errorOf(denied).phase, errorOf(denied).outcome, run.counters.tcp, run.counters.posts], [true, 'internal_session_denied', 'validate', 'not_sent', 0, 0]);
   const listed = await withServer({ argv: argvFor(), replies: [] }, ({ listTools }) => listTools());
-  assert.deepEqual(listed.value.map((tool) => tool.name), [NAME]);
+  assert.deepEqual((listed.value as ToolInfo[]).map((tool) => tool.name), [NAME]);   // `as`: tools/list выдаёт описания инструментов
   assert.deepEqual([listed.counters.tcp, listed.posts.length], [0, 0]);
-  const { annotations } = listed.value[0];
+  const { annotations } = (listed.value as ToolInfo[])[0]!;   // `!`: в листинге одно имя (проверено выше)
   assert.deepEqual([annotations.readOnlyHint, annotations.idempotentHint, annotations.destructiveHint, annotations.openWorldHint], [false, false, false, true]);
 });
 
@@ -119,7 +129,7 @@ test('метаданные: S1, risk и effect write, changesData null («изм
   assert.deepEqual([op.sessionClass, op.risk, op.effect, op.changesData, op.resultPolicy, op.paging], ['S1', 'write', 'write', null, 'value', 'local']);
   assert.deepEqual([op.annotations.readOnlyHint, op.annotations.idempotentHint, op.annotations.destructiveHint, op.annotations.openWorldHint], [false, false, false, true]);
   assert.deepEqual([op.domain, [...op.data]], ['unknown', ['unknown']]);
-  assert.deepEqual([REVISION.rowFor(NAME).domain, REVISION.rowFor(NAME).risk, [...REVISION.rowFor(NAME).data]], ['unknown', 'write', ['unknown']]);
+  assert.deepEqual([REVISION.rowFor(NAME)!.domain, REVISION.rowFor(NAME)!.risk, [...REVISION.rowFor(NAME)!.data]], ['unknown', 'write', ['unknown']]);   // `!`: GetAnyData есть в редакции
   assert.ok([...op.description].length <= 400, String([...op.description].length));
   assert.match(op.description, /Назначение и формат производитель не описал/);
   assert.match(op.description, /Последствия неизвестны/);
@@ -129,8 +139,9 @@ test('метаданные: S1, risk и effect write, changesData null («изм
 
 // ───────────── (а): массив строк, local ─────────────
 
-const items = (count, make = (i) => `строка ${i}`) => Array.from({ length: count }, (_, i) => make(i));
-const walkAll = (replyItems, argv = []) => withServer({ responseBudgetTest: true, argv: argvFor('--max-frame-bytes=4096', ...argv), replies: s1Replies('1.1', NAME, strings(replyItems)) }, ({ call }) => walk(call, NAME, {}));
+const items = (count: number, make: (i: number) => string | null = (i) => `строка ${i}`) => Array.from({ length: count }, (_, i) => make(i));
+// `as`: result ответа tools/call читается как кадр с страницами (PagedFrame)
+const walkAll = (replyItems: readonly (string | null)[], argv: readonly string[] = []) => withServer({ responseBudgetTest: true, argv: argvFor('--max-frame-bytes=4096', ...argv), replies: s1Replies('1.1', NAME, strings(replyItems)) }, ({ call }) => walk(call as WalkCall, NAME, {}));
 
 test('много небольших элементов и nil-позиции — страницы встык (items), каждая влезает в кадр 4096 Б, сборка равна исходному data, nil на своём месте; три POST всего', async () => {
   const source = [...items(1000), null, ...items(5, (i) => `хвост ${i}`), null];
@@ -142,7 +153,7 @@ test('много небольших элементов и nil-позиции —
   const { data: assembled, modes } = assemble(results);
   assert.deepEqual(modes, ['items']);
   assert.deepEqual(assembled, source);
-  assert.equal(pageOf(results[0]).total, source.length, 'items: total — число позиций');
+  assert.equal(pageOf(results[0]!)!.total, source.length, 'items: total — число позиций');
   assert.deepEqual([out.posts.length, out.counters.unexpected], [3, 0], 'страницы выдаются из снимка, службу повторно не вызывают');
 });
 
@@ -160,7 +171,7 @@ test('один крупный элемент (9000 Б, длиннее кадра
 
 test('5001 элемент на кадре по умолчанию — полнота и порядок, страницы встык, три POST всего', async () => {
   const source = items(5001, (i) => (i % 97 === 0 ? null : `значение ${i}`));
-  const out = await withServer({ argv: argvFor(), replies: s1Replies('1.1', NAME, strings(source)) }, ({ call }) => walk(call, NAME, {}));
+  const out = await withServer({ argv: argvFor(), replies: s1Replies('1.1', NAME, strings(source)) }, ({ call }) => walk(call as WalkCall, NAME, {}));   // `as`: result ответа tools/call читается как кадр со страницами (PagedFrame)
   assert.ok(out.value.results.length > 1);
   assertContiguous(out.value.results);
   assert.ok(out.value.sizes.every((size) => size <= 200_000));
@@ -172,19 +183,21 @@ test('граница frame.fits — ответ ровно в --max-frame-bytes �
   const contents = strings(items(400));
   const whole = await callOnce({ name: NAME, contents });
   const size = frameBytesOf(whole.run);
-  assert.ok(size > 4096 && pageOf(whole.frame) === undefined);
+  // `as`: кадр ответа читается как кадр со страницами (PagedFrame); `!`: на 1 байт меньше — ответ разбит на страницы
+  assert.ok(size > 4096 && pageOf(whole.frame as PagedFrame) === undefined);
   const exact = await callOnce({ responseBudgetTest: true, name: NAME, contents, argv: [`--max-frame-bytes=${size}`] });
-  assert.equal(pageOf(exact.frame), undefined, 'кадр ровно помещается');
+  assert.equal(pageOf(exact.frame as PagedFrame), undefined, 'кадр ровно помещается');
   assert.equal(frameBytesOf(exact.run), size);
   const less = await callOnce({ responseBudgetTest: true, name: NAME, contents, argv: [`--max-frame-bytes=${size - 1}`] });
-  assert.equal(pageOf(less.frame).complete, false, 'на 1 байт меньше — страницы');
+  assert.equal(pageOf(less.frame as PagedFrame)!.complete, false, 'на 1 байт меньше — страницы');
   assert.ok(frameBytesOf(less.run) <= size - 1);
 });
 
 test('повтор страницы по тому же курсору — та же страница без POST; чужой, подделанный и бессмысленный курсор — cursor_invalid; курсор вместе с другими аргументами — invalid_arguments; просроченный (--snapshot-ttl=1) — cursor_expired', async () => {
   const out = await withServer({ responseBudgetTest: true, argv: argvFor('--max-frame-bytes=4096', '--snapshot-ttl=1'), replies: s1Replies('1.1', NAME, strings(items(1000))) }, async ({ call }) => {
     const first = await call(NAME, {});
-    const cursor = pageOf(first.result).cursor;
+    // `as`: result ответа tools/call читается как кадр со страницами (PagedFrame); `!`: ответ не помещается в кадр — первая страница неполная, курсор есть
+    const cursor = pageOf(first.result as PagedFrame)!.cursor!;
     const second = await call(NAME, { mcpCursor: cursor });
     const again = await call(NAME, { mcpCursor: cursor });
     const forged = await call(NAME, { mcpCursor: cursor.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')) });
@@ -197,9 +210,10 @@ test('повтор страницы по тому же курсору — та �
   });
   const { second, again, forged, alien, nonsense, mixed, expired } = out.value;
   assert.deepEqual(again.result, second.result, 'повтор курсора не сдвигает позицию');
-  for (const refused of [forged, alien, nonsense]) assert.deepEqual([refused.result.isError, refused.result.structuredContent.error.code], [true, 'cursor_invalid']);
-  assert.equal(mixed.result.structuredContent.error.code, 'invalid_arguments');
-  assert.equal(expired.result.structuredContent.error.code, 'cursor_expired');
+  // `as`: result отказа — кадр CycleFrame; `!`: у отказа есть error
+  for (const refused of [forged, alien, nonsense]) assert.deepEqual([(refused.result as CycleFrame).isError, (refused.result as CycleFrame).structuredContent.error!.code], [true, 'cursor_invalid']);
+  assert.equal((mixed.result as CycleFrame).structuredContent.error!.code, 'invalid_arguments');
+  assert.equal((expired.result as CycleFrame).structuredContent.error!.code, 'cursor_expired');
   assert.equal(out.posts.length, 3, 'продолжения не обращаются к службе');
 });
 
@@ -208,13 +222,13 @@ test('повтор страницы по тому же курсору — та �
 test('--max-soap-request — запрос ровно в пределе проходит, на 1 байт больше отвергается ДО сети (soap_request_limit, исход not_sent, ноль POST и TCP)', async () => {
   const args = { data: 'N'.repeat(1500) };
   const base = await callOnce({ name: NAME, args, contents: strings(['ok']) });
-  const size = base.run.posts[1].body.length;
+  const size = base.run.posts[1]!.body.length;   // `!`: внутренний цикл S1 — три POST, метод вторым
   assert.ok(size >= 1024);
   const exact = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-soap-request=${size}`] });
   assert.equal(exact.run.posts.length, 3, 'ровно в пределе');
   const over = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-soap-request=${size - 1}`] });
   const error = errorOf(over.frame);
-  assert.deepEqual([over.frame.isError, error.code, error.outcome, error.limit.name, error.limit.max], [true, 'soap_request_limit', 'not_sent', 'max-soap-request', size - 1]);
+  assert.deepEqual([over.frame.isError, error.code, error.outcome, error.limit!.name, error.limit!.max], [true, 'soap_request_limit', 'not_sent', 'max-soap-request', size - 1]);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
 });
 
@@ -224,7 +238,7 @@ test('--max-soap-response — ответ ровно в пределе выдаё
   assert.ok(size > 1024);
   const tiny = await callOnce({ name: NAME, contents, argv: ['--max-soap-response=1024'] });
   const refused = errorOf(tiny.frame);
-  assert.deepEqual([tiny.frame.isError, refused.code, refused.outcome, refused.limit.name, refused.limit.max], [true, 'soap_response_limit', 'unknown', 'max-soap-response', 1024]);
+  assert.deepEqual([tiny.frame.isError, refused.code, refused.outcome, refused.limit!.name, refused.limit!.max], [true, 'soap_response_limit', 'unknown', 'max-soap-response', 1024]);
   assert.equal('data' in tiny.frame.structuredContent, false, 'частичной выдачи нет');
   assert.equal(tiny.run.posts.length, 3);
   const exact = await callOnce({ name: NAME, contents, argv: [`--max-soap-response=${size}`] });
@@ -238,7 +252,7 @@ test('--max-input-bytes — строка запроса ровно в преде
   const line = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: NAME, arguments: args } }), 'utf8');
   const exact = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: NAME, args, contents: strings(['ok']), argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.equal(over.frame, undefined);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
@@ -248,7 +262,7 @@ test('--max-input-bytes — строка запроса ровно в преде
 
 for (const version of VERSIONS) {
   test(`SOAP ${version}: Fault метода (HTTP 500), HTTP 503 без Fault, обрыв после отправки — исход unknown, закрытие выполнено, метод отправлен один раз, текст Fault не выдаётся`, async () => {
-    const cases = [[{ status: 500, body: fault({ version, text: FAULT_TEXT }), contentType: typeOf(version) }, 'soap_fault'], [{ status: 503, body: 'недоступно SYNTH-503', contentType: 'text/plain' }, 'http_status'], [{ destroy: true }, 'transport_failed']];
+    const cases: readonly (readonly [FixtureReply, string])[] = [[{ status: 500, body: fault({ version, text: FAULT_TEXT }), contentType: typeOf(version) }, 'soap_fault'], [{ status: 503, body: 'недоступно SYNTH-503', contentType: 'text/plain' }, 'http_status'], [{ destroy: true }, 'transport_failed']];
     for (const [reply, code] of cases) {
       const { run, frame } = await callOnce({ name: NAME, args: { data: 'x' }, version, replies: [openReply(version), reply, closeReply(version)] });
       const error = errorOf(frame);
@@ -272,31 +286,31 @@ test('таймаут метода: transport_timeout, исход unknown, мет
 for (const version of VERSIONS) {
   test(`SOAP ${version}: sessionRef — ровно один POST метода с ключом сеанса на месте sessionID, внутренний вход и закрытие не вызываются, ключа в выдаче нет`, async () => {
     const kit = rig({ version, replies: [xmlReply(NAME, strings(['a', null]), version)] });
-    const result = await kit.run(entry(), { data: 'x', sessionRef: kit.openRef() });
+    const result: CycleFrame = await kit.run(entry(), { data: 'x', sessionRef: kit.openRef() });
     assert.equal(result.isError, undefined);
     assert.deepEqual(result.structuredContent.data, ['a', null]);
     assert.equal(kit.calls.length, 1);
-    assert.equal(new TextDecoder().decode(kit.calls[0].request.body), xmlRequest({ version, method: NAME, fields: [['sessionID', EXPLICIT_SESSION], ['data', 'x']] }));
+    assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), xmlRequest({ version, method: NAME, fields: [['sessionID', EXPLICIT_SESSION], ['data', 'x']] }));
     assert.ok(!JSON.stringify(result).includes(EXPLICIT_SESSION));
   });
 }
 
 test('sessionRef: без результата и Fault — unknown после ровно одного POST; чужая и просроченная ссылка — ref_invalid / ref_expired до сети (not_sent); --internal-session=deny без ссылки — internal_session_denied', async () => {
   const silent = rig({ replies: [xmlReply(NAME, '')] });
-  const absent = await silent.run(entry(), { sessionRef: silent.openRef() });
-  assert.deepEqual([absent.isError, absent.structuredContent.mcp.outcome, silent.calls.length], [true, 'unknown', 1]);
+  const absent: CycleFrame = await silent.run(entry(), { sessionRef: silent.openRef() });
+  assert.deepEqual([absent.isError, absent.structuredContent.mcp!.outcome, silent.calls.length], [true, 'unknown', 1]);   // `!`: у ответа без результата есть mcp
   const broken = rig({ replies: [{ status: 500, body: fault({ text: FAULT_TEXT }), contentType: typeOf('1.1') }] });
-  const failed = await broken.run(entry(), { sessionRef: broken.openRef() });
+  const failed: CycleFrame = await broken.run(entry(), { sessionRef: broken.openRef() });
   assert.deepEqual([failed.isError, errorOf(failed).code, errorOf(failed).outcome, broken.calls.length], [true, 'soap_fault', 'unknown', 1]);
   const kit = rig({ replies: [xmlReply(NAME, '')] });
-  const foreign = await kit.run(entry(), { sessionRef: 'ref_чужая' });
+  const foreign: CycleFrame = await kit.run(entry(), { sessionRef: 'ref_чужая' });
   assert.deepEqual([errorOf(foreign).code, errorOf(foreign).outcome], ['ref_invalid', 'not_sent']);
   const live = kit.openRef();
   kit.clock.advance(kit.budgets['ref-ttl'] * 1000 + 1);
-  const expired = await kit.run(entry(), { sessionRef: live });
+  const expired: CycleFrame = await kit.run(entry(), { sessionRef: live });
   assert.deepEqual([errorOf(expired).code, errorOf(expired).outcome, kit.calls.length], ['ref_expired', 'not_sent', 0]);
   const denied = rig({ internalSession: 'deny', replies: [] });
-  const refused = await denied.run(entry(), {});
+  const refused: CycleFrame = await denied.run(entry(), {});
   assert.deepEqual([errorOf(refused).code, errorOf(refused).outcome, denied.calls.length], ['internal_session_denied', 'not_sent', 0]);
 });
 
@@ -305,7 +319,7 @@ test('sessionRef: без результата и Fault — unknown после р
 const KEY = 'abcdef12-abcd-4abc-8abc-abcdef123456';
 
 test('элемент ответа — ключ сеанса (целиком или внутри фразы, в любом регистре) отвергается проверкой отражения (unsafe_output) в КАЖДОМ режиме credential-reflection, включая off; без data; ключ в stdout/stderr не выдаётся', async () => {
-  for (const mode of ['exact', 'substring', 'off']) for (const text of [KEY, KEY.toUpperCase(), `ошибка ${KEY} в тексте`]) {
+  for (const mode of ['exact', 'substring', 'off'] as const) for (const text of [KEY, KEY.toUpperCase(), `ошибка ${KEY} в тексте`]) {
     const { run, frame } = await callOnce({ name: NAME, key: KEY, contents: strings(['обычная', text]), argv: [`--credential-reflection=${mode}`] });
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).phase, errorOf(frame).outcome, 'data' in frame.structuredContent], [true, 'unsafe_output', 'deliver', 'executed_unreadable', false], `${mode}: ${text.slice(0, 24)}`);
     assert.ok(!run.stdout.toLowerCase().includes(KEY) && !run.stderr.toLowerCase().includes(KEY), `${mode}: ключ не выдан`);
@@ -323,7 +337,7 @@ test('элемент ответа — пароль или имя операто�
     assert.deepEqual([sub.frame.isError, errorOf(sub.frame).code], [true, 'unsafe_output'], 'substring: вхождение');
     const off = await callOnce({ name: NAME, contents: strings([secret]), argv: ['--credential-reflection=off'] });
     assert.deepEqual(data(off.frame), [secret], 'off: имя и пароль не проверяются');
-    for (const mode of ['exact', 'substring', 'off']) {
+    for (const mode of ['exact', 'substring', 'off'] as const) {
       const legit = await callOnce({ name: NAME, contents: strings(['обычный текст', 'ещё']), argv: [`--credential-reflection=${mode}`] });
       assert.deepEqual(data(legit.frame), ['обычный текст', 'ещё'], `${mode}: обычный текст`);
     }

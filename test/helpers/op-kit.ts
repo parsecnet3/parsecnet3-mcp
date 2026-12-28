@@ -13,7 +13,8 @@ import { CREDENTIALS, KEYS, NS, closeReply, openReply, xmlReply } from './integ-
 import { request as xmlRequest } from './expected-xml.ts';
 import type { FieldEntry } from './expected-xml.ts';
 import { HANDSHAKE, runKernel, toolCall } from './integ-run.ts';
-import type { KernelRun, RpcMessage, RpcRequest, RpcResult } from './integ-run.ts';
+import type { FixtureRun, KernelRun, RpcMessage, RpcRequest, RpcResult } from './integ-run.ts';
+import type { CycleFrame } from './op-cycles.ts';
 import { withSoapFixture } from './soap-fixture.ts';
 import type { FixturePost, FixtureReply } from './soap-fixture.ts';
 import type { RigReply } from './session-kit.ts';
@@ -52,13 +53,13 @@ export function recordXml(element: string, fields: readonly XmlField[], type?: s
   return `<${element}${attrs}>${fields.filter(([, v]) => v !== undefined).map(([k, v]) => tag(k, v!)).join('')}</${element}>`;
 }
 /** Поля `Identifier` в порядке цепочки WSDL (BaseIdentifier → Identifier → IdentifierTemp); `extra` — пропуски и подмены по именам. */
-export function identifierFields(extra: Record<string, string> = {}): XmlField[] {
+export function identifierFields(extra: Readonly<Record<string, string | undefined>> = {}): XmlField[] {
   const base: Record<string, string> = { CODE: 'A1B2C3D4', PERSON_ID: '00000000-0000-4000-8000-0000000000a1', IS_PRIMARY: 'true', ACCGROUP_ID: '00000000-0000-4000-8000-0000000000b1', PRIVILEGE_MASK: '0', IDENTIFTYPE: '1', NAME: 'Карта', VALID_FROM: '2026-01-01T00:00:00', VALID_TO: '2027-01-01T00:00:00' };
   const merged = { ...base, ...extra };
   return ['CODE', 'PERSON_ID', 'IS_PRIMARY', 'ACCGROUP_ID', 'PRIVILEGE_MASK', 'IDENTIFTYPE', 'NAME', 'VALID_FROM', 'VALID_TO'].map((key) => [key, merged[key]]);
 }
 /** Только поля до `NAME` — запись без временных границ (`Identifier`). */
-export const plainIdentifierFields = (extra: Record<string, string> = {}): XmlField[] => identifierFields(extra).slice(0, 7);
+export const plainIdentifierFields = (extra: Readonly<Record<string, string | undefined>> = {}): XmlField[] => identifierFields(extra).slice(0, 7);
 /** Результат `StringResult` по WSDL: Result, ErrorMessage?, Value?. */
 export const stringResult = (method: string, { result, message, value }: { result: number | string; message?: string | undefined; value?: string | undefined }): string => wrap(`${method}Result`, tag('Result', result) + (message === undefined ? '' : tag('ErrorMessage', message)) + (value === undefined ? '' : tag('Value', value)));
 
@@ -84,12 +85,20 @@ export function frameBytesOf(run: { stdout: string }, id = 2): number {
  * Один вызов инструмента через штатный stdio-кадр: `contents` — разметка ответа метода (внутри `<МетодResponse>`); `replies` — полная очередь ответов макета вместо стандартной
  * тройки; `version` — SOAP; `argv` — дополнительные флаги; `messages` — дополнительные сообщения после вызова (например, страницы). Возвращает { run, frame }.
  */
-export async function callOnce({ name, args = {}, contents = '', replies, version = '1.1', argv = [], key = KEYS.internal, messages = [], responseBudgetTest = false }: {
+export type CallOnceOptions = {
   name: string; args?: unknown; contents?: string | undefined; replies?: readonly FixtureReply[] | undefined; version?: SoapVersion | undefined; argv?: readonly string[] | undefined; key?: string | undefined; messages?: readonly RpcRequest[] | undefined; responseBudgetTest?: boolean | undefined;
-}): Promise<{ run: KernelRun; frame: RpcResult | undefined }> {
+};
+export async function callOnce({ name, args = {}, contents = '', replies, version = '1.1', argv = [], key = KEYS.internal, messages = [], responseBudgetTest = false }: CallOnceOptions): Promise<{ run: FixtureRun; frame: CycleFrame | undefined }> {
   const queue = replies ?? s1Replies(version, name, contents, key);
   const run = await runKernel({ argv: [...S1_ARGV, `--allow-rule=name:${name}`, `--soap=${version}`, ...argv], messages: [toolCall(2, name, args), ...messages], fixture: { version, replies: queue }, responseBudgetTest });
-  return { run, frame: resultOf(run) };
+  // `as`: `result` ответа `tools/call` по форме — CycleFrame (RpcResult описывает и `tools/list`); кадра нет, если запрос отвергнут ошибкой JSON-RPC до вызова.
+  return { run, frame: resultOf(run) as CycleFrame | undefined };
+}
+/** `callOnce` для сценариев, которые читают кадр результата сразу: без кадра (ошибка JSON-RPC) это явный TypeError. Сценарии, проверяющие отсутствие кадра, берут `callOnce` (в тестах — `callOnce as callOnceRaw`). */
+export async function callOnceFrame(options: CallOnceOptions): Promise<{ run: FixtureRun; frame: CycleFrame }> {
+  const { run, frame } = await callOnce(options);
+  if (frame === undefined) throw new TypeError('callOnceFrame: frame is absent (the request got no tools/call result); use callOnce when the scenario expects no frame');
+  return { run, frame };
 }
 
 /**

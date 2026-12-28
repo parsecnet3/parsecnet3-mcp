@@ -11,7 +11,7 @@
 // для результата, ОБЪЯВЛЕННОГО `BaseResult`, проверяется удаление служебного ключа из производного `SessionResult` и прочее поведение производных результатов.
 // Граница применимости: проверяется провод и общий контракт результата, а не предметное поведение службы. Службы нет, макет на loopback или двойник.
 import assert from 'node:assert/strict';
-import type { Failure, Issue, Json, JsonObject, JsonSchema, Operation, RefStore, Registry, SoapVersion, ValidationBudget, Warning } from '../../contracts/kernel.d.mts';
+import type { Failure, Issue, Json, JsonObject, JsonSchema, Operation, Page, RefStore, Registry, SoapVersion, ValidationBudget, Warning } from '../../contracts/kernel.d.mts';
 import { openReply, closeReply, xmlReply, runKernel, toolCall, rig, CATALOG_FLAG, S1_ARGV, XSI, wrap, tag, bodiesOf, resultOf } from './op-kit.ts';
 import { serializeFields } from './expected-xml.ts';
 import { sampleOperation } from './wsdl-golden.ts';
@@ -27,9 +27,9 @@ const MS_XS = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"';
 export type CycleFrame = {
   readonly isError?: boolean | undefined;
   readonly content: readonly [{ readonly type: string; readonly text: string }];
-  readonly structuredContent: { readonly data?: Json | undefined; readonly mcp?: { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined }; readonly error?: Failure['error'] };
+  readonly structuredContent: { readonly data?: Json | undefined; readonly mcp?: { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly close?: 'closed' | 'unconfirmed' | undefined; readonly dataState?: string | undefined; readonly page?: Page | undefined }; readonly error?: Failure['error'] };
 };
-// s у вызова alidateJson: у ещё не типизированного src/ вывод требует четвёртый аргумент (omittableNullIssues), по контракту он необязателен.\ntype ValidateJson = (schema: JsonSchema, value: unknown, budget: ValidationBudget) => readonly Issue[];\n// `as` у вызова `validateJson`: у ещё не типизированного src/ вывод требует четвёртый аргумент (`omittableNullIssues`), по контракту он необязателен.
+// `as` у вызова `validateJson` (тип `ValidateJson` ниже): у ещё не типизированного src/ вывод требует четвёртый аргумент (`omittableNullIssues`), по контракту он необязателен.
 type ValidateJson = (schema: JsonSchema, value: unknown, budget: ValidationBudget) => readonly Issue[];
 /** Итог цикла: принятые тела POST и ожидаемые, кадр результата, заголовки метода, текст выдачи и ключи ресурсов. */
 export type CycleOutcome = {

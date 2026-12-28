@@ -27,10 +27,12 @@ const BASE = Object.freeze([
   'SetInheritedAccessGroups', 'SetPersonExtraFieldValue', 'SetPersonExtraFieldValues', 'SetPersonOrgUnit', 'SetPersonPhoto',
   'SetPersonWorktimeSchedule', 'SetScheduleDays', 'SetScheduleFix',
 ]);
-const strip = (keep) => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) && operation !== undefined ? { ...entry, operation } : entry);
+const strip = (keep: readonly string[]) => REGISTRY.map(({ operation, ...entry }) => keep.includes(entry.name) && operation !== undefined ? { ...entry, operation } : entry);
 const BEFORE = strip(BASE);
 const AFTER = strip([...BASE, ...NAMES]);
-const RULES = Object.freeze({
+/** Правило выбора: имена, которые оно добавляет, пин до и пин после (по умолчанию тот же). */
+type Rule = readonly [names: readonly string[], before: string, after?: string];
+const RULES: Readonly<Record<string, Rule>> = Object.freeze({
   all: [NAMES, '0027707fb0d711944f419161c06a283c1bccfc92731c0192fed673764d9d9444', 'ec4bf5357609ee1d66a14753effa51b04c1341335c7373be7c2868c0464de7c0'],
   'risk:security': [NAMES, '4fec6b267095d88a05065274348e8b85b863a93e64566ec2a4e9b3402a67b3ad', '317acda506978f96d3ef8e1c6530c11ead41e58680ca550345b6ed1cb7341f76'],
   'domain:identifier': [IDENTIFIER, 'f6e37c35d4e91b393071c2fc5f5256e71a947c82cea6486dc47a1c92fc6eb9a4', 'dca810262f19a08301a97cbb98f7bfb841f538a50358616ef44776b7aac40d5b'],
@@ -42,13 +44,13 @@ const RULES = Object.freeze({
   'risk:write': [[], 'f5296c7fac507fb5b41018d2ee7bd0b0b171c31e8ddbfa5ad61092c88a91ba45'],
   'data:editing-session': [[], 'b7759c5062b63e5ae4f233af92b136b03d2a6f0bcefea0684e878eb3cbdf250a'],
 });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;   // `!`: набор флагов корректен — parseWithFlags отдаёт настройки
 
 test('четыре прежние строки редакции получили только адаптеры', async () => {
   for (const name of NAMES) {
-    const { operation } = REGISTRY.find((entry) => entry.name === name);
-    const { risk, domain, data } = REVISION.rowFor(name);
-    assert.deepEqual([operation.risk, operation.domain, operation.data], [risk, domain, data]);
+    const { operation } = REGISTRY.find((entry) => entry.name === name)!;   // `!`: имя взято из таблицы D, у всех записей есть operation и строка редакции
+    const { risk, domain, data } = REVISION.rowFor(name)!;
+    assert.deepEqual([operation!.risk, operation!.domain, operation!.data], [risk, domain, data]);
     const policy = compilePolicy(await configOf(`name:${name}`), REGISTRY);
     assert.deepEqual([policy.requiresPin, [...policy.selected]], [false, [name]]);
   }
@@ -60,12 +62,12 @@ for (const [rule, [names, before, after = before]] of Object.entries(RULES)) {
     const old = compilePolicy(config, BEFORE);
     const previous = old.selected;
     const now = compilePolicy({ ...config, 'previous-selection': previous }, AFTER);
-    assert.deepEqual([[...now.delta.added], now.delta.removed], [[...names].sort(), []]);
+    assert.deepEqual([[...now.delta!.added], now.delta!.removed], [[...names].sort(), []]);   // `!`: previous-selection задан — дельта посчитана
     assert.deepEqual([old.hash, now.hash], [before, after]);
     assert.equal(now.requiresPin, true);
     if (rule === 'all') assert.deepEqual([old.selected.length, now.selected.length], [75, 79]);
     if (rule === 'risk:security') {
-      const serve = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry: AFTER, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
+      const serve = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry: AFTER, revision: REVISION_BEFORE_SUBSCRIPTIONS, messages: [], fixture: { replies: [] } });
       const refused = await serve(old.hash);
       assert.equal(refused.code, 2);
       assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);

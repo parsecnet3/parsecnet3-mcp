@@ -11,7 +11,8 @@ const VISITOR = NAMES.filter((name) => name.endsWith('VisitorRequests'));
 const SCHEDULE = NAMES.filter((name) => !VISITOR.includes(name));
 const BEFORE = historicalRegistry();
 const AFTER = historicalRegistry(NAMES);
-const PINS = [
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 105, NAMES, '97c84f084cda8a9d48d82def490bb85bfeb809eaaf967b5af159d488ce4f189b', '768ab4a7e58c96ab019434ff5394ead9851f41ce5cb63c20cf9da7d76d779908'],
   ['risk:read', 40, NAMES, 'bb38e98d7d0504c908224ea81dc82a767291dfffe5ba6cffad99912ce156aed8', 'e07ff7d3df44c9a49632cf687accc1e27f0d73cde4735105c0465026ea9272e8'],
   ['domain:schedule', 16, SCHEDULE, 'b5594f48087cf9533744144d17eb601e629fbf2897378ebad4d85d485ec0b10b', '2642a3f01068f09d3556845602f5d71855e9ef48b76a08f3017d775e0ae35780'],
@@ -28,9 +29,9 @@ test('историческая редакция и состав, точные п
   assert.deepEqual([BEFORE, AFTER].map((registry) => registry.filter(({ operation }) => operation).length), [94, 105]);
   for (const [rule, count, changed, oldPin, newPin] of PINS) {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, BEFORE, HISTORICAL_REVISION);
+    const old = compilePolicy(config!, BEFORE, HISTORICAL_REVISION);   // `!`: в режиме предпросмотра конфигурация задана
     const previous = old.selected;
-    const now = compilePolicy({ ...config, 'previous-selection': previous }, AFTER, HISTORICAL_REVISION);
+    const now = compilePolicy({ ...config!, 'previous-selection': previous }, AFTER, HISTORICAL_REVISION);
     assert.deepEqual([old.selected.length, now.selected.length, old.hash, now.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(now.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(now.requiresPin, true, rule);
@@ -38,8 +39,8 @@ test('историческая редакция и состав, точные п
 });
 
 test('запуск с историческим старым пином отказывает, новый принимается без TCP/POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const launch = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: первая строка таблицы PINS
+  const launch = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
     registry: AFTER, revision: HISTORICAL_REVISION, fixture: { replies: [] } });
   const refused = await launch(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);

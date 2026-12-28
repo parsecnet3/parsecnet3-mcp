@@ -4,46 +4,55 @@ import { REGISTRY } from '../src/registry.ts';
 import { request } from './helpers/expected-xml.ts';
 import { CASES, DATE, FIX, KEY, SCHEDULE, contentsOf, opOf, payload } from './helpers/person-schedule-fix-kit.ts';
 import { S1_ARGV, closeReply, openReply, resultOf, rig, runKernel, s1Replies, toolCall, withServer, xmlReply } from './helpers/op-kit.ts';
+import type { Failure, Json, JsonObject, ToolResult } from '../contracts/kernel.d.mts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CaseName } from './helpers/person-schedule-fix-kit.ts';
 
-const ADD_SAVE = ['AddPersonScheduleFix', 'SavePersonScheduleFix'];
+/** Структурированный результат, где тест читает `data` (у ветвей ToolResult оно есть не везде). */
+type WithData<D = unknown> = { readonly data: D };
+/** Кандидат на вход CreateWorktimeSchedule: тест читает число дней. */
+type Candidate = JsonObject & { readonly days: readonly Json[] };
+
+const ADD_SAVE = ['AddPersonScheduleFix', 'SavePersonScheduleFix'] as const;
 const CREATE = 'CreateWorktimeSchedule';
 const DAY = { DATE, INDEX: 0 };
 const INTERVAL = { START: DATE, END: DATE };
 
-async function accepts(name, args, fields) {
+async function accepts(name: CaseName, args: JsonObject, fields?: readonly FieldEntry[]) {
   const kit = rig({ internalSession: 'deny', replies: [xmlReply(name, contentsOf(name))] });
   const result = await kit.run(opOf(name), { ...args, sessionRef: kit.openRef(KEY) });
-  assert.deepEqual([result.isError, payload(result).data, kit.calls.length], [undefined, CASES[name].data, 1]);
+  assert.deepEqual([result.isError, (payload(result) as WithData).data, kit.calls.length], [undefined, CASES[name].data, 1]);   // `as`: у успешного вызова структурированный результат несёт data
   if (fields) {
-    assert.equal(new TextDecoder().decode(kit.calls[0].request.body), request({ method: name, fields: [['sessionID', KEY], ...fields] }));
+    assert.equal(new TextDecoder().decode(kit.calls[0]!.request.body), request({ method: name, fields: [['sessionID', KEY], ...fields] }));   // `!`: один POST проверен выше
   }
-  return new TextDecoder().decode(kit.calls[0].request.body);
+  return new TextDecoder().decode(kit.calls[0]!.request.body);
 }
 
-async function refuses(name, args) {
+async function refuses(name: CaseName, args: JsonObject) {
   const kit = rig({ replies: [] });
   const result = await kit.run(opOf(name), { ...args, sessionRef: kit.openRef(KEY) });
-  assert.deepEqual([result.isError, payload(result).error.code, payload(result).error.outcome, kit.calls.length],
+  assert.deepEqual([result.isError, (payload(result) as Failure).error.code, (payload(result) as Failure).error.outcome, kit.calls.length],   // `as`: отказ ядра — ветвь Failure
     [true, 'invalid_arguments', CASES[name].effect === 'read' ? null : 'not_sent', 0]);
 }
 
 // Вход, допустимый по WSDL, доходит до провода целиком (полный цикл Open → метод → Close по ссылке сеанса). Прежняя половина сравнения
 // («старый адаптер отвергает такой вход до сети») удалена; `control` сохранён в сигнатуре для вызывающих.
-async function reverseControl(name, control, candidate) {
+async function reverseControl(name: CaseName, control: JsonObject, candidate: JsonObject) {
   const data = CASES[name].data;
   // Полный транспорт: двойник rig читает фиксированные первые 512 байт как UTF-8
   // и может ошибочно отвергнуть запрос с многобайтным символом на этой границе.
   const second = await withServer({ argv: [...S1_ARGV, `--allow-rule=name:OpenSession,${name},CloseSession`],
     replies: [openReply('1.1', KEY), xmlReply(name, contentsOf(name)), closeReply('1.1')] }, async ({ call }) => {
     const opened = await call('OpenSession');
-    const sessionRef = payload(opened.result).data.Value.sessionRef;
+    // `as`: result вызова tools/call имеет форму результата инструмента, у открытия сеанса data.Value несёт sessionRef.
+    const sessionRef = (payload(opened.result as ToolResult) as WithData<{ readonly Value: { readonly sessionRef: string } }>).data.Value.sessionRef;
     const { result } = await call(name, { ...candidate, sessionRef });
-    assert.deepEqual([result.isError, payload(result).data], [undefined, data]);
+    assert.deepEqual([result!.isError, (payload(result as ToolResult) as WithData).data], [undefined, data]);   // `!`: на вызов приходит ответ с result
     await call('CloseSession', { sessionRef });
   });
   assert.deepEqual([second.code, second.posts.length, second.counters.unexpected], [0, 3, 0]);
-  assert.deepEqual(second.posts.map(({ headers }) => headers.soapaction?.split('/').at(-1)), ['OpenSession"', `${name}"`, 'CloseSession"']);
-  return second.posts[1].text;
+  assert.deepEqual(second.posts.map(({ headers }) => (headers.soapaction as string | undefined)?.split('/').at(-1)), ['OpenSession"', `${name}"`, 'CloseSession"']);   // `as`: на каждый POST приходит ровно один заголовок SOAPAction
+  return second.posts[1]!.text;   // `!`: цикл из трёх POST проверен выше
 }
 
 for (const name of ADD_SAVE) {
@@ -96,6 +105,7 @@ test(`${CREATE}: обратный контроль — наследники, с�
   ] });
   assert.match(derived, /(?:i|xsi):type="[^"]*ScheduleFix"/);
   assert.match(derived, /(?:i|xsi):type="[^"]*WorktimeInterval"/);
+  // `as`: у каждого кандидата в списке есть days.
   for (const [candidate, expectedElement] of [
     [{ ...control, schedule: { ...SCHEDULE, NAME: 'Я'.repeat(257) } }, `<NAME>${'Я'.repeat(257)}</NAME>`],
     [{ ...control, schedule: { ...SCHEDULE, DESC: 'Я'.repeat(257) } }, `<DESC>${'Я'.repeat(257)}</DESC>`],
@@ -104,7 +114,7 @@ test(`${CREATE}: обратный контроль — наследники, с�
     [{ ...control, days: Array(501).fill(null) }, 'ScheduleDay'],
     [{ ...control, days: [{ ...DAY, INTERVALS: Array(501).fill(null) }] }, 'TimeInterval'],
     [{ ...control, days: Array(5).fill({ ...DAY, INTERVALS: Array(400).fill(null) }) }, 'TimeInterval'],
-  ]) {
+  ] as readonly (readonly [candidate: Candidate, expectedElement: string])[]) {
     const body = await reverseControl(CREATE, control, candidate);
     if (expectedElement === 'ScheduleDay' || expectedElement === 'TimeInterval') {
       const count = expectedElement === 'ScheduleDay' || candidate.days.length === 1 ? 501 : 2000;
@@ -125,8 +135,8 @@ test(`${CREATE}: обратный контроль — больше 256 КиБ �
 });
 
 test('DeletePersonScheduleFix и GetPersonScheduleFixes: обязательные GUID сохраняются на проводе, недопустимые не отправляются', async () => {
-  for (const name of ['DeletePersonScheduleFix', 'GetPersonScheduleFixes']) {
-    const args = CASES[name].args;
+  for (const name of ['DeletePersonScheduleFix', 'GetPersonScheduleFixes'] as const) {
+    const args: Readonly<Record<string, string>> = CASES[name].args;
     await accepts(name, args, Object.entries(args));
     for (const field of Object.keys(args)) {
       const { [field]: omitted, ...without } = args;

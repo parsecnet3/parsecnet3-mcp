@@ -4,6 +4,7 @@
 // исходных дельт риска), поэтому операции, добавленные позже, и правки реестра эти значения не ломают. Проверка состава только из чтений идентификаторов — operations-pins.test.ts (не меняется).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Registry, Revision, RevisionRow, Risk } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { SDK_OPERATIONS } from '../src/v2/inventory.ts';
 import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
@@ -15,7 +16,9 @@ const IDENTIFIER_READS = Object.freeze(['GetAllStockIdentifiers', 'GetCardCodeFr
 const PASSAGE_QR_WRITES = Object.freeze(['CreateAdvancedQRGroup', 'CreatePassageRole', 'DeleteAdvancedQRGroup', 'DeletePassageRole', 'SavePassageRole']);
 const OLD_REVISION = '6658368447dca924796fc9be61afac42bb63abb80009a9da16c2eec7d385dfd3';
 /** Пины ДО добавления записей (состав: шесть чтений) и ПОСЛЕ (плюс пять записей), закреплены значениями из предпросмотра; число — размер исполнимого выбора. */
-const PINS = Object.freeze({
+/** Пин и размер выбора до и после добавления записей. */
+type PinRow = { readonly before: readonly [hash: string, size: number]; readonly after: readonly [hash: string, size: number] };
+const PINS: Readonly<Record<string, PinRow>> = Object.freeze({
   all: { before: ['b3029788849946c58d66b31cf35bcc6bb01d62d73b705b6ba4413c2b5009a0de', 6], after: ['0f7554f7b93009862731698e58e289c7b98db01d403a57beb47a78de0275ed34', 11] },
   'risk:write': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['e00a8c36332ec90fd88759263cca799172ae0353edaff1e6efafdc8a8cef6f24', 3] },
   'risk:destructive': { before: ['80d407d366fab8d185708e45c7e906932df2795bace4429cd8b66a8ceb22e98a', 0], after: ['f320703424f44656624987a5247c9885ab0a538d31c983a96b281a51e0ab3bd8', 2] },
@@ -24,24 +27,24 @@ const PINS = Object.freeze({
 });
 const UNCHANGED = ['risk:read;data:access-policy', 'risk:security', 'risk:hardware'];
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const WITH_READS = strip(REGISTRY, IDENTIFIER_READS);
 const WITH_READS_AND_WRITES = strip(REGISTRY, [...IDENTIFIER_READS, ...PASSAGE_QR_WRITES]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
-const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
-const named = (names, risk) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }): [string, RevisionRow] => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
+const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] } satisfies Revision);
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;   // `!`: набор флагов корректен — parseWithFlags отдаёт настройки
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const named = (names: readonly string[], risk: string) => SDK_OPERATIONS.filter((row) => names.includes(row.name) && row.risk === risk).map((row) => row.name).sort();
 
 test('метки пяти операций записи в ТЕКУЩЕЙ редакции равны базовым строкам (domain identifier, data access-policy, risk write/destructive), дельт риска у них нет — хеш редакции этими операциями не меняется', () => {
-  assert.deepEqual(PASSAGE_QR_WRITES.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), [
+  assert.deepEqual(PASSAGE_QR_WRITES.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), [
     ['CreateAdvancedQRGroup', 'identifier', 'write', ['access-policy']], ['CreatePassageRole', 'identifier', 'write', ['access-policy']],
     ['DeleteAdvancedQRGroup', 'identifier', 'destructive', ['access-policy']], ['DeletePassageRole', 'identifier', 'destructive', ['access-policy']], ['SavePassageRole', 'identifier', 'write', ['access-policy']],
   ]);
   for (const name of PASSAGE_QR_WRITES) assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет — строка = базовая строка`);
-  for (const name of PASSAGE_QR_WRITES) assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+  for (const name of PASSAGE_QR_WRITES) assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);   // `!`: имена пяти записей есть и в текущей, и в замороженной редакции
 });
 
 test('переходы пина на ФИКСИРОВАННОМ составе (чтения → чтения + записи, замороженная редакция): all 6→11, остальные правила — по таблице PINS; значения закреплены; старые пины не совпадают с новыми', async () => {
@@ -55,11 +58,11 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора: risk:write добавляет ровно CreateAdvancedQRGroup, CreatePassageRole, SavePassageRole, risk:destructive — DeleteAdvancedQRGroup, DeletePassageRole; множества выведены из таблицы меток, а не из кода операций', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, WITH_READS)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, WITH_READS_AND_WRITES, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);   // `!`: previous-selection задан — дельта посчитана
+    return now.delta!.added.slice().sort();
   };
   assert.deepEqual(await added('risk:write'), named(PASSAGE_QR_WRITES, 'write'));
   assert.deepEqual(named(PASSAGE_QR_WRITES, 'write'), ['CreateAdvancedQRGroup', 'CreatePassageRole', 'SavePassageRole']);
@@ -80,7 +83,7 @@ test('правила, которых пять записей не касаютс
 
 for (const rule of ['risk:write', 'risk:destructive']) {
   test(`запуск ${rule} (состав чтений с записями): пин, действовавший до добавления записей, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
-    const [oldPin] = PINS[rule].before;
+    const [oldPin] = PINS[rule]!.before;   // `!`: правило взято из таблицы PINS
     const refused = await serve(rule, oldPin, WITH_READS_AND_WRITES);
     assert.equal(refused.code, 2);
     assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);

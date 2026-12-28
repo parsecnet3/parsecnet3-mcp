@@ -7,43 +7,52 @@
 // Ожидаемые данные строятся из исходных лексических значений независимо от кода; службы нет, макет на loopback.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { S1_ARGV, callOnce, frameBytesOf, identifierFields, nilElement, plainIdentifierFields, recordXml, s1Replies, stringResult, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import { S1_ARGV, callOnce as callOnceRaw, callOnceFrame as callOnce, frameBytesOf, identifierFields, nilElement, plainIdentifierFields, recordXml, s1Replies, stringResult, tag, withServer, wrap, xmlReply } from './helpers/op-kit.ts';
+import type { RpcMessage } from './helpers/integ-run.ts';
+import type { ServerApi, XmlField } from './helpers/op-kit.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 
-const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+/** Кадр результата `tools/call` — CycleFrame (необязательные `data`, `mcp`, `error`: их читает сценарий, у которого ветвь известна; `!` у `mcp`, `error`, `limit`, `page`, `as <форма>` у `data` — иначе TypeError, как и раньше). */
+type Step = { readonly result: CycleFrame; readonly error: RpcMessage['error']; readonly bytes: number };
+type ArrayOp = { readonly name: string; readonly args: object; readonly element: string; readonly fields: (extra: Readonly<Record<string, string | undefined>>) => XmlField[] };
+
+const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const PERSON = G(0xa1);
-const expectedOf = (fields) => Object.fromEntries(fields.filter(([, value]) => value !== undefined).map(([key, value]) => [key, key === 'IS_PRIMARY' ? value === 'true' : key === 'IDENTIFTYPE' ? Number(value) : value]));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const pageOf = (result) => result.structuredContent.mcp.page;
+const expectedOf = (fields: readonly XmlField[]) => Object.fromEntries(fields.filter(([, value]) => value !== undefined).map(([key, value]) => [key, key === 'IS_PRIMARY' ? value === 'true' : key === 'IDENTIFTYPE' ? Number(value) : value]));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// `!`: блок `mcp` есть у выдачи, страницу которой читает тест; иначе TypeError, как и раньше. Выдача без страниц даёт `undefined` (тест сравнивает с ним явно).
+const pageOf = (result: CycleFrame) => result.structuredContent.mcp!.page;
 
 /** Две операции-массива: имя, аргументы, элемент XML, построитель полей записи. */
-const ARRAYS = [
+const ARRAYS: readonly [ArrayOp, ArrayOp] = [
   { name: 'GetPersonIdentifiers', args: { personID: PERSON }, element: 'Identifier', fields: (extra) => plainIdentifierFields(extra) },
   { name: 'GetAllStockIdentifiers', args: {}, element: 'StockIdentifier', fields: (extra) => identifierFields(extra) },
 ];
-const arrayContents = (op, specs, tail = '') => wrap(`${op.name}Result`, specs.map((fields) => (fields === null ? nilElement(op.element) : recordXml(op.element, fields))).join('') + tail);
-const expectedArray = (specs) => specs.map((fields) => (fields === null ? null : expectedOf(fields)));
-const argvFor = (names, ...extra) => [...S1_ARGV, `--allow-rule=name:${names.join(',')}`, ...extra];
+const arrayContents = (op: ArrayOp, specs: readonly (readonly XmlField[] | null)[], tail = '') => wrap(`${op.name}Result`, specs.map((fields) => (fields === null ? nilElement(op.element) : recordXml(op.element, fields))).join('') + tail);
+const expectedArray = (specs: readonly (readonly XmlField[] | null)[]) => specs.map((fields) => (fields === null ? null : expectedOf(fields)));
+const argvFor = (names: readonly string[], ...extra: string[]) => [...S1_ARGV, `--allow-rule=name:${names.join(',')}`, ...extra];
 
 /** Обход страниц одним процессом: первый вызов, затем вызовы с `mcpCursor` до `complete`. Возвращает страницы и размеры кадров. */
-async function walk(call, name, args) {
-  const results = [], sizes = [];
-  let step = await call(name, args);
+async function walk(call: ServerApi['call'], name: string, args: object) {
+  const results: CycleFrame[] = [], sizes: number[] = [];
+  // `as` (здесь и у шага ниже): `result` ответа tools/call — неразобранная запись; тест читает её по форме CycleFrame
+  let step = await call(name, args) as Step;
   for (;;) {
     assert.equal(step.result.isError, undefined, JSON.stringify(step.result.structuredContent).slice(0, 300));
     results.push(step.result); sizes.push(step.bytes);
     const page = pageOf(step.result);
     if (page === undefined || page.complete) return { results, sizes };
-    step = await call(name, { mcpCursor: page.cursor });
+    step = await call(name, { mcpCursor: page.cursor }) as Step;
   }
 }
-const assertContiguous = (results) => {
+const assertContiguous = (results: readonly CycleFrame[]) => {
   let end = 0;
-  for (const result of results) { const page = pageOf(result); assert.equal(page.start, end, 'страницы идут встык'); assert.ok(page.end > page.start); end = page.end; }
-  assert.equal(end, pageOf(results.at(-1)).total, 'последняя страница заканчивается на total');
-  assert.equal(pageOf(results.at(-1)).complete, true);
-  assert.equal('cursor' in pageOf(results.at(-1)), false, 'у последней страницы курсора нет');
+  for (const result of results) { const page = pageOf(result)!; assert.equal(page.start, end, 'страницы идут встык'); assert.ok(page.end > page.start); end = page.end; }
+  assert.equal(end, pageOf(results.at(-1)!)!.total, 'последняя страница заканчивается на total');   // `!`: страницы есть (проверено выше), иначе TypeError, как и раньше
+  assert.equal(pageOf(results.at(-1)!)!.complete, true);
+  assert.equal('cursor' in pageOf(results.at(-1)!)!, false, 'у последней страницы курсора нет');
 };
-const reassembleBytes = (results) => JSON.parse(Buffer.concat(results.map((result) => Buffer.from(result.structuredContent.data, 'base64'))).toString('utf8'));
+const reassembleBytes = (results: readonly CycleFrame[]) => JSON.parse(Buffer.concat(results.map((result) => Buffer.from(result.structuredContent.data as string, 'base64'))).toString('utf8'));
 
 // ───────────── массивы ─────────────
 
@@ -53,9 +62,9 @@ for (const op of ARRAYS) {
     const out = await withServer({ responseBudgetTest: true, argv: argvFor([op.name], '--max-frame-bytes=4096'), replies: s1Replies('1.1', op.name, arrayContents(op, specs)) }, ({ call }) => walk(call, op.name, op.args));
     const { results, sizes } = out.value;
     assert.ok(results.length > 5, 'ответ не помещается в один кадр');
-    assert.ok(results.every((result) => pageOf(result).mode === 'items'));
+    assert.ok(results.every((result) => pageOf(result)!.mode === 'items'));
     assertContiguous(results);
-    assert.equal(pageOf(results[0]).total, specs.length, 'total — число позиций массива');
+    assert.equal(pageOf(results[0]!)!.total, specs.length, 'total — число позиций массива');
     assert.ok(sizes.every((size) => size <= 4096), `кадры в пределе: ${Math.max(...sizes)}`);
     assert.deepEqual(results.flatMap((result) => result.structuredContent.data), expectedArray(specs), 'склейка items = исходный data, nil на своём месте');
     assert.equal(out.posts.length, 3, 'страницы выдаются из снимка, службу повторно не вызывают');
@@ -68,12 +77,12 @@ for (const op of ARRAYS) {
     const out = await withServer({ responseBudgetTest: true, argv: argvFor([op.name], '--max-frame-bytes=4096'), replies: s1Replies('1.1', op.name, arrayContents(op, specs)) }, ({ call }) => walk(call, op.name, op.args));
     const { results, sizes } = out.value;
     assert.ok(results.length > 3);
-    assert.ok(results.every((result) => pageOf(result).mode === 'json-bytes'), 'элемент не помещается — представление json-bytes от всего data');
+    assert.ok(results.every((result) => pageOf(result)!.mode === 'json-bytes'), 'элемент не помещается — представление json-bytes от всего data');
     assertContiguous(results);
     assert.ok(sizes.every((size) => size <= 4096));
     const expected = expectedArray(specs);
     assert.deepEqual(reassembleBytes(results), expected, 'сборка байтов = исходный data (все поля, позиция nil)');
-    assert.equal(pageOf(results[0]).total, Buffer.byteLength(JSON.stringify(expected), 'utf8'), 'total — байты UTF-8 полного data');
+    assert.equal(pageOf(results[0]!)!.total, Buffer.byteLength(JSON.stringify(expected), 'utf8'), 'total — байты UTF-8 полного data');
     assert.equal(out.posts.length, 3);
   });
 
@@ -87,7 +96,7 @@ for (const op of ARRAYS) {
     assert.equal(pageOf(exact.frame), undefined, 'кадр ровно помещается');
     assert.equal(frameBytesOf(exact.run), size);
     const less = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size - 1}`] });
-    assert.equal(pageOf(less.frame).complete, false, 'на 1 байт больше — страницы');
+    assert.equal(pageOf(less.frame)!.complete, false, 'на 1 байт больше — страницы');
     assert.ok(frameBytesOf(less.run) <= size - 1);
   });
 
@@ -95,7 +104,7 @@ for (const op of ARRAYS) {
     const specs = Array.from({ length: 150 }, (_, i) => op.fields({ CODE: String(i).padStart(8, '0') }));
     const out = await withServer({ responseBudgetTest: true, argv: argvFor([op.name], '--max-frame-bytes=4096'), replies: s1Replies('1.1', op.name, arrayContents(op, specs)) }, async ({ call }) => {
       const first = await call(op.name, op.args);
-      const cursor = pageOf(first.result).cursor;
+      const cursor = pageOf(first.result as CycleFrame)!.cursor!;   // `!`: у неполной страницы курсор есть (иначе TypeError ниже, как и раньше)
       const second = await call(op.name, { mcpCursor: cursor });
       const again = await call(op.name, { mcpCursor: cursor });
       const forged = await call(op.name, { mcpCursor: cursor.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')) });
@@ -104,10 +113,10 @@ for (const op of ARRAYS) {
       const mixed = await call(op.name, { mcpCursor: cursor, ...op.args, лишний: 1 });
       return { second, again, forged, alien, nonsense, mixed };
     });
-    const { second, again, forged, alien, nonsense, mixed } = out.value;
+    const { second, again, forged, alien, nonsense, mixed } = out.value as Record<'second' | 'again' | 'forged' | 'alien' | 'nonsense' | 'mixed', Step>;
     assert.deepEqual(again.result, second.result, 'повтор курсора не сдвигает позицию');
-    for (const refused of [forged, alien, nonsense]) assert.deepEqual([refused.result.isError, refused.result.structuredContent.error.code], [true, 'cursor_invalid']);
-    assert.equal(mixed.result.structuredContent.error.code, 'invalid_arguments');
+    for (const refused of [forged, alien, nonsense]) assert.deepEqual([refused.result.isError, refused.result.structuredContent.error!.code], [true, 'cursor_invalid']);
+    assert.equal(mixed.result.structuredContent.error!.code, 'invalid_arguments');
     assert.equal(out.posts.length, 3, 'продолжения не обращаются к службе');
   });
 
@@ -116,9 +125,9 @@ for (const op of ARRAYS) {
     const out = await withServer({ responseBudgetTest: true, argv: argvFor([op.name], '--max-frame-bytes=4096', '--snapshot-ttl=1'), replies: s1Replies('1.1', op.name, arrayContents(op, specs)) }, async ({ call }) => {
       const first = await call(op.name, op.args);
       await sleep(1300);
-      return call(op.name, { mcpCursor: pageOf(first.result).cursor });
+      return call(op.name, { mcpCursor: pageOf(first.result as CycleFrame)!.cursor });
     });
-    assert.deepEqual([out.value.result.isError, out.value.result.structuredContent.error.code], [true, 'cursor_expired']);
+    assert.deepEqual([(out.value.result as CycleFrame).isError, (out.value.result as CycleFrame).structuredContent.error!.code], [true, 'cursor_expired']);
     assert.equal(out.posts.length, 3);
   });
 }
@@ -129,9 +138,9 @@ test('GetAllStockIdentifiers (карточка: 5000+ записей): 5001 си
   const out = await withServer({ argv: argvFor([op.name]), replies: s1Replies('1.1', op.name, arrayContents(op, specs)) }, ({ call }) => walk(call, op.name, op.args));
   const { results, sizes } = out.value;
   assert.equal(results.length, 15, 'число страниц — измеренное значение для этих данных и кадра 200 000 Б (ответ службы 1 904 332 Б XML); изменение — повод разобраться, а не подогнать число');
-  assert.ok(results.every((result) => pageOf(result).mode === 'items'), 'записи небольшие — режим items');
+  assert.ok(results.every((result) => pageOf(result)!.mode === 'items'), 'записи небольшие — режим items');
   assertContiguous(results);
-  assert.equal(pageOf(results[0]).total, 5001);
+  assert.equal(pageOf(results[0]!)!.total, 5001);
   assert.ok(sizes.every((size) => size <= 200_000), `кадры в пределе: ${Math.max(...sizes)}`);
   const collected = results.flatMap((result) => result.structuredContent.data);
   assert.equal(collected.length, 5001, 'полнота');
@@ -144,22 +153,22 @@ test('курсор одной операции в другой операции 
   const specs = Array.from({ length: 150 }, (_, i) => first.fields({ CODE: String(i).padStart(8, '0') }));
   const out = await withServer({ responseBudgetTest: true, argv: argvFor([first.name, second.name], '--max-frame-bytes=4096'), replies: s1Replies('1.1', first.name, arrayContents(first, specs)) }, async ({ call }) => {
     const page = await call(first.name, first.args);
-    return call(second.name, { mcpCursor: pageOf(page.result).cursor });
+    return call(second.name, { mcpCursor: pageOf(page.result as CycleFrame)!.cursor });
   });
-  assert.equal(out.value.result.structuredContent.error.code, 'cursor_invalid');
+  assert.equal((out.value.result as CycleFrame).structuredContent.error!.code, 'cursor_invalid');
 });
 
 // ───────────── GetIdentifierExtraData (одна запись) ─────────────
 
-const extraXml = (ids) => wrap('GetIdentifierExtraDataResult', tag('PASSAGE_ROLE_ID', G(0xc1)) + tag('ENTRY_LIMIT', '7') + tag('OWNED_COMPONENT_ID', G(0xd1)) + wrap('OWNED_COMPONENT_IDS', ids.map((id) => tag('guid', id)).join('')));
-const extraData = (ids) => ({ PASSAGE_ROLE_ID: G(0xc1), ENTRY_LIMIT: 7, OWNED_COMPONENT_ID: G(0xd1), OWNED_COMPONENT_IDS: ids });
-const GUIDS = (count) => Array.from({ length: count }, (_, i) => G(0x1000 + i));
+const extraXml = (ids: readonly string[]) => wrap('GetIdentifierExtraDataResult', tag('PASSAGE_ROLE_ID', G(0xc1)) + tag('ENTRY_LIMIT', '7') + tag('OWNED_COMPONENT_ID', G(0xd1)) + wrap('OWNED_COMPONENT_IDS', ids.map((id) => tag('guid', id)).join('')));
+const extraData = (ids: readonly string[]) => ({ PASSAGE_ROLE_ID: G(0xc1), ENTRY_LIMIT: 7, OWNED_COMPONENT_ID: G(0xd1), OWNED_COMPONENT_IDS: ids });
+const GUIDS = (count: number) => Array.from({ length: count }, (_, i) => G(0x1000 + i));
 
 test('GetIdentifierExtraData, страницы: запись с 20 000 GUID длиннее кадра по умолчанию — json-bytes от полного data, сборка равна исходной записи, продолжение без POST', async () => {
   const ids = GUIDS(20_000);
   const out = await withServer({ argv: argvFor(['GetIdentifierExtraData']), replies: s1Replies('1.1', 'GetIdentifierExtraData', extraXml(ids)) }, ({ call }) => walk(call, 'GetIdentifierExtraData', { cardCode: '0A0B0C0D' }));
   const { results, sizes } = out.value;
-  assert.ok(results.length > 3 && results.every((result) => pageOf(result).mode === 'json-bytes'));
+  assert.ok(results.length > 3 && results.every((result) => pageOf(result)!.mode === 'json-bytes'));
   assertContiguous(results);
   assert.ok(sizes.every((size) => size <= 200_000), `кадр по умолчанию 200 000 Б: ${Math.max(...sizes)}`);
   assert.deepEqual(reassembleBytes(results), extraData(ids));
@@ -174,11 +183,11 @@ test('GetIdentifierExtraData, страницы: малый кадр 4096 Б — 
     return { walked, foreign };
   });
   const { results, sizes } = out.value.walked;
-  assert.ok(results.length > 3 && results.every((result) => pageOf(result).mode === 'json-bytes'));
+  assert.ok(results.length > 3 && results.every((result) => pageOf(result)!.mode === 'json-bytes'));
   assertContiguous(results);
   assert.ok(sizes.every((size) => size <= 4096));
   assert.deepEqual(reassembleBytes(results), extraData(ids));
-  assert.equal(out.value.foreign.result.structuredContent.error.code, 'cursor_invalid');
+  assert.equal((out.value.foreign.result as CycleFrame).structuredContent.error!.code, 'cursor_invalid');
   assert.equal(out.posts.length, 3);
 });
 
@@ -190,16 +199,16 @@ test('GetIdentifierExtraData: граница frame.fits — запись ров�
   const exact = await callOnce({ responseBudgetTest: true, name: 'GetIdentifierExtraData', args: { cardCode: 'x' }, contents, argv: [`--max-frame-bytes=${size}`] });
   assert.equal(pageOf(exact.frame), undefined);
   const less = await callOnce({ responseBudgetTest: true, name: 'GetIdentifierExtraData', args: { cardCode: 'x' }, contents, argv: [`--max-frame-bytes=${size - 1}`] });
-  assert.deepEqual([pageOf(less.frame).mode, pageOf(less.frame).complete], ['json-bytes', false]);
+  assert.deepEqual([pageOf(less.frame)!.mode, pageOf(less.frame)!.complete], ['json-bytes', false]);
 });
 
 test('GetIdentifierExtraData: просроченный курсор — cursor_expired, без POST', async () => {
   const out = await withServer({ responseBudgetTest: true, argv: argvFor(['GetIdentifierExtraData'], '--max-frame-bytes=4096', '--snapshot-ttl=1'), replies: s1Replies('1.1', 'GetIdentifierExtraData', extraXml(GUIDS(300))) }, async ({ call }) => {
     const first = await call('GetIdentifierExtraData', { cardCode: 'x' });
     await sleep(1300);
-    return call('GetIdentifierExtraData', { mcpCursor: pageOf(first.result).cursor });
+    return call('GetIdentifierExtraData', { mcpCursor: pageOf(first.result as CycleFrame)!.cursor });
   });
-  assert.equal(out.value.result.structuredContent.error.code, 'cursor_expired');
+  assert.equal((out.value.result as CycleFrame).structuredContent.error!.code, 'cursor_expired');
   assert.equal(out.posts.length, 3);
 });
 
@@ -220,7 +229,7 @@ for (const op of STRING_OPS) {
     const exact = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size}`] });
     assert.equal(exact.frame.isError, undefined, 'ровно помещается');
     const over = await callOnce({ responseBudgetTest: true, name: op.name, args: op.args, contents, argv: [`--max-frame-bytes=${size - 1}`] });
-    const error = over.frame.structuredContent.error;
+    const error = over.frame.structuredContent.error!;   // `!`: здесь и ниже у кадров callOnce — тест читает error без проверки ветви выдачи; иначе TypeError, как и раньше
     assert.equal(over.frame.isError, true);
     assert.deepEqual([error.code, error.phase, error.outcome, error.limit], ['frame_limit', 'deliver', null, { name: 'max-frame-bytes', max: size - 1, actual: size }], 'измерено по фактическому кадру');
     assert.equal('data' in over.frame.structuredContent || 'mcp' in over.frame.structuredContent, false, 'ни усечения, ни страниц');
@@ -231,28 +240,28 @@ for (const op of STRING_OPS) {
 // ───────────── ─────────────
 
 test('--max-soap-request — запрос метода с подстановкой ключа ровно в пределе проходит, на 1 байт больше отвергается до сети (soap_request_limit, ноль POST и TCP)', async () => {
-  for (const [name, arg] of [['GetCardCodeFromUID', 'UID'], ['GetIdentifierExtraData', 'cardCode']]) {
+  for (const [name, arg] of [['GetCardCodeFromUID', 'UID'], ['GetIdentifierExtraData', 'cardCode']] as const) {
     const args = { [arg]: 'U'.repeat(1000), ...(name === 'GetCardCodeFromUID' ? { reverseByteOrder: true } : {}) };
     const contents = name === 'GetCardCodeFromUID' ? stringResult(name, { result: 0, value: 'x' }) : '';
     const base = await callOnce({ name, args, contents });
-    const size = base.run.posts[1].body.length;
+    const size = base.run.posts[1]!.body.length;   // `!`: у вызова три POST
     assert.ok(size >= 1024, 'опорный запрос не меньше минимального предела');
     const exact = await callOnce({ name, args, contents, argv: [`--max-soap-request=${size}`] });
     assert.equal(exact.run.posts.length, 3, `${name}: ровно в пределе`);
     const over = await callOnce({ name, args, contents, argv: [`--max-soap-request=${size - 1}`] });
-    assert.deepEqual([over.frame.isError, over.frame.structuredContent.error.code, over.frame.structuredContent.error.limit.name, over.frame.structuredContent.error.limit.max], [true, 'soap_request_limit', 'max-soap-request', size - 1]);
+    assert.deepEqual([over.frame.isError, over.frame.structuredContent.error!.code, over.frame.structuredContent.error!.limit!.name, over.frame.structuredContent.error!.limit!.max], [true, 'soap_request_limit', 'max-soap-request', size - 1]);
     assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0], `${name}: отказ до обращения к службе`);
   }
 });
 
 /** Ответ метода заданного объёма: подбирает размер заполнителя под каждую операцию. */
 const PADDED = {
-  GetPersonIdentifiers: { args: { personID: PERSON }, contents: (n) => wrap('GetPersonIdentifiersResult', recordXml('Identifier', plainIdentifierFields({ NAME: 'Z'.repeat(n) }))) },
-  GetAllStockIdentifiers: { args: {}, contents: (n) => wrap('GetAllStockIdentifiersResult', recordXml('StockIdentifier', identifierFields({ NAME: 'Z'.repeat(n) }))) },
-  GetFreeStockIdentifier: { args: { expectedAccessGroupID: G(0) }, contents: (n) => stringResult('GetFreeStockIdentifier', { result: 0, value: 'Z'.repeat(n) }) },
-  GetUnique4bCardCode: { args: {}, contents: (n) => stringResult('GetUnique4bCardCode', { result: 0, value: 'Z'.repeat(n) }) },
-  GetCardCodeFromUID: { args: { reverseByteOrder: false }, contents: (n) => stringResult('GetCardCodeFromUID', { result: 0, value: 'Z'.repeat(n) }) },
-  GetIdentifierExtraData: { args: { cardCode: 'x' }, contents: (n) => extraXml(GUIDS(Math.ceil(n / 49))) },
+  GetPersonIdentifiers: { args: { personID: PERSON }, contents: (n: number) => wrap('GetPersonIdentifiersResult', recordXml('Identifier', plainIdentifierFields({ NAME: 'Z'.repeat(n) }))) },
+  GetAllStockIdentifiers: { args: {}, contents: (n: number) => wrap('GetAllStockIdentifiersResult', recordXml('StockIdentifier', identifierFields({ NAME: 'Z'.repeat(n) }))) },
+  GetFreeStockIdentifier: { args: { expectedAccessGroupID: G(0) }, contents: (n: number) => stringResult('GetFreeStockIdentifier', { result: 0, value: 'Z'.repeat(n) }) },
+  GetUnique4bCardCode: { args: {}, contents: (n: number) => stringResult('GetUnique4bCardCode', { result: 0, value: 'Z'.repeat(n) }) },
+  GetCardCodeFromUID: { args: { reverseByteOrder: false }, contents: (n: number) => stringResult('GetCardCodeFromUID', { result: 0, value: 'Z'.repeat(n) }) },
+  GetIdentifierExtraData: { args: { cardCode: 'x' }, contents: (n: number) => extraXml(GUIDS(Math.ceil(n / 49))) },
 };
 
 for (const [name, { args, contents }] of Object.entries(PADDED)) {
@@ -260,14 +269,14 @@ for (const [name, { args, contents }] of Object.entries(PADDED)) {
     const size = Buffer.byteLength(xmlReply(name, contents(1500)).body, 'utf8');   // длина тела ответа метода, которое отдаст макет
     assert.ok(size > 1024, 'опорный ответ больше минимального предела');
     const tiny = await callOnce({ name, args, contents: contents(1500), argv: ['--max-soap-response=1024'] });
-    const refused = tiny.frame.structuredContent.error;
-    assert.deepEqual([tiny.frame.isError, refused.code, refused.limit.name, refused.limit.max], [true, 'soap_response_limit', 'max-soap-response', 1024]);
+    const refused = tiny.frame.structuredContent.error!;
+    assert.deepEqual([tiny.frame.isError, refused.code, refused.limit!.name, refused.limit!.max], [true, 'soap_response_limit', 'max-soap-response', 1024]);
     assert.equal('data' in tiny.frame.structuredContent, false, 'частичной выдачи нет');
     assert.equal(tiny.run.posts.length, 3, 'закрытие внутреннего сеанса выполняется и после отказа по размеру');
     const exact = await callOnce({ name, args, contents: contents(1500), argv: [`--max-soap-response=${size}`] });
     assert.equal(exact.frame.isError, undefined, 'ровно в пределе');
     const less = await callOnce({ name, args, contents: contents(1500), argv: [`--max-soap-response=${size - 1}`] });
-    assert.equal(less.frame.structuredContent.error.code, 'soap_response_limit', 'на 1 байт больше');
+    assert.equal(less.frame.structuredContent.error!.code, 'soap_response_limit', 'на 1 байт больше');
   });
 }
 
@@ -277,7 +286,7 @@ test('--max-input-bytes — строка запроса ровно в преде
   const contents = stringResult('GetCardCodeFromUID', { result: 0, value: 'x' });
   const exact = await callOnce({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line}`] });
   assert.deepEqual([exact.frame.isError, exact.run.posts.length], [undefined, 3]);
-  const over = await callOnce({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
+  const over = await callOnceRaw({ name: 'GetCardCodeFromUID', args, contents, argv: [`--max-input-bytes=${line - 1}`] });
   assert.equal(over.run.frames.some((frame) => frame.error?.code === -32600 && frame.error.message === 'Message too large'), true);
   assert.deepEqual([over.run.counters.tcp, over.run.counters.posts], [0, 0]);
 });

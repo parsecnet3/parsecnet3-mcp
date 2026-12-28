@@ -5,18 +5,25 @@
 // Ожидаемые XML составлены независимо от кода (test/helpers/schedule-xml.ts, expected-xml.ts, op-kit.ts).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Failure, JsonObject, Warning } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, resultOf, runKernel, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, resultOf, runKernel, stringResult, tag, toolCall, wrap } from './helpers/op-kit.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 import { expectedHeaders } from './helpers/expected-xml.ts';
 import { L, cyclePosts, daysNode, holidaysNode, datesNode, scheduleNode } from './helpers/schedule-xml.ts';
+import type { ScheduleNode } from './helpers/schedule-xml.ts';
 
-const VERSIONS = ['1.1', '1.2'];
-const g = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const VERSIONS = ['1.1', '1.2'] as const;
+const g = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SCHEDULE_ID = g(0xa1);
 const ZERO = '00000000-0000-0000-0000-000000000000';
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+/** Форма StringResult в выдаче (`data` приводится к ней через `as`: схема ответа записи известна, общий тип Json её не раскрывает). */
+type StringReceipt = { readonly $type?: string; readonly Result: number; readonly ErrorMessage?: string; readonly Value?: string };
+type Mcp = { readonly outcome?: string; readonly dataState?: string; readonly warnings?: readonly Warning[] };
+// `as`: у выдачи с данными есть `data` (StringResult), у отказа службы — `mcp`, у отказа до сети — `error` (Failure); проверки читают только то, что есть в ветви, иначе TypeError, как и раньше.
+const data = (frame: CycleFrame) => frame.structuredContent.data as StringReceipt;
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as Mcp;
+const errorOf = (frame: { readonly structuredContent: object }) => (frame.structuredContent as Failure).error;
 const receipt = stringResult;
 
 /** Расписание доступа для CreateAccessSchedule (объявленный тип AccessSchedule — без $type) и для SaveSchedule (объявлен Schedule — нужен $type по PDF). */
@@ -27,7 +34,8 @@ const FIX = { DATE: '2026-01-06T00:00:00', INDEX: 0, ACTION: 1, INTERVALS: [] };
 const HOLIDAYS = [{ NAME: 'Новый год', MONTH: 1, DAY: 1 }];
 
 /** Восемь операций: аргументы, узлы запроса после sessionID (ожидание построено независимо от кода), риск, наличие Value (GuidResult). */
-const OPS = [
+type Op = { name: string; args: JsonObject; nodes: readonly ScheduleNode[]; risk: string; effect: string; data: string; guid?: true };
+const OPS: readonly Op[] = [
   { name: 'CreateAccessSchedule', args: { schedule: ACCESS, days: [DAY] }, nodes: [scheduleNode('schedule', ACCESS), daysNode('days', 'ScheduleDay', [DAY])], risk: 'write', effect: 'write', data: 'access-schedule', guid: true },
   { name: 'SaveSchedule', args: { schedule: ACCESS_TYPED }, nodes: [scheduleNode('schedule', ACCESS_TYPED)], risk: 'security', effect: 'security_write', data: 'schedule' },
   { name: 'SetScheduleDays', args: { scheduleID: SCHEDULE_ID, days: [DAY] }, nodes: [L('scheduleID', SCHEDULE_ID), daysNode('days', 'ScheduleDay', [DAY])], risk: 'security', effect: 'security_write', data: 'schedule' },
@@ -37,7 +45,7 @@ const OPS = [
   { name: 'SetHolidays', args: { holidays: HOLIDAYS }, nodes: [holidaysNode('holidays', HOLIDAYS)], risk: 'security', effect: 'security_write', data: 'holiday' },
   { name: 'DeleteHolidays', args: { holidays: HOLIDAYS }, nodes: [holidaysNode('holidays', HOLIDAYS)], risk: 'destructive', effect: 'destructive', data: 'holiday' },
 ];
-const ok = (op, extra = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: g(0xe1) } : {}), ...extra });
+const ok = (op: Op, extra: { message?: string | undefined } = {}) => receipt(op.name, { result: 0, ...(op.guid ? { value: g(0xe1) } : {}), ...extra });
 
 // ───────────── точные POST, все поля ответа ─────────────
 
@@ -58,15 +66,15 @@ test('заголовки метода: SOAPAction «пространство/И�
   for (const op of OPS) for (const version of VERSIONS) {
     const { run } = await callOnce({ name: op.name, args: op.args, version, contents: ok(op) });
     const expected = expectedHeaders({ version, method: op.name });
-    const { headers } = run.posts[1];
-    assert.ok(headers['content-type'].startsWith(expected.mediaType), `${op.name} ${version}: ${headers['content-type']}`);
+    const { headers } = run.posts[1]!;   // `!`: у вызова три POST; `!` у content-type: заголовок есть в каждом POST, иначе TypeError, как и раньше
+    assert.ok(headers['content-type']!.startsWith(expected.mediaType), `${op.name} ${version}: ${headers['content-type']}`);
     if (version === '1.1') assert.equal(headers.soapaction, expected.soapAction, op.name);
-    else assert.ok(headers['content-type'].includes(`action="${expected.actionParameter}"`), `${op.name}: action в Content-Type (${headers['content-type']})`);
+    else assert.ok(headers['content-type']!.includes(`action="${expected.actionParameter}"`), `${op.name}: action в Content-Type (${headers['content-type']})`);
   }
 });
 
 test('CreateAccessSchedule: GuidResult.Value — как пришёл (регистр шестнадцатеричных цифр сохраняется, нулевой GUID — обычное значение); Value обязателен по WSDL', async () => {
-  const op = OPS[0];
+  const op = OPS[0]!;   // `!`: первый элемент таблицы OPS
   for (const value of ['0A0B0C0D-0E0F-4A0B-8C0D-0E0F0A0B0C0D', '0a0b0c0d-0e0f-4a0b-8c0d-0e0f0a0b0c0d', ZERO]) {
     const { frame } = await callOnce({ name: op.name, args: op.args, contents: receipt(op.name, { result: 0, value }) });
     assert.deepEqual([frame.isError, data(frame)], [undefined, { Result: 0, Value: value }]);
@@ -121,7 +129,7 @@ test('ответ метода без элемента …Result — исход �
   for (const op of OPS) {
     const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: '' });
     assert.deepEqual([frame.isError, mcp(frame).outcome, mcp(frame).dataState, 'data' in frame.structuredContent], [true, 'unknown', 'absent', false], op.name);
-    assert.deepEqual(mcp(frame).warnings.map((warning) => warning.code), ['receipt_absent'], op.name);
+    assert.deepEqual(mcp(frame).warnings!.map((warning) => warning.code), ['receipt_absent'], op.name);
     assert.equal(run.posts.length, 3, `${op.name}: метод отправлен один раз`);
   }
 });
@@ -138,7 +146,7 @@ test('квитанция повреждена: xsi:nil результата, н�
 
 test('Result=0 без обязательного GuidResult.Value или с Value не по шаблону GUID — ответ невалиден (xml_invalid), но служба подтвердила запись: исход executed_unreadable, а не rejected и не unknown; data нет', async () => {
   for (const value of [undefined, 'не-guid']) {
-    const { frame } = await callOnce({ name: 'CreateAccessSchedule', args: OPS[0].args, contents: receipt('CreateAccessSchedule', { result: 0, value }) });
+    const { frame } = await callOnce({ name: 'CreateAccessSchedule', args: OPS[0]!.args, contents: receipt('CreateAccessSchedule', { result: 0, value }) });
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome, 'data' in frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], String(value));
   }
 });
@@ -150,7 +158,7 @@ test('ответ с неизвестным полем результата: пр
     assert.deepEqual([confirmed.frame.isError, errorOf(confirmed.frame).code, errorOf(confirmed.frame).outcome, 'data' in confirmed.frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], `${op.name}: лишнее поле при Result=0`);
     assert.equal(confirmed.run.posts.length, 3, `${op.name}: повторов нет`);
     const refused = await callOnce({ name: op.name, args: op.args, contents: wrap(`${op.name}Result`, `${tag('Result', -1)}${guid}${tag('EXTRA', '1')}`) });
-    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
+    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp!.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: лишнее поле при Result=-1`);
   }
   for (const op of OPS.filter((item) => !item.guid)) {
     const typed = `<${op.name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="НетТакогоТипа">${tag('Result', 0)}</${op.name}Result>`;
@@ -162,7 +170,7 @@ test('ответ с неизвестным полем результата: пр
 // ───────────── неверные аргументы — ноль сети ─────────────
 
 const DT = '2026-01-05T00:00:00';
-const BAD = [
+const BAD: readonly (readonly [name: string, args: unknown])[] = [
   ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, IS_WEEK: true, HOLIDAYS_ACTION: 0 }, лишний: 1 }], ['CreateAccessSchedule', { schedule: null }], ['CreateAccessSchedule', { days: null }], ['CreateAccessSchedule', { schedule: 'строка' }],
   ['CreateAccessSchedule', { schedule: { ID: 'не-guid', IS_WEEK: true, HOLIDAYS_ACTION: 0 } }], ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, HOLIDAYS_ACTION: 0 } }], ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, IS_WEEK: 'true', HOLIDAYS_ACTION: 0 } }],
   ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, IS_WEEK: true, HOLIDAYS_ACTION: 0, NAME: null } }], ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, IS_WEEK: true, HOLIDAYS_ACTION: 0, HOURS_PER_WEEK: 40 } }],
@@ -201,13 +209,13 @@ test('неверные аргументы всех восьми операций
 });
 
 test('null у необязательного не-nillable аргумента: массивы верхнего уровня, schedule и NAME выбранной ветви дают omit_field; в двух неоднозначных записях отказ без подсказки', async () => {
-  const top = [['CreateAccessSchedule', { days: null }], ['SetScheduleDays', { scheduleID: SCHEDULE_ID, days: null }], ['SetScheduleFix', { scheduleID: SCHEDULE_ID, fixes: null }],
+  const top: readonly (readonly [name: string, args: unknown])[] = [['CreateAccessSchedule', { days: null }], ['SetScheduleDays', { scheduleID: SCHEDULE_ID, days: null }], ['SetScheduleFix', { scheduleID: SCHEDULE_ID, fixes: null }],
     ['DeleteScheduleDays', { scheduleID: SCHEDULE_ID, days: null }], ['SetHolidays', { holidays: null }], ['DeleteHolidays', { holidays: null }]];
   for (const [name, args] of top) {
     const { frame } = await callOnce({ name, args, replies: [] });
     assert.deepEqual([errorOf(frame).code, errorOf(frame).reason], ['invalid_arguments', 'omit_field'], `${name} ${JSON.stringify(args).slice(0, 70)}`);
   }
-  const nested = [
+  const nested: readonly (readonly [name: string, args: unknown, reason: string | undefined])[] = [
     ['CreateAccessSchedule', { schedule: null }, 'omit_field'],
     ['CreateAccessSchedule', { schedule: { ID: SCHEDULE_ID, IS_WEEK: true, HOLIDAYS_ACTION: 0, NAME: null } }, 'omit_field'],
     ['CreateAccessSchedule', { days: [{ DATE: DT, INDEX: 1, INTERVALS: null }] }, undefined],
@@ -224,7 +232,7 @@ test('null у необязательного не-nillable аргумента: �
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, исход not_sent, ноль POST); по умолчанию внутренний сеанс запрещён', async () => {
   for (const op of OPS) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${op.name}`], messages: [toolCall(2, op.name, op.args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
+    const frame = resultOf(run) as CycleFrame;   // `as`: форма `result` ответа `tools/call` — CycleFrame (как в callOnce)
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'internal_session_denied', 'not_sent'], op.name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], op.name);
   }
@@ -236,7 +244,7 @@ test('записи объявлены честно: риск и эффект п�
   const risks = OPS.map((op) => op.risk);
   assert.deepEqual([risks.filter((risk) => risk === 'write').length, risks.filter((risk) => risk === 'security').length, risks.filter((risk) => risk === 'destructive').length], [1, 4, 3]);
   for (const op of OPS) {
-    const entry = REGISTRY.find((item) => item.name === op.name).operation;
+    const entry = REGISTRY.find((item) => item.name === op.name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть операция
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass], [op.risk, op.effect, true, 'S1'], op.name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [false, false, op.risk === 'destructive', true], op.name);
     assert.ok([...entry.description].length <= 400, `${op.name}: ${[...entry.description].length}`);

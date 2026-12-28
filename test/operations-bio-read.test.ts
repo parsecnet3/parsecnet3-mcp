@@ -7,20 +7,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REGISTRY } from '../src/registry.ts';
-import { bodiesOf, callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
+import { bodiesOf, callOnceFrame as callOnce, nilElement, s1Posts, wrap } from './helpers/op-kit.ts';
 import { G, bioArray, bioArrayData, bioData, bioFields, bioXml } from './helpers/bio-kit.ts';
+import type { FieldEntry } from './helpers/expected-xml.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
 
-const VERSIONS = ['1.1', '1.2'];
+/** Запись BioIdentifier в data: поля, которые читают проверки. */
+type BioRecord = { readonly SYSTEM_ID: string; readonly BIO_ID: string; readonly BIO_DESCRIPTOR: string };
+/** Служебные сведения ответа: `dataState` в общем типе кадра не описан. */
+type McpInfo = NonNullable<CycleFrame['structuredContent']['mcp']> & { readonly dataState?: string };
+
+const VERSIONS = ['1.1', '1.2'] as const;
 const PERSON = G(0xa1);
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
+// `as`: data чтения — массив записей BioIdentifier (nil-позиции отдельно не читаются); служебные сведения дополняются полем dataState. `!`: `error` читается только там, где по замыслу теста ответ — отказ ядра
+const data = (frame: CycleFrame) => frame.structuredContent.data as BioRecord[];
+const mcp = (frame: CycleFrame) => frame.structuredContent.mcp as McpInfo;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;
 /** Три чтения: аргументы и ожидаемые поля запроса (после sessionID). */
 const READS = [
   { name: 'GetPersonBioIdentifiers', args: { personID: PERSON }, fields: [['personID', PERSON]] },
   { name: 'GetAllBioIdentifiers', args: { systemID: 'SYS-1' }, fields: [['systemID', 'SYS-1']] },
   { name: 'GetMultipleBioIdentifiers', args: { personIDs: [PERSON, G(0xa2)], systemID: 'SYS-1' }, fields: [['personIDs', [['guid', PERSON], ['guid', G(0xa2)]]], ['systemID', 'SYS-1']] },
-];
+] as const;
 
 // ───────────── ─────────────
 
@@ -34,15 +42,16 @@ test('три чтения: точный POST внутреннего цикла �
     assert.equal(frame.isError, undefined, `${op.name} SOAP ${version}`);
     assert.deepEqual(data(frame), bioArrayData([full, sparse, null, empty]), `${op.name}: все поля записей, nil-позиция`);
     assert.deepEqual(data(frame)[0], { IDENTIFIER_ID: G(0x11), PERSON_ID: PERSON, SYSTEM_ID: 'SYS-1', BIO_ID: 'BIO-1', BIO_DESCRIPTOR: 'QUJDRA==' }, 'литерал: канонический вид');
-    assert.equal(Object.hasOwn(data(frame)[1], 'BIO_DESCRIPTOR') || Object.hasOwn(data(frame)[1], 'SYSTEM_ID') || Object.hasOwn(data(frame)[1], 'BIO_ID'), false, 'пропуск поля ≠ пустая строка');
-    assert.deepEqual([data(frame)[3].SYSTEM_ID, data(frame)[3].BIO_ID, data(frame)[3].BIO_DESCRIPTOR], ['', '', ''], 'пустое значение отличается от отсутствующего');
+    // `!`: индексы записей — в пределах четырёх позиций ответа; иначе TypeError, как и раньше
+    assert.equal(Object.hasOwn(data(frame)[1]!, 'BIO_DESCRIPTOR') || Object.hasOwn(data(frame)[1]!, 'SYSTEM_ID') || Object.hasOwn(data(frame)[1]!, 'BIO_ID'), false, 'пропуск поля ≠ пустая строка');
+    assert.deepEqual([data(frame)[3]!.SYSTEM_ID, data(frame)[3]!.BIO_ID, data(frame)[3]!.BIO_DESCRIPTOR], ['', '', ''], 'пустое значение отличается от отсутствующего');
     assert.deepEqual(bodiesOf(run), s1Posts(version, op.name, op.fields), `${op.name} SOAP ${version}: три POST точно`);
     assert.equal(frame.content[0].text, JSON.stringify(frame.structuredContent), 'content — полная копия structuredContent');
   }
 });
 
 test('BIO_DESCRIPTOR в ответе: пустое (<BIO_DESCRIPTOR/>), 1, 2, 3 байта (паддинг), с пробелами и переводами строк внутри, 20 КиБ — каноническая форма Buffer, пустое ≠ пропуск; нулевые GUID — обычные значения', async () => {
-  const bytes = (n) => Array.from({ length: n }, (_, i) => (i * 7 + 1) % 256);
+  const bytes = (n: number) => Array.from({ length: n }, (_, i) => (i * 7 + 1) % 256);
   const lexicals = ['', Buffer.from(bytes(1)).toString('base64'), Buffer.from(bytes(2)).toString('base64'), Buffer.from(bytes(3)).toString('base64'), 'QU\tJD\r\nRA==', ' QUJD ', Buffer.alloc(20 * 1024, 0xcd).toString('base64')];
   const specs = lexicals.map((BIO_DESCRIPTOR) => bioFields({ BIO_DESCRIPTOR, IDENTIFIER_ID: '00000000-0000-0000-0000-000000000000' }));
   const { frame } = await callOnce({ name: 'GetAllBioIdentifiers', args: {}, contents: bioArray('GetAllBioIdentifiers', specs) });
@@ -70,7 +79,7 @@ test('пустой массив, отсутствие результата и xs
 
 test('запись неверной формы (неизвестное поле, нет обязательного PERSON_ID или IDENTIFIER_ID, недопустимый base64, чужой порядок полей, неизвестный xsi:type, чужой элемент массива) — xml_invalid, без data и без усечённого ответа', async () => {
   const f = bioFields();
-  const swapped = [f[1], f[0], f[2], f[3], f[4]];
+  const swapped = [f[1]!, f[0]!, f[2]!, f[3]!, f[4]!];   // `!`: bioFields() возвращает пять полей записи
   const broken = [
     bioArray('X', [[...f, ['EXTRA', '1']]]), bioArray('X', [f.filter(([key]) => key !== 'PERSON_ID')]), bioArray('X', [f.filter(([key]) => key !== 'IDENTIFIER_ID')]),
     bioArray('X', [bioFields({ BIO_DESCRIPTOR: 'QUJDRA=' })]), bioArray('X', [bioFields({ BIO_DESCRIPTOR: 'QU-D' })]), bioArray('X', [bioFields({ BIO_DESCRIPTOR: 'QUJDRB==' })]),
@@ -92,7 +101,7 @@ test('GetPersonBioIdentifiers: нулевой и ненулевой GUID, рег
 });
 
 test('GetAllBioIdentifiers: systemID пропущен / "" / пробелы / юникод — разные точные XML обеих версий (пропуск ≠ ""), смысл пропуска MCP не навязывает', async () => {
-  const cases = [[{}, []], [{ systemID: '' }, [['systemID', '']]], [{ systemID: '  ' }, [['systemID', '  ']]], [{ systemID: 'SYS-1' }, [['systemID', 'SYS-1']]], [{ systemID: '<&>Ж😀' }, [['systemID', '<&>Ж😀']]]];
+  const cases: readonly (readonly [args: Record<string, string>, fields: readonly FieldEntry[]])[] = [[{}, []], [{ systemID: '' }, [['systemID', '']]], [{ systemID: '  ' }, [['systemID', '  ']]], [{ systemID: 'SYS-1' }, [['systemID', 'SYS-1']]], [{ systemID: '<&>Ж😀' }, [['systemID', '<&>Ж😀']]]];
   const seen = new Set();
   for (const [args, fields] of cases) for (const version of VERSIONS) {
     const { run } = await callOnce({ name: 'GetAllBioIdentifiers', args, version, contents: bioArray('GetAllBioIdentifiers', []) });
@@ -105,8 +114,8 @@ test('GetAllBioIdentifiers: systemID пропущен / "" / пробелы / ю
 test('GetMultipleBioIdentifiers: personIDs пропущен / [] / 1 / дубликаты и порядок сохраняются / 10 000 GUID; systemID пропущен / "" / значение — разные точные XML (порядок полей WSDL: personIDs, systemID)', async () => {
   const dup = [G(3), G(1), G(3), G(2)];
   const many = Array.from({ length: 10_000 }, (_, i) => G(i % 977));
-  const list = (ids) => ['personIDs', ids.map((id) => ['guid', id])];
-  const cases = [
+  const list = (ids: readonly string[]): FieldEntry => ['personIDs', ids.map((id): FieldEntry => ['guid', id])];
+  const cases: readonly (readonly [args: Record<string, unknown>, fields: readonly FieldEntry[]])[] = [
     [{}, []], [{ personIDs: [] }, [['personIDs', []]]], [{ personIDs: [PERSON] }, [list([PERSON])]], [{ personIDs: dup, systemID: '' }, [list(dup), ['systemID', '']]],
     [{ systemID: 'SYS-1' }, [['systemID', 'SYS-1']]], [{ personIDs: many, systemID: 'SYS-1' }, [list(many), ['systemID', 'SYS-1']]], [{ personIDs: [G(0), 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D'] }, [list([G(0), 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D'])]],
   ];
@@ -121,7 +130,7 @@ test('GetMultipleBioIdentifiers: personIDs пропущен / [] / 1 / дубл�
   assert.equal(seen.size, cases.length * 2, 'пропуск, [] и значения — разные тела');
 });
 
-const BAD = [
+const BAD: readonly (readonly [name: string, args: unknown])[] = [
   ['GetPersonBioIdentifiers', {}], ['GetPersonBioIdentifiers', { personID: 'zzz' }], ['GetPersonBioIdentifiers', { personID: null }], ['GetPersonBioIdentifiers', { personID: PERSON, лишний: 1 }], ['GetPersonBioIdentifiers', { sessionRef: 'чужая', personID: PERSON }],
   ['GetAllBioIdentifiers', { systemID: null }], ['GetAllBioIdentifiers', { systemID: 5 }], ['GetAllBioIdentifiers', { лишний: 1 }], ['GetAllBioIdentifiers', { sessionRef: 'чужая' }],
   ['GetMultipleBioIdentifiers', { personIDs: null }], ['GetMultipleBioIdentifiers', { personIDs: ['не-guid'] }], ['GetMultipleBioIdentifiers', { personIDs: [null] }], ['GetMultipleBioIdentifiers', { personIDs: PERSON }],
@@ -140,7 +149,7 @@ test('неверные аргументы трёх чтений (GUID, nil у н
 
 test('чтения объявлены честно: risk read, effect read, changesData false, readOnlyHint=true и idempotentHint=true, paging local; описание ≤400 символов и предупреждает о биометрии в истории хоста; метки biometrics', () => {
   for (const { name } of READS) {
-    const entry = REGISTRY.find((item) => item.name === name).operation;
+    const entry = REGISTRY.find((item) => item.name === name)!.operation!;   // `!`: имя операции взято из реестра, у записи есть operation
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass, entry.resultPolicy, entry.paging], ['read', 'read', false, 'S1', 'value', 'local'], name);
     assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [true, true, false, true], name);
     assert.ok([...entry.description].length <= 400, `${name}: ${[...entry.description].length}`);
@@ -155,6 +164,6 @@ test('один и тот же ответ с bioXml и ожидаемым data: �
   const withoutField = bioFields({ BIO_DESCRIPTOR: undefined });
   const { frame } = await callOnce({ name: 'GetPersonBioIdentifiers', args: { personID: PERSON }, contents: bioArray('GetPersonBioIdentifiers', [withEmpty, withoutField]) });
   assert.deepEqual(data(frame), [bioData(withEmpty), bioData(withoutField)]);
-  assert.equal(Object.hasOwn(data(frame)[0], 'BIO_DESCRIPTOR'), true);
-  assert.equal(Object.hasOwn(data(frame)[1], 'BIO_DESCRIPTOR'), false);
+  assert.equal(Object.hasOwn(data(frame)[0]!, 'BIO_DESCRIPTOR'), true);   // `!`: в ответе две записи
+  assert.equal(Object.hasOwn(data(frame)[1]!, 'BIO_DESCRIPTOR'), false);
 });

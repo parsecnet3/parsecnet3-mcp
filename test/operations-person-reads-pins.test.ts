@@ -10,7 +10,8 @@ const METHODS = ['FindInBlackList', 'FindPeople', 'FindPersonByIdentifier', 'Fin
   'GetMultiplePersons', 'GetPerson', 'GetPersonExtraFieldValue', 'GetPersonExtraFieldValues', 'GetPersonsChangedAfter', 'PersonSearch', 'ValidateExtraFieldValue'];
 const BEFORE = registryAfterSubscriptions();
 const AFTER = registryAfterSubscriptions(METHODS);
-const PINS = [
+type Pin = readonly [rule: string, count: number, changed: readonly string[], oldPin: string, newPin: string];
+const PINS: readonly Pin[] = [
   ['all', 107, METHODS, '97c84f084cda8a9d48d82def490bb85bfeb809eaaf967b5af159d488ce4f189b', 'c505d35bdb58f260bd98a5d3e6766cc917e77fa4971763b55523f588c9574451'],
   ['risk:read', 42, METHODS, 'bb38e98d7d0504c908224ea81dc82a767291dfffe5ba6cffad99912ce156aed8', '8776fe007b82f302a870722306f1c21049f42f45ead0f9827d2775dae50810f3'],
   ['domain:person', 19, ['FindPeople', 'FindPersonByIdentifier', 'GetMultiplePersons', 'GetPerson', 'GetPersonExtraFieldValue',
@@ -29,7 +30,7 @@ const PINS = [
 test('пины выбора: историческая редакция меток и состав деклараций закреплены', () => {
   const revision = REVISION_AFTER_SUBSCRIPTIONS;
   const rows = revision.names().map((name) => {
-    const { domain, risk, data } = revision.rowFor(name);
+    const { domain, risk, data } = revision.rowFor(name)!;   // `!`: имя взято из списка редакции — строка есть
     return [name, domain, risk, data];
   });
   assert.equal(createHash('sha256').update(JSON.stringify(rows)).digest('hex'), revision.sha256);
@@ -39,8 +40,8 @@ test('пины выбора: историческая редакция мето�
 for (const [rule, count, changed, oldPin, newPin] of PINS) {
   test(`пины выбора — ${rule}: прежнее число имён и историческая дельта выбора`, async () => {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);
-    const current = compilePolicy({ ...config, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
+    const old = compilePolicy(config!, BEFORE, REVISION_AFTER_SUBSCRIPTIONS);   // `!`: набор флагов корректен — parseWithFlags отдаёт настройки
+    const current = compilePolicy({ ...config!, 'previous-selection': old.selected }, AFTER, REVISION_AFTER_SUBSCRIPTIONS);
     assert.deepEqual([old.selected.length, current.selected.length, old.hash, current.hash], [count - changed.length, count, oldPin, newPin], rule);
     assert.deepEqual(current.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(current.requiresPin, true);
@@ -48,8 +49,8 @@ for (const [rule, count, changed, oldPin, newPin] of PINS) {
 }
 
 test('пины выбора: исторический запуск со старым пином отвергается, с новым проходит без TCP и POST', async () => {
-  const [rule, , , oldPin, newPin] = PINS[0];
-  const run = (pin) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
+  const [rule, , , oldPin, newPin] = PINS[0]!;   // `!`: таблица PINS не пуста
+  const run = (pin: string) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`],
     registry: AFTER, revision: REVISION_AFTER_SUBSCRIPTIONS, fixture: { replies: [] } });
   const refused = await run(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);

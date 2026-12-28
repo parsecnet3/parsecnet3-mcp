@@ -20,7 +20,8 @@ const EXTRA_READ_OPS = [
 const before = registryAfterSubscriptions(EXTRA_READ_OPS);
 const after = registryAfterSubscriptions([...EXTRA_READ_OPS, ...METHODS]);
 const revision = REVISION_AFTER_SUBSCRIPTIONS;
-const cases = [
+type Case = readonly [rule: string, count: number, changed: readonly string[], oldPin: string];
+const cases: readonly Case[] = [
   ['all', 137, METHODS, 'f8852be5d46521e1a5c248f99bdab1c5a594bee57f55d701497f5700853a5bf8'],
   ['risk:write', 27, METHODS, '154ff06682260ad782245f9a0e9758aff7e28e8cf5580ffe3aa21f3beb3affe4'],
   ['risk:read', 68, [], '6032e6e9574acc8d1e4dc95090700062f128a7b6f9034d0673369e5b232d374e'],
@@ -36,8 +37,8 @@ const cases = [
 for (const [rule, count, changed, oldPin] of cases) {
   test(`запись персон: ${rule} сохраняет состав, пин меняется только при смене контракта`, async () => {
     const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`]);
-    const old = compilePolicy(config, before, revision);
-    const next = compilePolicy({ ...config, 'previous-selection': old.selected }, after, revision);
+    const old = compilePolicy(config!, before, revision);   // `!`: набор флагов корректен — parseWithFlags отдаёт настройки
+    const next = compilePolicy({ ...config!, 'previous-selection': old.selected }, after, revision);
     assert.deepEqual([old.selected.length, next.selected.length, old.hash], [count - changed.length, count, oldPin], rule);
     assert.deepEqual(next.delta, { added: [...changed].sort(), removed: [] }, rule);
     assert.equal(next.requiresPin, true);
@@ -46,11 +47,11 @@ for (const [rule, count, changed, oldPin] of cases) {
 }
 
 test('запись персон: прежний пин записи отклонён, новый принят без TCP или POST', async () => {
-  const [rule, , , oldPin] = cases[1];
+  const [rule, , , oldPin] = cases[1]!;   // `!`: таблица cases содержит запись риска write
   const allow = `--allow-rule=${rule}`;
   const { config } = await parseWithFlags([CATALOG_FLAG, '--preview', allow]);
-  const { hash: newPin } = compilePolicy(config, after, revision);
-  const run = (hash) => runKernel({ argv: [...S1_ARGV, allow, `--expect-selection=${hash}`], revision, registry: after, fixture: { replies: [] } });
+  const { hash: newPin } = compilePolicy(config!, after, revision);
+  const run = (hash: string) => runKernel({ argv: [...S1_ARGV, allow, `--expect-selection=${hash}`], revision, registry: after, fixture: { replies: [] } });
   const refused = await run(oldPin);
   assert.deepEqual([refused.code, refused.stdout, refused.counters.tcp, refused.posts.length], [2, '', 0, 0]);
   assert.match(refused.stderr, /ключ expect-selection: хеш выбора не совпал/);

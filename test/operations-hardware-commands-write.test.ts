@@ -11,16 +11,24 @@ import { REVISION } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { DELETE_ORG_UNIT } from './helpers/integ-samples.ts';
-import { CATALOG_FLAG, S1_ARGV, bodiesOf, callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, withServer, wrap } from './helpers/op-kit.ts';
+import { CATALOG_FLAG, S1_ARGV, bodiesOf, callOnceFrame as callOnce, nilElement, runKernel, resultOf, s1Posts, stringResult, tag, toolCall, withServer, wrap } from './helpers/op-kit.ts';
+import type { CycleFrame } from './helpers/op-cycles.ts';
+import type { Warning } from '../contracts/kernel.d.mts';
 
-const VERSIONS = ['1.1', '1.2'];
-const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+/** Квитанция BaseResult в `data`; служебный блок выдачи и инструмент листинга — с полями, которые читает тест. */
+type Receipt = { readonly Result: number; readonly ErrorMessage?: string };
+type Mcp = { readonly outcome?: string | undefined; readonly warnings?: readonly Warning[] | undefined; readonly dataState?: string | undefined };
+type ListedTool = { readonly name: string; readonly annotations: { readonly readOnlyHint: boolean; readonly idempotentHint: boolean; readonly destructiveHint: boolean; readonly openWorldHint: boolean } };
+
+const VERSIONS = ['1.1', '1.2'] as const;
+const G = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const TERRITORY = G(0xa1), PERSON = G(0xb2), UNIT = G(0xc3);
 const ZERO = '00000000-0000-0000-0000-000000000000';
-const data = (frame) => frame.structuredContent.data;
-const mcp = (frame) => frame.structuredContent.mcp;
-const errorOf = (frame) => frame.structuredContent.error;
-const entryOf = (name) => REGISTRY.find((item) => item.name === name).operation;
+// `as`: data ответа записи — квитанция Receipt; `!`: тест читает mcp и error без проверки ветви выдачи (при отсутствии — TypeError, как и раньше) и берёт операцию из штатного реестра
+const data = (frame: CycleFrame) => frame.structuredContent.data as Receipt;
+const mcp = (frame: CycleFrame): Mcp => frame.structuredContent.mcp!;
+const errorOf = (frame: CycleFrame) => frame.structuredContent.error!;
+const entryOf = (name: string) => REGISTRY.find((item) => item.name === name)!.operation!;
 
 /** Четыре операции: типовые аргументы, ожидаемые поля запроса (после sessionID), класс риска. */
 const OPS = [
@@ -28,8 +36,8 @@ const OPS = [
   { name: 'SendVerificationCommand', args: { territoryID: TERRITORY, personID: PERSON, passAllow: true }, fields: [['territoryID', TERRITORY], ['personID', PERSON], ['passAllow', 'true']], risk: 'hardware' },
   { name: 'DeletePerson', args: { personID: PERSON }, fields: [['personID', PERSON]], risk: 'destructive' },
   { name: 'DeleteOrgUnit', args: { orgUnitID: UNIT }, fields: [['orgUnitID', UNIT]], risk: 'destructive' },
-];
-const ok = (op, extra = {}) => stringResult(op.name, { result: 0, ...extra });
+] as const;
+const ok = (op: { readonly name: string }, extra: { message?: string } = {}) => stringResult(op.name, { result: 0, ...extra });
 
 // ───────────── ─────────────
 
@@ -72,7 +80,7 @@ test('SendVerificationCommand: passAllow=true и false дают <passAllow>true|
 });
 
 test('DeletePerson и DeleteOrgUnit: нулевой и ненулевой GUID, регистр сохраняется, ровно один POST метода; обе версии SOAP', async () => {
-  for (const [op, key] of [[OPS[2], 'personID'], [OPS[3], 'orgUnitID']]) for (const value of [ZERO, op.fields[0][1], 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D']) for (const version of VERSIONS) {
+  for (const [op, key] of [[OPS[2], 'personID'], [OPS[3], 'orgUnitID']] as const) for (const value of [ZERO, op.fields[0][1], 'AABBCCDD-0E0F-4A0B-8C0D-0E0F0A0B0C0D']) for (const version of VERSIONS) {
     const { run } = await callOnce({ name: op.name, args: { [key]: value }, version, contents: ok(op) });
     assert.deepEqual(bodiesOf(run), s1Posts(version, op.name, [[key, value]]), `${op.name} SOAP ${version}`);
     assert.equal(bodiesOf(run).filter((body) => body.includes(`<${op.name} xmlns=`)).length, 1, `${op.name}: метод отправлен ровно один раз`);
@@ -120,7 +128,7 @@ test('ответ метода без элемента …Result — исход �
   for (const op of OPS) {
     const { run, frame } = await callOnce({ name: op.name, args: op.args, contents: '' });
     assert.deepEqual([frame.isError, mcp(frame).outcome, mcp(frame).dataState, 'data' in frame.structuredContent], [true, 'unknown', 'absent', false], op.name);
-    assert.deepEqual(mcp(frame).warnings.map((warning) => warning.code), ['receipt_absent'], op.name);
+    assert.deepEqual(mcp(frame).warnings!.map((warning) => warning.code), ['receipt_absent'], op.name);
     assert.equal(run.posts.length, 3, `${op.name}: метод отправлен один раз`);
   }
 });
@@ -141,7 +149,7 @@ test('лишнее поле в результате при ПОЛОЖИТЕЛЬ�
     assert.deepEqual([confirmed.frame.isError, errorOf(confirmed.frame).code, errorOf(confirmed.frame).outcome, 'data' in confirmed.frame.structuredContent], [true, 'xml_invalid', 'executed_unreadable', false], `${op.name}: Result=0`);
     assert.equal(confirmed.run.posts.length, 3, `${op.name}: повторов нет`);
     const refused = await callOnce({ name: op.name, args: op.args, contents: wrap(`${op.name}Result`, `${tag('Result', -1)}${tag('EXTRA', '1')}`) });
-    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: Result=-1`);
+    assert.deepEqual([refused.frame.isError, refused.frame.structuredContent.mcp!.outcome, refused.frame.structuredContent.data], [true, 'rejected', { Result: -1 }], `${op.name}: Result=-1`);
     const typed = `<${op.name}Result xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:type="НетТакогоТипа">${tag('Result', 0)}</${op.name}Result>`;
     const unknownType = await callOnce({ name: op.name, args: op.args, contents: typed });
     assert.deepEqual([unknownType.frame.isError, errorOf(unknownType.frame).code, errorOf(unknownType.frame).outcome, 'data' in unknownType.frame.structuredContent], [true, 'bad_receipt', 'unknown', false], `${op.name}: неизвестный xsi:type`);
@@ -150,7 +158,7 @@ test('лишнее поле в результате при ПОЛОЖИТЕЛЬ�
 
 // ───────────── неверные аргументы — ноль сети ─────────────
 
-const BAD = [
+const BAD: [name: string, args: object][] = [
   ['SendHardwareCommand', {}], ['SendHardwareCommand', { territoryID: TERRITORY }], ['SendHardwareCommand', { command: 1 }], ['SendHardwareCommand', { territoryID: 'не-guid', command: 1 }], ['SendHardwareCommand', { territoryID: null, command: 1 }],
   ['SendHardwareCommand', { territoryID: TERRITORY, command: 2147483648 }], ['SendHardwareCommand', { territoryID: TERRITORY, command: -2147483649 }], ['SendHardwareCommand', { territoryID: TERRITORY, command: 1.5 }],
   ['SendHardwareCommand', { territoryID: TERRITORY, command: '1' }], ['SendHardwareCommand', { territoryID: TERRITORY, command: null }], ['SendHardwareCommand', { territoryID: TERRITORY, command: true }], ['SendHardwareCommand', { territoryID: TERRITORY, command: [1] }],
@@ -175,7 +183,7 @@ test('неверные аргументы четырёх операций (GUID,
 });
 
 test('null у обязательного поля — invalid_arguments без подсказки «опустите поле» (поле обязательно по WSDL); значение не отражается', async () => {
-  for (const [name, args] of [['SendHardwareCommand', { territoryID: null, command: 1 }], ['SendVerificationCommand', { territoryID: TERRITORY, personID: PERSON, passAllow: null }], ['DeletePerson', { personID: null }], ['DeleteOrgUnit', { orgUnitID: null }]]) {
+  for (const [name, args] of [['SendHardwareCommand', { territoryID: null, command: 1 }], ['SendVerificationCommand', { territoryID: TERRITORY, personID: PERSON, passAllow: null }], ['DeletePerson', { personID: null }], ['DeleteOrgUnit', { orgUnitID: null }]] as [string, object][]) {
     const { frame } = await callOnce({ name, args, replies: [] });
     assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome, errorOf(frame).reason !== 'omit_field'], ['invalid_arguments', 'not_sent', true], name);
   }
@@ -184,7 +192,7 @@ test('null у обязательного поля — invalid_arguments без �
 test('без --internal-session=allow и без sessionRef: вызов отвергается до сети (internal_session_denied, исход not_sent, ноль POST); по умолчанию внутренний сеанс запрещён, команда оборудованию без явного выбора не уходит', async () => {
   for (const op of OPS) {
     const run = await runKernel({ argv: ['--catalog=2026.09', '--allow-insecure-http', `--allow-rule=name:${op.name}`], messages: [toolCall(2, op.name, op.args)], fixture: { replies: [] } });
-    const frame = resultOf(run);
+    const frame = resultOf(run) as CycleFrame;   // `as`: result ответа tools/call имеет форму кадра результата
     assert.deepEqual([frame.isError, errorOf(frame).code, errorOf(frame).outcome], [true, 'internal_session_denied', 'not_sent'], op.name);
     assert.deepEqual([run.counters.tcp, run.counters.posts], [0, 0], op.name);
   }
@@ -192,13 +200,13 @@ test('без --internal-session=allow и без sessionRef: вызов отве�
 
 test('листинг и выбор: по умолчанию (без правил) операций нет — ни одна из пяти не выбрана; с явным именем в списке ровно это имя, ноль соединений до вызова', async () => {
   const launch = await parseWithFlags([CATALOG_FLAG, '--preview']);
-  const empty = compilePolicy(launch.config, REGISTRY);
+  const empty = compilePolicy(launch.config!, REGISTRY);   // `!`: запуск с каталогом разобран без ошибок
   assert.deepEqual([empty.selected.length, empty.requiresPin], [0, false], 'без правил выбрано ноль операций');
   for (const op of OPS) {
-    const listed = await withServer({ argv: [...S1_ARGV, `--allow-rule=name:${op.name}`], replies: [] }, ({ listTools }) => listTools());
+    const listed = await withServer({ argv: [...S1_ARGV, `--allow-rule=name:${op.name}`], replies: [] }, ({ listTools }) => listTools() as Promise<ListedTool[]>);   // `as`: каждый инструмент листинга несёт перечисленные поля
     assert.deepEqual(listed.value.map((tool) => tool.name), [op.name], op.name);
     assert.deepEqual([listed.counters.tcp, listed.posts.length], [0, 0], `${op.name}: листинг не обращается к службе`);
-    const annotations = listed.value[0].annotations;
+    const annotations = listed.value[0]!.annotations;   // `!`: в списке ровно одно имя (проверено выше)
     assert.deepEqual([annotations.readOnlyHint, annotations.idempotentHint, annotations.destructiveHint, annotations.openWorldHint], [false, false, true, true], `${op.name}: аннотации`);
   }
 });
@@ -206,13 +214,14 @@ test('листинг и выбор: по умолчанию (без правил
 // ───────────── метаданные ─────────────
 
 test('метаданные: SendHardwareCommand и SendVerificationCommand — risk/effect hardware, changesData true, destructiveHint true; DeletePerson и DeleteOrgUnit — destructive; метки равны строкам редакции; описание ≤400 кодовых точек и называет отправку без подтверждения, неопределённое исполнение и неизвестный исход', () => {
-  const labels = { SendHardwareCommand: ['hardware', 'hardware-command'], SendVerificationCommand: ['hardware', 'hardware-command'], DeletePerson: ['person', 'personal'], DeleteOrgUnit: ['org-unit', 'organization'] };
+  const labels = { SendHardwareCommand: ['hardware', 'hardware-command'], SendVerificationCommand: ['hardware', 'hardware-command'], DeletePerson: ['person', 'personal'], DeleteOrgUnit: ['org-unit', 'organization'] } as const;
   for (const op of OPS) {
     const entry = entryOf(op.name);
     assert.deepEqual([entry.risk, entry.effect, entry.changesData, entry.sessionClass, entry.resultPolicy, entry.paging], [op.risk, op.risk, true, 'S1', 'baseResult', 'none'], op.name);
-    assert.deepEqual([entry.annotations.readOnlyHint, entry.annotations.idempotentHint, entry.annotations.destructiveHint, entry.annotations.openWorldHint], [false, false, true, true], op.name);
+    assert.deepEqual([entry.annotations!.readOnlyHint, entry.annotations!.idempotentHint, entry.annotations!.destructiveHint, entry.annotations!.openWorldHint], [false, false, true, true], op.name);
     assert.deepEqual([entry.domain, [...entry.data]], [labels[op.name][0], [labels[op.name][1]]], op.name);
-    assert.deepEqual([REVISION.rowFor(op.name).domain, REVISION.rowFor(op.name).risk, [...REVISION.rowFor(op.name).data]], [entry.domain, entry.risk, [...entry.data]], `${op.name}: метки операции = строка редакции`);
+    // `!`: строка редакции есть у каждой из четырёх операций
+    assert.deepEqual([REVISION.rowFor(op.name)!.domain, REVISION.rowFor(op.name)!.risk, [...REVISION.rowFor(op.name)!.data]], [entry.domain, entry.risk, [...entry.data]], `${op.name}: метки операции = строка редакции`);
     assert.ok([...entry.description].length <= 400, `${op.name}: ${[...entry.description].length}`);
     assert.ok(!/можно откатить|откат возможен|восстанавлива|вернёт назад|гарантирует/i.test(entry.description), `${op.name}: откат и гарантии не обещаются`);
   }
@@ -228,7 +237,7 @@ test('метаданные: SendHardwareCommand и SendVerificationCommand — r
 
 test('DeleteOrgUnit совпадает с образцом ядра (test/helpers/integ-samples.ts): класс сеанса, риск, эффект, changesData, политика результата, страницы, ссылки, внутренние зависимости, поля запроса и ответа, диапазоны WSDL', () => {
   const real = entryOf('DeleteOrgUnit');
-  const shape = (op) => JSON.stringify({ sessionClass: op.sessionClass, risk: op.risk, effect: op.effect, changesData: op.changesData, resultPolicy: op.resultPolicy, paging: op.paging, refs: op.refs, internalDeps: op.internalDeps,
+  const shape = (op: ReturnType<typeof entryOf>) => JSON.stringify({ sessionClass: op.sessionClass, risk: op.risk, effect: op.effect, changesData: op.changesData, resultPolicy: op.resultPolicy, paging: op.paging, refs: op.refs, internalDeps: op.internalDeps,
     request: op.request, response: op.response, projection: op.projection, wsdl: op.wsdl });
   assert.equal(shape(real), shape(DELETE_ORG_UNIT));
 });

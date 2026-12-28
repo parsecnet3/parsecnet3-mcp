@@ -5,20 +5,25 @@
 // ссылка другого вида и ссылка сеанса не принимаются; закрытие родителя делает ссылку недействительной.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { JsonObject, Operation, RefKind, RefStore } from '../contracts/kernel.d.mts';
 import { fault, request } from './helpers/expected-xml.ts';
 import { EDIT_KEYS, KINDS, OBJECT_ID, OPS, SKEYS, bodyAt, closeEditReply, consumerReply, errorOf, openEditReply, opOf, outcomeOf, sessionCloseReply, world } from './helpers/editing-sessions-kit.ts';
+import type { EditKind } from './helpers/editing-sessions-kit.ts';
 
 const faultReply = () => ({ status: 500, body: fault({ text: 'SYNTH-FAULT-TEXT' }), contentType: 'text/xml; charset=utf-8' });
-const alive = (kit, ref, kind) => { try { kit.refs.resolve(ref, kind); return true; } catch { return false; } };
+const alive = (kit: { readonly refs: RefStore }, ref: string, kind: RefKind) => { try { kit.refs.resolve(ref, kind); return true; } catch { return false; } };
+/** Потребитель ключа редактирования: вид сеанса, операция, признак consume, построитель аргументов; `wireName` — имя метода в ответе (по умолчанию имя операции). */
+type Consumer = { def: EditKind; name: string; op: Operation; consume: boolean; args: (ref: string) => JsonObject; wireName?: string };
 // Потребители — НАСТОЯЩИЕ операции штатного реестра: три представителя — с consume (SavePerson, SaveOrgUnit) и без него (SetPersonWorktimeSchedule: PDF автозакрытия не обещает).
-const CASES = [
+const CASES: readonly Consumer[] = [
   { def: KINDS.person, name: 'SavePerson', op: opOf('SavePerson'), consume: true, args: (ref) => ({ personEditRef: ref }) },
   { def: KINDS.person, name: 'SetPersonWorktimeSchedule', op: opOf('SetPersonWorktimeSchedule'), consume: false, args: (ref) => ({ personEditRef: ref, scheduleID: OBJECT_ID }) },
   { def: KINDS.org, name: 'SaveOrgUnit', op: opOf('SaveOrgUnit'), consume: true, args: (ref) => ({ orgUnitEditRef: ref, orgUnit: { ID: OBJECT_ID } }) },
 ];
 
+// `!`: во всех `errorOf(...)!` сценарий ожидает отказ (ветвь Failure); без него было бы то же TypeError, как и раньше.
 for (const { def, name, op, consume, args, wireName = name } of CASES) {
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     test(`совместимость ${def.open} → ${name} (SOAP ${version}): выданная ссылка принимается потребителем — один POST, в теле только ключ редактирования (${def.wireKey}) и нет sessionID; ключ службы тот же, что вернул открыватель`, async () => {
       const w = await world({ version, replies: [openEditReply(def.open, { version }), consumerReply(wireName, { version })] });
       const ref = await w.editRef(def);
@@ -40,7 +45,7 @@ for (const { def, name, op, consume, args, wireName = name } of CASES) {
     const calls = w.kit.calls.length;
     if (consume) {
       assert.ok(!alive(w.kit, ref, def.kind), 'ссылка израсходована');
-      for (const frame of [await w.close(def, ref), await w.kit.run(op, args(ref))]) assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome], ['ref_invalid', 'not_sent']);
+      for (const frame of [await w.close(def, ref), await w.kit.run(op, args(ref))]) assert.deepEqual([errorOf(frame)!.code, errorOf(frame)!.outcome], ['ref_invalid', 'not_sent']);
       assert.equal(w.kit.calls.length, calls, 'ни одного POST');
     } else {
       assert.ok(alive(w.kit, ref, def.kind), 'ссылка жива');
@@ -71,11 +76,11 @@ for (const { def, name, op, consume, args, wireName = name } of CASES) {
     const before = w.kit.calls.length;
     for (const wrong of [foreign, w.sessionRef, 'rpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA']) {
       const frame = await w.kit.run(op, args(wrong));
-      assert.deepEqual([errorOf(frame).code, errorOf(frame).outcome], ['ref_invalid', 'not_sent'], String(wrong).slice(0, 8));
+      assert.deepEqual([errorOf(frame)!.code, errorOf(frame)!.outcome], ['ref_invalid', 'not_sent'], String(wrong).slice(0, 8));
     }
     assert.equal(w.kit.calls.length, before);
     assert.equal((await w.kit.run(OPS.closeSession, { sessionRef: w.sessionRef })).isError, undefined);
     const afterParent = await w.kit.run(op, args(own));
-    assert.deepEqual([errorOf(afterParent).code, errorOf(afterParent).outcome, w.kit.calls.length], ['ref_invalid', 'not_sent', before + 1], 'родитель закрыт: потребитель получает ref_invalid без POST');
+    assert.deepEqual([errorOf(afterParent)!.code, errorOf(afterParent)!.outcome, w.kit.calls.length], ['ref_invalid', 'not_sent', before + 1], 'родитель закрыт: потребитель получает ref_invalid без POST');
   });
 }

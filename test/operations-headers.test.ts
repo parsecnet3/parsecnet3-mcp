@@ -19,8 +19,8 @@ const EXPORTS_LINE = '// Exports: declaration (frozen declaration data; the regi
 const modules = listSourceFiles(new URL('../', import.meta.url), { area: 'src/operations', recursive: false }).filter((file) => !SERVICE.has(logicalName(file))).sort();
 
 /** Violations of the header template for one module (an empty array means the header is correct). `name` is the file name without `.mjs`; `declaration` supplies the labels. */
-function headerProblems(name, text, declaration) {
-  const problems = [];
+function headerProblems(name: string, text: string, declaration: { readonly sessionClass: string; readonly risk: string; readonly domain: string }) {
+  const problems: string[] = [];
   const lines = text.split('\n');
   if (text.includes('\r')) problems.push('CR in text (LF required)');
   const [first = '', second = '', third = ''] = lines;
@@ -33,14 +33,14 @@ function headerProblems(name, text, declaration) {
   const end = lines.findIndex((line) => !line.startsWith('// '));
   if (end < 3) problems.push('header has fewer than three comment lines');
   else {
-    if (lines[end] !== '') problems.push(`no empty line after the comments (line ${end + 1}: ${lines[end].slice(0, 30)})`);
+    if (lines[end] !== '') problems.push(`no empty line after the comments (line ${end + 1}: ${lines[end]!.slice(0, 30)})`);   // `!`: end ≥ 3 — индекс строки найден; иначе TypeError, как и раньше
     else if (!lines[end + 1]?.startsWith('import ')) problems.push('the first import must follow the single empty line');
     if (lines.slice(3, end).some((line) => /^\/\/ (?:SDK operation|Exports|Consumes):/.test(line))) problems.push('a note repeats a service line of the header');
   }
   return problems;
 }
 
-const declarationOf = async (file) => (await import(pathToFileURL(`${OPERATIONS}${file}`).href)).declaration;
+const declarationOf = async (file: string) => (await import(pathToFileURL(`${OPERATIONS}${file}`).href)).declaration;
 
 test('в слое есть модули операций для проверки шапки', () => {
   assert.equal(modules.length, 156, `найдено модулей: ${modules.length}`);
@@ -48,7 +48,7 @@ test('в слое есть модули операций для проверки
 });
 
 test('шапка каждого модуля операции — единый шаблон: три строки, пустая строка, import; метки в шапке равны декларации', async () => {
-  const failures = [];
+  const failures: string[] = [];
   for (const file of modules) {
     const problems = headerProblems(logicalName(file), await readFile(`${OPERATIONS}${file}`, 'utf8'), await declarationOf(file));
     if (problems.length > 0) failures.push(`${file}: ${problems.join('; ')}`);
@@ -67,7 +67,7 @@ test('проверка шапки чувствительна: испорченн
   const declaration = await declarationOf(goodFile.slice(OPERATIONS.length));
   assert.deepEqual(headerProblems(name, good, declaration), [], 'эталон должен проходить');
   const lines = good.split('\n');
-  const withoutLine = (index) => lines.filter((_, i) => i !== index).join('\n');
+  const withoutLine = (index: number) => lines.filter((_, i) => i !== index).join('\n');
   const importAt = lines.findIndex((line) => line.startsWith('import '));
   const bad = {
     'нет пустой строки перед import': lines.filter((line, i) => !(i === importAt - 1 && line === '')).join('\n'),

@@ -12,6 +12,7 @@ import { REVISION, RISK_DELTAS } from '../src/kernel/revision.ts';
 import { compilePolicy } from '../src/kernel/config.ts';
 import { parseWithFlags } from './helpers/launch-file.ts';
 import { CREDENTIALS, CATALOG_FLAG, runKernel, S1_ARGV } from './helpers/op-kit.ts';
+import type { Registry, Revision, RevisionRow, Risk } from '../contracts/kernel.d.mts';
 
 const IDENTIFIER_READ_OPS = Object.freeze(['GetAllStockIdentifiers', 'GetCardCodeFromUID', 'GetFreeStockIdentifier', 'GetIdentifierExtraData', 'GetPersonIdentifiers', 'GetUnique4bCardCode']);
 const QR_PASSAGE_OPS = Object.freeze(['CreateAdvancedQRGroup', 'CreatePassageRole', 'DeleteAdvancedQRGroup', 'DeletePassageRole', 'SavePassageRole']);
@@ -46,7 +47,7 @@ const PINS = Object.freeze({
   'domain:person;risk:destructive': { before: [NONE, 0], after: ['103ffb7af922da148cab5fac79afd3853113517b29faadfc524385870dc1d946', 1] },
   'risk:destructive;data:personal': { before: [NONE, 0], after: ['103ffb7af922da148cab5fac79afd3853113517b29faadfc524385870dc1d946', 1] },
   'domain:org-unit;risk:destructive;data:organization': { before: [NONE, 0], after: ['fc7857c71350da08f8c89587dce320d59485b582bd76bfe7f07774218f7e3ae0', 1] },
-});
+} as const);
 /** Правила, которых пять команд и удалений не касаются (чтения, security, области identifier/biometrics/schedule/access-group/visitor/blacklist/territory, виды identifier/credentials/access-policy/biometrics/topology/hardware-state, чтения personal): выбор и хеш до и после совпадают. */
 const UNCHANGED = Object.freeze({
   'risk:read': ['b78aa28b7de734513b82f40952a340314f1c1fc58b905bb3e7d745921b0c5d46', 13],
@@ -68,25 +69,27 @@ const UNCHANGED = Object.freeze({
   'data:topology': ['e377afef76e78bf965acbb11eb94e99ca8fa2bc5800f65235191697ba5e4e60c', 2],
 });
 
-const strip = (registry, keep = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
+const strip = (registry: Registry, keep: readonly string[] = []) => Object.freeze(registry.map(({ operation, ...entry }) => (keep.includes(entry.name) && operation !== undefined ? Object.freeze({ ...entry, operation }) : Object.freeze(entry))));
 const BEFORE_SET = [...IDENTIFIER_READ_OPS, ...QR_PASSAGE_OPS, ...ACCESS_GROUP_OPS, ...SCHEDULE_OPS, ...VISITOR_OPS, ...BIO_OPS, ...IDENTIFIER_WRITE_OPS, ...TERRITORY_READ_OPS];
 const WITH_BEFORE = strip(REGISTRY, BEFORE_SET);
 const WITH_COMMANDS = strip(REGISTRY, [...BEFORE_SET, ...COMMAND_OPS]);
-const FROZEN_DELTAS = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
-const FROZEN_ROWS = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
-const FROZEN_REVISION = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
-const configOf = async (rule) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config;
-const compileWith = async (rule, registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
-const serve = (rule, pin, registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
+const FROZEN_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({ ActivateVisitorRequest: 'security', CloseVisitorRequest: 'security', CloseAllActiveVisitorRequests: 'security', CreateStockIdentifier: 'security', EventsUnsubscribe: 'destructive', EventsUnsubscribeUrl: 'destructive' });
+const FROZEN_ROWS = new Map<string, RevisionRow>(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: FROZEN_DELTAS[name] ?? risk, data: Object.freeze([data]) })]));
+const FROZEN_REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: OLD_REVISION, rowFor: (name: string) => FROZEN_ROWS.get(name), names: () => [...FROZEN_ROWS.keys()] });
+// `!`: предпросмотр с флагами всегда возвращает конфигурацию (режим не help)
+const configOf = async (rule: string) => (await parseWithFlags([CATALOG_FLAG, '--preview', `--allow-rule=${rule}`])).config!;
+const compileWith = async (rule: string, registry: Registry) => compilePolicy(await configOf(rule), registry, FROZEN_REVISION);
+const serve = (rule: string, pin: string, registry: Registry) => runKernel({ argv: [...S1_ARGV, `--allow-rule=${rule}`, `--expect-selection=${pin}`], registry, revision: FROZEN_REVISION, messages: [], fixture: { replies: [] } });
 
 test('метки пяти операций в ТЕКУЩЕЙ редакции равны базовым строкам (команды — hardware/hardware/hardware-command ×2; GetAnyData — unknown/write/unknown; DeletePerson — person/destructive/personal; DeleteOrgUnit — org-unit/destructive/organization), дельт риска у них нет — хеш редакции этими операциями не меняется', () => {
-  assert.deepEqual(COMMAND_OPS.map((name) => [name, REVISION.rowFor(name).domain, REVISION.rowFor(name).risk, [...REVISION.rowFor(name).data]]), [
+  // `!`: имена операций есть и в текущей, и в замороженной редакции; иначе TypeError, как и раньше
+  assert.deepEqual(COMMAND_OPS.map((name) => [name, REVISION.rowFor(name)!.domain, REVISION.rowFor(name)!.risk, [...REVISION.rowFor(name)!.data]]), [
     ['DeleteOrgUnit', 'org-unit', 'destructive', ['organization']], ['DeletePerson', 'person', 'destructive', ['personal']], ['GetAnyData', 'unknown', 'write', ['unknown']],
     ['SendHardwareCommand', 'hardware', 'hardware', ['hardware-command']], ['SendVerificationCommand', 'hardware', 'hardware', ['hardware-command']],
   ]);
   for (const name of COMMAND_OPS) {
     assert.equal(RISK_DELTAS[name], undefined, `${name}: дельты риска нет — строка = базовая строка`);
-    assert.equal(REVISION.rowFor(name).risk, FROZEN_ROWS.get(name).risk, `${name}: текущий риск = замороженный`);
+    assert.equal(REVISION.rowFor(name)!.risk, FROZEN_ROWS.get(name)!.risk, `${name}: текущий риск = замороженный`);
   }
 });
 
@@ -101,13 +104,13 @@ test('переходы пина на ФИКСИРОВАННОМ составе (
 });
 
 test('состав выбора: risk:hardware, data:hardware-command и domain:hardware;risk:hardware добавляют ровно обе команды оборудованию; domain:hardware — те же две (GetHardwareState уже был); risk:write и составные с data:unknown — GetAnyData; risk:destructive — DeleteOrgUnit и DeletePerson; области и виды — по таблице меток; all — все пять', async () => {
-  const added = async (rule) => {
+  const added = async (rule: string) => {
     const before = (await compileWith(rule, WITH_BEFORE)).selected;
     const now = compilePolicy({ ...(await configOf(rule)), 'previous-selection': before }, WITH_COMMANDS, FROZEN_REVISION);
-    assert.deepEqual(now.delta.removed, [], `${rule}: ничего не убрано`);
-    return now.delta.added.slice().sort();
+    assert.deepEqual(now.delta!.removed, [], `${rule}: ничего не убрано`);   // `!`: `previous-selection` задан — delta есть, иначе TypeError, как и раньше
+    return now.delta!.added.slice().sort();
   };
-  const labelled = (field, value) => SDK_OPERATIONS.filter((row) => COMMAND_OPS.includes(row.name) && row[field] === value).map((row) => row.name).sort();
+  const labelled = (field: 'domain' | 'risk' | 'data', value: string) => SDK_OPERATIONS.filter((row) => COMMAND_OPS.includes(row.name) && row[field] === value).map((row) => row.name).sort();
   assert.deepEqual(labelled('risk', 'hardware'), HARDWARE);
   for (const rule of ['risk:hardware', 'data:hardware-command', 'domain:hardware', 'domain:hardware;risk:hardware', 'risk:hardware;data:hardware-command']) assert.deepEqual(await added(rule), HARDWARE, rule);
   assert.deepEqual(await added('all'), COMMAND_OPS);
@@ -128,7 +131,7 @@ test('правила, которых пять команд и удалений �
   }
 });
 
-for (const rule of ['risk:hardware', 'domain:hardware', 'risk:write', 'risk:destructive', 'data:personal']) {
+for (const rule of ['risk:hardware', 'domain:hardware', 'risk:write', 'risk:destructive', 'data:personal'] as const) {
   test(`запуск ${rule} (состав с пятью операциями): пин, действовавший без них, отвергается — код 2, pin_mismatch без значений, ни одного соединения; пин из нового предпросмотра принимается`, async () => {
     const [oldPin] = PINS[rule].before;
     const refused = await serve(rule, oldPin, WITH_COMMANDS);
@@ -154,6 +157,6 @@ test('явный выбор по имени пинов не требует и о
 
 test('по умолчанию (без правил) выбрано ноль операций, в том числе из этих пяти: выбор команд оборудованию и удалений — решение пользователя экземпляра', async () => {
   const launch = await parseWithFlags([CATALOG_FLAG, '--preview']);
-  const policy = compilePolicy(launch.config, WITH_COMMANDS, FROZEN_REVISION);
+  const policy = compilePolicy(launch.config!, WITH_COMMANDS, FROZEN_REVISION);   // `!`: предпросмотр возвращает конфигурацию
   assert.deepEqual([policy.selected.length, policy.requiresPin], [0, false]);
 });

@@ -8,12 +8,19 @@ import { CREDENTIALS } from './helpers/op-kit.ts';
 import { assertKeyAbsent, assertValueAbsent } from './helpers/leak-detect.ts';
 import { completeForms } from './helpers/key-forms.ts';
 import { EDIT_KEYS, KINDS, NIL_GUID, OBJECT_ID, OPS, closeEditReply, errorOf, opOf, outcomeOf, sessionCloseReply } from './helpers/editing-sessions-kit.ts';
+import type { ToolResult, Warning } from '../contracts/kernel.d.mts';
+import type { RigReply } from './helpers/session-kit.ts';
 
 const CLOSE = KINDS.person.close;
-const dataOf = (frame) => frame.structuredContent.data;
-const warningsOf = (frame) => frame.structuredContent.mcp?.warnings?.map(({ code }) => code);
+/** Структурированный результат, где тест читает `data` и `mcp` (у ToolResult они есть не во всех ветвях). */
+type Structured = { readonly data?: Readonly<Record<string, unknown>>; readonly mcp?: { readonly warnings?: readonly Warning[]; readonly dataState?: string } };
+type DName = keyof typeof D;
+type ReplyOptions = NonNullable<Parameters<typeof consumerReply>[1]>;
+// `as`: ветви результата различаются полями; data и mcp читаются там, где тест их ожидает.
+const dataOf = (frame: ToolResult) => (frame.structuredContent as Structured).data;
+const warningsOf = (frame: ToolResult) => (frame.structuredContent as Structured).mcp?.warnings?.map(({ code }) => code);
 
-function assertSafeCopies(frame) {
+function assertSafeCopies(frame: ToolResult) {
   assert.deepEqual(JSON.parse(frame.content[0].text), frame.structuredContent);
   for (const payload of [frame.content[0].text, JSON.stringify(frame.structuredContent)]) {
     assertKeyAbsent(payload, 'ключ редактирования', EDIT_KEYS.first);
@@ -23,7 +30,7 @@ function assertSafeCopies(frame) {
   }
 }
 
-for (const [name, { consume }] of Object.entries(D)) {
+for (const [name, { consume }] of Object.entries(D) as [DName, (typeof D)[DName]][]) {
   test(`${name}: расход или явное закрытие, родитель остаётся жив`, async () => {
     const replies = [consumerReply(name), ...(consume ? [] : [consumerReply(name), closeEditReply(CLOSE)]), sessionCloseReply()];
     const p = await prepare(name, { replies });
@@ -33,7 +40,7 @@ for (const [name, { consume }] of Object.entries(D)) {
     const again = await p.call();
     const close = await p.w.close(KINDS.person, p.ref);
     if (consume) {
-      for (const out of [again, close]) assert.deepEqual([out.isError, errorOf(out).code, outcomeOf(out)], [true, 'ref_invalid', 'not_sent']);
+      for (const out of [again, close]) assert.deepEqual([out.isError, errorOf(out)!.code, outcomeOf(out)], [true, 'ref_invalid', 'not_sent']);   // `!`: errorOf вызывается только там, где по замыслу теста ответ — отказ ядра
     } else {
       assert.deepEqual([again.isError, close.isError], [undefined, undefined]);
     }
@@ -47,27 +54,27 @@ for (const [name, { consume }] of Object.entries(D)) {
       { result: -37, message: 'Отказ службы' },
       { type: 'GuidResult', raw: '<Result>-37</Result><ErrorMessage>Отказ службы</ErrorMessage><Value>not-a-guid</Value>' },
       { type: 'GuidResult', raw: '<Result>-37</Result><ErrorMessage>Отказ службы</ErrorMessage>' },
-    ]) {
+    ] as ReplyOptions[]) {   // `as`: параметры ответа — одна форма с необязательными полями
       const p = await prepare(name, { replies: [consumerReply(name, options)] });
       const frame = await p.call();
       assert.deepEqual([frame.isError, outcomeOf(frame), dataOf(frame), p.sent(), p.alive()], [true, 'rejected', { Result: -37, ErrorMessage: 'Отказ службы' }, 1, true]);
       assert.deepEqual(warningsOf(frame), options.type ? ['service_result_omitted'] : undefined);
       assertSafeCopies(frame);
     }
-    for (const [lexical, result] of [['-1', -1], ['1', 1], [' +007 ', 7]]) {
+    for (const [lexical, result] of [['-1', -1], ['1', 1], [' +007 ', 7]] as const) {
       const p = await prepare(name, { replies: [consumerReply(name, { result: lexical, message: '' })] });
       const frame = await p.call();
       assert.deepEqual([frame.isError, outcomeOf(frame), dataOf(frame), p.sent(), p.alive()], [true, 'rejected', { Result: result, ErrorMessage: '' }, 1, true]);
     }
   });
 
-  for (const version of ['1.1', '1.2']) {
+  for (const version of ['1.1', '1.2'] as const) {
     test(`${name}, SOAP ${version}: пропуск, негодная обёртка, SOAP Fault и обрыв не расходуют ссылку`, async () => {
       const echo = `${EDIT_KEYS.first.toUpperCase()} ${SESSION_KEY} ${CREDENTIALS.password}`;
-      const reply = (options = {}) => consumerReply(name, { version, ...options });
+      const reply = (options: ReplyOptions = {}) => consumerReply(name, { version, ...options });
       const good = reply();
       const wrapper = `<${name}Response xmlns="${NS}"`;
-      const scenarios = [
+      const scenarios: readonly (readonly [response: RigReply | undefined, code: string | undefined])[] = [
         [reply({ whole: '' }), undefined],
         [reply({ whole: `<${name}Result xmlns:i="${XSI}" i:nil="true"/>` }), 'bad_receipt'],
         [reply({ raw: `<Result>${EDIT_KEYS.first}</Result>` }), 'bad_receipt'],
@@ -83,7 +90,7 @@ for (const [name, { consume }] of Object.entries(D)) {
         const p = await prepare(name, { version, replies: response === undefined ? [] : [response] });
         const frame = await p.call();
         assert.deepEqual([frame.isError, errorOf(frame)?.code, outcomeOf(frame), 'data' in frame.structuredContent, p.sent(), p.alive()], [true, code, 'unknown', false, 1, true]);
-        if (code === undefined) assert.deepEqual([frame.structuredContent.mcp.dataState, warningsOf(frame)], ['absent', ['receipt_absent']]);
+        if (code === undefined) assert.deepEqual([(frame.structuredContent as Structured).mcp!.dataState, warningsOf(frame)], ['absent', ['receipt_absent']]);   // `!`: у ответа без квитанции есть mcp
         assertSafeCopies(frame);
       }
     });
@@ -104,10 +111,10 @@ for (const [name, { consume }] of Object.entries(D)) {
     for (const [raw, type, code] of [
       [`<Result>0</Result><Value>${echo}</Value>`, 'StringResult', 'unsafe_output'],
       [`<Result>0</Result><Extra>${echo}</Extra>`, undefined, 'xml_invalid'],
-    ]) {
+    ] as const) {
       const p = await prepare(name, { replies: [consumerReply(name, { raw, type })] });
       const frame = await p.call();
-      assert.deepEqual([frame.isError, errorOf(frame).code, outcomeOf(frame), dataOf(frame), p.sent(), p.alive()],
+      assert.deepEqual([frame.isError, errorOf(frame)!.code, outcomeOf(frame), dataOf(frame), p.sent(), p.alive()],
         [true, code, 'executed_unreadable', undefined, 1, !consume]);
       assertSafeCopies(frame);
     }
@@ -124,7 +131,7 @@ for (const [name, { consume }] of Object.entries(D)) {
       ['off', markers],
       ['exact', [CREDENTIALS.username, CREDENTIALS.password]],
       ['substring', [`отказ ${CREDENTIALS.username}`, `отказ ${CREDENTIALS.password}`]],
-    ]) {
+    ] as const) {
       for (const message of messages) {
         const reply = consumerReply(name, { result: -37, message });
         const p = await prepare(name, { credentialReflection: mode, replies: [reply] });
@@ -142,14 +149,14 @@ for (const [name, { consume }] of Object.entries(D)) {
     const { clock, budgets, calls } = expired.w.kit;
     const ttlMs = budgets['ref-ttl'] * 1000;
     clock.advance(ttlMs - editDelayMs + 1);
-    assert.equal(clock.now() - calls[0].at, ttlMs + 1, 'истёк только родитель');
-    assert.ok(clock.now() - calls[1].at < ttlMs, 'собственный срок редактора ещё не истёк');
+    assert.equal(clock.now() - calls[0]!.at!, ttlMs + 1, 'истёк только родитель');   // `!`: до этого места выполнены открытие сеанса и редактора — два POST; у двойника с часами `at` задан
+    assert.ok(clock.now() - calls[1]!.at! < ttlMs, 'собственный срок редактора ещё не истёк');
     const late = await expired.call();
     assert.deepEqual([late.isError, errorOf(late)?.code, outcomeOf(late), expired.sent()], [true, 'ref_expired', 'not_sent', 0]);
     const closed = await prepare(name, { replies: [sessionCloseReply()] });
     assert.equal((await closed.w.kit.run(OPS.closeSession, { sessionRef: closed.w.sessionRef })).isError, undefined);
     const again = await closed.call();
-    assert.deepEqual([errorOf(again).code, outcomeOf(again), closed.sent()], ['ref_invalid', 'not_sent', 1]);
+    assert.deepEqual([errorOf(again)!.code, outcomeOf(again), closed.sent()], ['ref_invalid', 'not_sent', 1]);
   });
 
   test(`${name}: фактический тип и безопасные поля наследника, ключ SessionResult опущен`, async () => {
@@ -158,7 +165,7 @@ for (const [name, { consume }] of Object.entries(D)) {
     for (const [reply, expected, warnings] of [
       [guid, { Result: 0, Value: OBJECT_ID, $type: 'GuidResult' }, undefined],
       [session, { Result: 0, Value: { RootOrgUnitID: NIL_GUID, RootTerritoryID: OBJECT_ID }, $type: 'SessionResult' }, ['service_key_omitted']],
-    ]) {
+    ] as const) {
       const p = await prepare(name, { replies: [reply] });
       const frame = await p.call();
       assert.deepEqual([frame.isError, dataOf(frame), warningsOf(frame), p.sent(), p.alive()], [undefined, expected, warnings, 1, !consume]);
@@ -170,7 +177,7 @@ for (const [name, { consume }] of Object.entries(D)) {
     const text = 'Ж'.repeat(1800);
     const refused = consumerReply(name, { result: -37, message: text });
     const derived = consumerReply(name, { type: 'StringResult', raw: `<Result>0</Result><Value>${text}</Value>` });
-    for (const [reply, result, field] of [[refused, -37, 'ErrorMessage'], [derived, 0, 'Value']]) {
+    for (const [reply, result, field] of [[refused, -37, 'ErrorMessage'], [derived, 0, 'Value']] as const) {
       const sizing = await prepare(name, { replies: [reply] });
       const size = frameBytesOf(await sizing.call(), 7);
       const exact = await prepare(name, { frameBytes: size, replies: [reply] });
@@ -183,7 +190,7 @@ for (const [name, { consume }] of Object.entries(D)) {
       if (result !== 0) {
         assert.deepEqual([outcomeOf(frame), dataOf(frame), warningsOf(frame)], ['rejected', { Result: -37 }, ['service_message_omitted']]);
       } else {
-        assert.deepEqual([errorOf(frame).code, outcomeOf(frame), dataOf(frame)], ['frame_limit', 'executed_unreadable', undefined]);
+        assert.deepEqual([errorOf(frame)!.code, outcomeOf(frame), dataOf(frame)], ['frame_limit', 'executed_unreadable', undefined]);
       }
     }
   });
@@ -195,7 +202,7 @@ test('сеансы редактирования ↔ операции идент�
     consumerReply('AddPersonIdentifier'), consumerReply('ChangePersonIdentifier'), consumerReply(scheduleOp), consumerReply('BlockPerson'),
   ] });
   assert.equal((await p.call()).isError, undefined);
-  for (const [name, args] of [['ChangePersonIdentifier', {}], [scheduleOp, { scheduleID: NIL_GUID }], ['BlockPerson', { typeBlock: 1 }], [scheduleOp, { scheduleID: NIL_GUID }]]) {
+  for (const [name, args] of [['ChangePersonIdentifier', {}], [scheduleOp, { scheduleID: NIL_GUID }], ['BlockPerson', { typeBlock: 1 }], [scheduleOp, { scheduleID: NIL_GUID }]] as const) {
     const frame = await p.w.kit.run(opOf(name), { personEditRef: p.ref, ...args });
     if (p.sent() === 4 && name === scheduleOp) assert.deepEqual([errorOf(frame)?.code, outcomeOf(frame)], ['ref_invalid', 'not_sent']);
     else assert.equal(frame.isError, undefined);
