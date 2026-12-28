@@ -2,27 +2,32 @@
 // процесс (unref в штатных таймерах) и внедряется в тест управляемым планировщиком; часы — управляемые (clock.advance), настоящее время не используется.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Fragment, Operation } from '../contracts/kernel.d.mts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { createPager } from '../src/kernel/pagination.ts';
 import { fakeFrame, monotonicClock } from './helpers/contract-doubles.ts';
 
-const OP = Object.freeze({ name: 'GetHolidays', paging: 'local' });
-const items = (n) => Array.from({ length: n }, (_, i) => ({ ID: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, NAME: `Позиция ${i}` }));
-function counterRandom() { let n = 0; return (size) => { n += 1; const bytes = new Uint8Array(size).fill(7); bytes[0] = n & 255; bytes[1] = n >> 8; return bytes; }; }
+interface Cursored { readonly structuredContent: Fragment & { readonly mcp: { readonly page: { readonly complete: false; readonly cursor: string } } } }
+interface Timer { readonly fn: () => void; readonly ms: number }
+
+const OP = Object.freeze({ name: 'GetHolidays', paging: 'local' }) as Operation;   // `as`: заглушка операции — пагинатору хватает `name` и `paging`
+const items = (n: number) => Array.from({ length: n }, (_, i) => ({ ID: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, NAME: `Позиция ${i}` }));
+function counterRandom() { let n = 0; return (size: number) => { n += 1; const bytes = new Uint8Array(size).fill(7); bytes[0] = n & 255; bytes[1] = n >> 8; return bytes; }; }
 
 /** Управляемый планировщик: таймеры не стартуют сами; `fire(i)` вызывает функцию, `pending()` — живые таймеры (с задержкой), `cleared` — отменённые. */
 function fakeTimers() {
-  const live = new Map();
+  const live = new Map<number, Timer>();
   let next = 1;
   const api = {
     cleared: 0,
-    set(fn, ms) { const id = next++; live.set(id, { fn, ms }); return id; },
-    clear(id) { if (live.delete(id)) api.cleared += 1; },
-    pending: () => [...live.values()],
+    set(fn: () => void, ms: number) { const id = next++; live.set(id, { fn, ms }); return id; },
+    clear(id: number) { if (live.delete(id)) api.cleared += 1; },
+    pending: () => [...live.values()] as [Timer, ...Timer[]],   // `as`: индекс [0] читается только после проверки, что таймер есть (`pending().length`)
     fireAll() { for (const [id, timer] of [...live]) { live.delete(id); timer.fn(); } },
   };
   return api;
 }
-const make = ({ ttlMs = 10_000, maxBytes = 1 << 20, withTimers = true } = {}) => {
+const make = ({ ttlMs = 10_000, maxBytes = 1 << 20, withTimers = true }: { ttlMs?: number; maxBytes?: number; withTimers?: boolean } = {}) => {
   const clock = monotonicClock(5000);
   const timers = fakeTimers();
   const pager = createPager({ maxBytes, ttlMs, now: clock.now, random: counterRandom(), ...(withTimers ? { timers } : {}) });
@@ -33,7 +38,7 @@ test('снимок освобождается по таймеру на ближ�
   const { pager, clock, timers } = make();
   assert.deepEqual(pager.retained(), { snapshots: 0, bytes: 0 });
   const frame = fakeFrame({ maxBytes: 1500 });
-  const first = pager.first(OP, items(40), { rootEncoding: 'items' }, frame);
+  const first = pager.first(OP, items(40), { rootEncoding: 'items' }, frame) as Cursored;   // `as`: страничный фрагмент с курсором (проверяется следующей строкой)
   assert.ok(first.structuredContent.mcp.page.cursor, 'ответ страничный');
   const held = pager.retained();
   assert.ok(held.snapshots === 1 && held.bytes > 0, 'снимок удерживается');
@@ -48,15 +53,15 @@ test('снимок освобождается по таймеру на ближ�
   assert.deepEqual(pager.retained(), { snapshots: 0, bytes: 0 }, 'объём освобождён без нового обращения');
   assert.equal(timers.pending().length, 0, 'пустой пагинатор не держит таймер');
   assert.equal(pager.next === undefined, false);
-  assert.throws(() => pager.next(OP, first.structuredContent.mcp.page.cursor, frame), (error) => error.code === 'cursor_expired', 'курсор просроченного снимка — cursor_expired');
+  assert.throws(() => pager.next(OP, first.structuredContent.mcp.page.cursor, frame), (error: KernelError) => error.code === 'cursor_expired', 'курсор просроченного снимка — cursor_expired');
 });
 
 test('несколько снимков с разными сроками — таймер идёт по ближайшему, затем по следующему; один таймер одновременно; живой снимок остаётся читаемым', () => {
   const { pager, clock, timers } = make();
   const frame = fakeFrame({ maxBytes: 1500 });
-  const a = pager.first(OP, items(40), { rootEncoding: 'items' }, frame);
+  const a = pager.first(OP, items(40), { rootEncoding: 'items' }, frame) as Cursored;
   clock.advance(4_000);
-  const b = pager.first(OP, items(41), { rootEncoding: 'items' }, frame);
+  const b = pager.first(OP, items(41), { rootEncoding: 'items' }, frame) as Cursored;
   assert.equal(pager.retained().snapshots, 2);
   assert.equal(timers.pending().length, 1, 'второе сохранение не плодит таймеров');
   clock.advance(6_000);                                           // срок A (10 000 от начала) вышел, срок B — через 4 000
@@ -65,7 +70,7 @@ test('несколько снимков с разными сроками — т�
   assert.equal(timers.pending().length, 1);
   assert.equal(timers.pending()[0].ms, 4_000 + 1, 'следующий таймер — на срок B');
   assert.ok(pager.next(OP, b.structuredContent.mcp.page.cursor, frame), 'B ещё читается');
-  assert.throws(() => pager.next(OP, a.structuredContent.mcp.page.cursor, frame), (error) => error.code === 'cursor_expired');
+  assert.throws(() => pager.next(OP, a.structuredContent.mcp.page.cursor, frame), (error: KernelError) => error.code === 'cursor_expired');
   clock.advance(4_000);
   timers.fireAll();
   assert.deepEqual(pager.retained(), { snapshots: 0, bytes: 0 });
@@ -78,11 +83,11 @@ test('освобождение по таймеру возвращает бюдж
   const { pager, clock, timers } = make({ maxBytes: size + 10 });                // бюджет вмещает один такой снимок, но не второй (даже в запасном представлении json-bytes)
   const frame = fakeFrame({ maxBytes: 1500 });
   pager.first(OP, items(40), { rootEncoding: 'items' }, frame);
-  assert.throws(() => pager.first(OP, items(40), { rootEncoding: 'items' }, frame), (error) => error.code === 'snapshot_limit', 'второй снимок пока не помещается');
+  assert.throws(() => pager.first(OP, items(40), { rootEncoding: 'items' }, frame), (error: KernelError) => error.code === 'snapshot_limit', 'второй снимок пока не помещается');
   clock.advance(10_000);
   timers.fireAll();
   assert.deepEqual(pager.retained(), { snapshots: 0, bytes: 0 });
-  assert.ok(pager.first(OP, items(40), { rootEncoding: 'items' }, frame).structuredContent.mcp.page.cursor, 'после освобождения новое сохранение проходит');
+  assert.ok((pager.first(OP, items(40), { rootEncoding: 'items' }, frame) as Cursored).structuredContent.mcp.page.cursor, 'после освобождения новое сохранение проходит');
 });
 
 test('штатный планировщик — настоящий таймер с unref (процесс не держится), без внедрения не падает; целый результат таймер не создаёт', async () => {

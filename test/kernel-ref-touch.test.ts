@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomFillSync } from 'node:crypto';
+import type { PrivateLease, RefKind, RefParent, RefStore } from '../contracts/kernel.d.mts';
 import { createRefStore } from '../src/kernel/refs.ts';
 import { monotonicClock } from './helpers/contract-doubles.ts';
 
@@ -11,7 +12,7 @@ const store = (ttlMs = 1000, maxRefs = 4) => {
   const clock = monotonicClock(5000);
   return { clock, refs: createRefStore({ maxRefs, ttlMs, now: clock.now, random: (bytes) => randomFillSync(new Uint8Array(bytes)) }) };
 };
-const publish = (refs, kind = 'session', parent, key = '11111111-1111-4111-8111-111111111111') => refs.publish(refs.prepare(refs.reserve(kind, parent), key));
+const publish = (refs: RefStore, kind: RefKind = 'session', parent?: RefParent, key = '11111111-1111-4111-8111-111111111111') => refs.publish(refs.prepare(refs.reserve(kind, parent), key));
 
 test('touch: срок опубликованной ссылки отсчитывается заново; без touch ссылка истекает в срок, с touch — позже; ёмкость и токен прежние', () => {
   const { clock, refs } = store();
@@ -38,7 +39,7 @@ test('touch не трогает дочерние ссылки и состоян�
   const closing = refs.resolve(parent, 'session');
   refs.invalidate(closing, 'confirmed_close');
   assert.throws(() => refs.touch(closing), { code: 'ref_invalid' }, 'закрытая аренда');
-  assert.throws(() => refs.touch(Object.freeze({})), { code: 'ref_invalid' }, 'чужая аренда');
+  assert.throws(() => refs.touch(Object.freeze({}) as PrivateLease), { code: 'ref_invalid' }, 'чужая аренда');   // `as`: «чужая» аренда — объект, не выданный хранилищем
   const { refs: other, clock: clock2 } = store();
   const mine = other.resolve(publish(other), 'session');
   clock2.advance(5000);

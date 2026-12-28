@@ -4,12 +4,13 @@
 // на настоящем TLS-рукопожатии (три независимых сертификата и сертификат с неверным SAN; при неудаче доставлено ноль POST). Только синтетика и loopback.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import type { ClientRequest } from 'node:http';
 import https from 'node:https';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { getCACertificates } from 'node:tls';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
+import type { CaReader, JsonObject, KernelConfig, LaunchRefusalCode, Post, TransportConfig, TransportDoubles } from '../contracts/kernel.d.mts';
 import { parseLaunch } from '../src/kernel/config.ts';
 import { readCaFile, readConfigFile } from '../src/kernel/config-file.ts';
 import { parseCaPem } from '../src/kernel/config-file-pem.ts';
@@ -18,36 +19,46 @@ import { LaunchRefusal, TransportFailure } from '../src/kernel/errors.ts';
 import { createTransport } from '../src/kernel/transport.ts';
 import { request as soapRequest } from './helpers/expected-xml.ts';
 import { FixtureUnavailableError } from './helpers/soap-fixture.ts';
+import { makeTempDir, mkdirInside, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 import { makeCertificates, startTlsServer } from './helpers/tls-fixture.ts';
+import type { CertName, Certificates, CertsFor } from './helpers/tls-fixture.ts';
+
+type Configured = { readonly config: KernelConfig };
+type Served = { readonly config: KernelConfig & { readonly tlsCa: readonly string[] } };
+/** `as WriteBytes`: `write` фикстуры типизирован строкой, но кладёт файл через `writeFile`, который принимает и байты (нужны не-UTF-8 байты). */
+type WriteBytes = (name: string, content: string | Uint8Array) => Promise<string>;
+type TlsServer = Awaited<ReturnType<typeof startTlsServer>>;
+type FakeRequest = EventEmitter & { end: () => void; destroy: () => void };
+type Seen = Omit<https.RequestOptions, 'agent'> & { agent: https.Agent };
 
 const ENDPOINT = 'https://127.0.0.1:8443/IntegrationService.asmx';
-const refusal = (code, flag) => (error) => error instanceof LaunchRefusal && error.code === code && error.flag === flag;
+const refusal = (code: LaunchRefusalCode, flag: string) => (error: unknown) => error instanceof LaunchRefusal && error.code === code && error.flag === flag;
 const BEGIN = '-----BEGIN CERTIFICATE-----', END = '-----END CERTIFICATE-----';
 const WIN = process.platform === 'win32';
 
-async function withCerts(t, names, body) {
-  let material;
+async function withCerts<const T extends readonly CertName[], R>(t: TestContext, names: T, body: (material: Certificates<CertsFor<T>>) => Promise<R>): Promise<R | undefined> {
+  let material: Certificates<CertsFor<T>>;
   try { material = await makeCertificates(names); } catch (error) { if (error instanceof FixtureUnavailableError) { t.skip(error.message); return undefined; } throw error; }
   try { return await body(material); } finally { await material.cleanup(); }
 }
-const wrap = (der64, width = 64) => `${BEGIN}\n${der64.match(new RegExp(`.{1,${width}}`, 'g')).join('\n')}\n${END}\n`;
-const der64Of = (pem) => pem.replace(BEGIN, '').replace(END, '').replaceAll(/\s/g, '');
-const noLeak = (error, ...secrets) => {
+const wrap = (der64: string, width = 64) => `${BEGIN}\n${(der64.match(new RegExp(`.{1,${width}}`, 'g')) as RegExpMatchArray).join('\n')}\n${END}\n`;
+const der64Of = (pem: string) => pem.replace(BEGIN, '').replace(END, '').replaceAll(/\s/g, '');
+const noLeak = (error: LaunchRefusal, ...secrets: string[]) => {
   const text = `${error.message}\n${describeRefusal(error)}\n${JSON.stringify({ ...error })}`;
   for (const secret of secrets) assert.ok(!text.includes(secret), 'в отказе нет пути и содержимого файла');
 };
 
 test('ca_path_relative_to_config: относительный путь tls-ca-file — от каталога файла настроек (не от рабочего каталога); абсолютный — как есть; чтение один раз на запуск, включая предпросмотр', async (t) => {
   await withCerts(t, ['A', 'B'], async ({ certs }) => {
-    const root = await mkdtemp(join(tmpdir(), 'pn3-ca-rel-'));
+    const root = makeTempDir('pn3-ca-rel-');
     try {
-      await mkdir(join(root, 'conf', 'sub'), { recursive: true });
-      await writeFile(join(root, 'conf', 'sub', 'ca.pem'), certs.A.certPem);
-      await writeFile(join(root, 'conf', 'up.pem'), certs.B.certPem);
+      mkdirInside(root, 'conf/sub');
+      writeInside(root, 'conf/sub/ca.pem', certs.A.certPem);
+      writeInside(root, 'conf/up.pem', certs.B.certPem);
       const settings = join(root, 'conf', 'c.json');
-      const launch = async (extra, args = []) => {
-        await writeFile(settings, JSON.stringify({ endpoint: ENDPOINT, ...extra }));
-        return parseLaunch([...args, `--config=${settings}`], {}, readConfigFile, readCaFile);
+      const launch = async (extra: JsonObject, args: string[] = []) => {
+        writeInside(root, 'conf/c.json', JSON.stringify({ endpoint: ENDPOINT, ...extra }));
+        return parseLaunch([...args, `--config=${settings}`], {}, readConfigFile, readCaFile) as Promise<Served>;   // `as`: во всех вызовах файл с endpoint и tls-ca-file — результат serve с сертификатами
       };
       assert.equal(process.cwd().startsWith(join(root, 'conf')), false, 'рабочий каталог — не каталог файла настроек');
       assert.deepEqual([...(await launch({ 'tls-ca-file': 'sub/ca.pem' })).config.tlsCa], [new (await import('node:crypto')).X509Certificate(certs.A.certPem).toString()]);
@@ -58,17 +69,17 @@ test('ca_path_relative_to_config: относительный путь tls-ca-fil
       else await assert.rejects(launch({ 'tls-ca-file': certs.B.certFile }), refusal('config_invalid_value', 'tls-ca-file'));
       // путь от рабочего каталога не используется: файла рядом с cwd нет
       await assert.rejects(launch({ 'tls-ca-file': join('conf', 'sub', 'ca.pem') }), refusal('config_unreadable', 'tls-ca-file'));
-      await assert.rejects(launch({ 'tls-ca-file': 'missing.pem' }), (error) => { noLeak(error, 'missing.pem', root); return refusal('config_unreadable', 'tls-ca-file')(error); });
+      await assert.rejects(launch({ 'tls-ca-file': 'missing.pem' }), (error: LaunchRefusal) => { noLeak(error, 'missing.pem', root); return refusal('config_unreadable', 'tls-ca-file')(error); });
       // предпросмотр читает файл ровно один раз и не хранит ни сертификатов, ни путей
       let reads = 0;
-      const counting = async (...args) => { reads += 1; return readCaFile(...args); };
-      await writeFile(settings, JSON.stringify({ endpoint: ENDPOINT, 'tls-ca-file': 'sub/ca.pem' }));
-      const preview = await parseLaunch(['--preview', `--config=${settings}`], {}, readConfigFile, counting);
+      const counting = async (...args: Parameters<CaReader>) => { reads += 1; return readCaFile(...args); };
+      writeInside(root, 'conf/c.json', JSON.stringify({ endpoint: ENDPOINT, 'tls-ca-file': 'sub/ca.pem' }));
+      const preview = await parseLaunch(['--preview', `--config=${settings}`], {}, readConfigFile, counting) as Configured;   // `as`: режим предпросмотра — конфигурация есть (у справки `config: null`)
       assert.equal(reads, 1);
       assert.ok(!('tlsCa' in preview.config) && !JSON.stringify(preview).includes('sub'));
-      assert.equal((await parseLaunch([`--config=${settings}`], {}, readConfigFile, counting)).config.tlsCa.length, 1);
+      assert.equal(((await parseLaunch([`--config=${settings}`], {}, readConfigFile, counting)) as Served).config.tlsCa.length, 1);   // `as`: режим serve с ключом tls-ca-file — сертификаты есть
       assert.equal(reads, 2);
-    } finally { await rm(root, { recursive: true, force: true }); }
+    } finally { removeTempDir(root); }
   });
 });
 
@@ -91,11 +102,11 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
       ['хвост — второй DER', wrap(Buffer.concat([der, der]).toString('base64'))],
     ]);
     // абсолютный путь допустим только с диском Windows; на POSIX читаем тот же файл относительным путём от каталога файла настроек
-    const ref = (file) => (WIN ? file : relative(dir, file) || '.');
+    const ref = (file: string) => (WIN ? file : relative(dir, file) || '.');
     for (const [name, text] of bad) {
       assert.throws(() => parseCaPem(text), refusal('config_invalid_value', 'tls-ca-file'), name);
       const file = ref(await write('case.pem', text));
-      await assert.rejects(readCaFile(join(dir, 'c.json'), file), (error) => { noLeak(error, file, body.slice(10, 30), 'trailer'); return refusal('config_invalid_value', 'tls-ca-file')(error); }, name);
+      await assert.rejects(readCaFile(join(dir, 'c.json'), file), (error: LaunchRefusal) => { noLeak(error, file, body.slice(10, 30), 'trailer'); return refusal('config_invalid_value', 'tls-ca-file')(error); }, name);
     }
     // допустимые формы: один блок, цепочка, 64 блока, пустые строки между блоками, CRLF, строки тела другой ширины
     assert.equal(parseCaPem(a).length, 1, 'исходный сертификат (без хвоста) принимается');
@@ -107,7 +118,7 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
     assert.ok(parseCaPem(`${a}${b}`).every((pem) => pem.startsWith(BEGIN)));
     assert.ok(Object.isFrozen(parseCaPem(a)));
     // не UTF-8, слишком большой файл, каталог и устройство
-    await assert.rejects(readCaFile(join(dir, 'c.json'), ref(await write('bin.pem', Buffer.from([0xff, 0xfe, 0x00, 0x80])))), refusal('config_invalid_value', 'tls-ca-file'));
+    await assert.rejects(readCaFile(join(dir, 'c.json'), ref(await (write as WriteBytes)('bin.pem', Buffer.from([0xff, 0xfe, 0x00, 0x80])))), refusal('config_invalid_value', 'tls-ca-file'));
     await assert.rejects(readCaFile(join(dir, 'c.json'), ref(await write('big.pem', `${a}${'#'.repeat(1024 * 1024)}`))), refusal('config_too_large', 'tls-ca-file'));
     await assert.rejects(readCaFile(join(dir, 'c.json'), ref(dir)), refusal('config_unreadable', 'tls-ca-file'));
     // имя устройства — обычный относительный путь, отвергает ФС-слой (config_unreadable); UNC и потоки NTFS отвергает классификация до ФС (config_invalid_value)
@@ -122,7 +133,7 @@ test('pem_key_or_trailer_refused: приватный ключ, текст до �
 
 test('http_ca_rejected_before_io: tls-ca-file при HTTP-адресе и без endpoint — flag_conflict до открытия файла (читатель не вызывается); при HTTPS — читается один раз', async () => {
   const tripwire = async () => assert.fail('PEM не должен читаться');
-  const launch = (settings, readCa = tripwire, args = []) => parseLaunch([...args, '--config=c.json'], {}, async () => settings, readCa);
+  const launch = (settings: JsonObject, readCa: CaReader = tripwire, args: string[] = []) => parseLaunch([...args, '--config=c.json'], {}, async () => settings, readCa);
   const withCa = { 'tls-ca-file': 'ca.pem' };
   await assert.rejects(launch({ ...withCa }), refusal('flag_conflict', 'tls-ca-file'), 'без endpoint');
   await assert.rejects(launch({ ...withCa }, tripwire, ['--preview']), refusal('flag_conflict', 'tls-ca-file'), 'без endpoint, предпросмотр');
@@ -133,9 +144,9 @@ test('http_ca_rejected_before_io: tls-ca-file при HTTP-адресе и без
   // порядок проверок: недопустимый адрес и HTTP без разрешения называются раньше, чем ключ сертификата
   await assert.rejects(launch({ ...withCa, endpoint: 'bad' }), refusal('invalid_endpoint', 'endpoint'));
   await assert.rejects(launch({ ...withCa, endpoint: 'http://127.0.0.1:9/S.asmx' }), refusal('insecure_http_denied', 'allow-insecure-http'));
-  const calls = [];
+  const calls: Parameters<CaReader>[] = [];
   const pem = [`${BEGIN}\nAAAA\n${END}\n`];
-  const result = await launch({ ...withCa, endpoint: ENDPOINT }, async (...args) => { calls.push(args); return pem; });
+  const result = await launch({ ...withCa, endpoint: ENDPOINT }, async (...args: Parameters<CaReader>) => { calls.push(args); return pem; }) as Served;   // `as`: режим serve с ключом tls-ca-file — сертификаты есть
   assert.deepEqual(calls, [['c.json', 'ca.pem']], 'читатель получает путь файла настроек и значение ключа');
   assert.deepEqual([...result.config.tlsCa], pem);
   assert.ok(Object.isFrozen(result.config.tlsCa));
@@ -145,33 +156,33 @@ test('http_ca_rejected_before_io: tls-ca-file при HTTP-адресе и без
   assert.throws(() => createTransport({ endpoint: 'http://127.0.0.1:9/S.asmx', soap: '1.1', 'allow-insecure-http': true, 'allow-remote-http': false, tlsCa: pem, budgets: BUDGETS }), TypeError);
 });
 
-const BUDGETS = { 'max-soap-request': 1 << 20, 'max-soap-response': 1 << 20, 'timeout-ms': [3000, 5000, 3000] };
-const transportOf = (endpoint, tlsCa, deps) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': false, 'allow-remote-http': false, ...(tlsCa === undefined ? {} : { tlsCa }), budgets: BUDGETS }, deps);
-const ping = (post) => post({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: '"http://parsec.ru/Parsec3IntergationService/GetVersion"', body: new Uint8Array(Buffer.from(soapRequest({ version: '1.1', method: 'GetVersion' }), 'utf8')) },
+const BUDGETS: TransportConfig['budgets'] = { 'max-soap-request': 1 << 20, 'max-soap-response': 1 << 20, 'timeout-ms': [3000, 5000, 3000] };
+const transportOf = (endpoint: string, tlsCa: unknown, deps?: TransportDoubles) => createTransport({ endpoint, soap: '1.1', 'allow-insecure-http': false, 'allow-remote-http': false, ...(tlsCa === undefined ? {} : { tlsCa }) as { tlsCa?: readonly string[] }, budgets: BUDGETS }, deps);   // `as`: тесты нарочно передают недопустимые формы `tlsCa` — транспорт обязан их отвергнуть
+const ping = (post: Post) => post({ version: '1.1', contentType: 'text/xml; charset=utf-8', soapAction: '"http://parsec.ru/Parsec3IntergationService/GetVersion"', body: new Uint8Array(Buffer.from(soapRequest({ version: '1.1', method: 'GetVersion' }), 'utf8')) },
   { phase: 'method', deadlineMs: performance.now() + 60_000 });   // верхний предел (рукопожатие TLS на загруженном раннере), а не предмет проверки
-const failed = (promise) => promise.then(() => assert.fail('ожидался отказ транспорта'), (error) => { assert.ok(error instanceof TransportFailure, 'TransportFailure'); assert.deepEqual([error.code, error.delivery, error.outcome], ['transport_failed', 'not_sent', 'not_sent']); return error; });
+const failed = (promise: Promise<unknown>) => promise.then(() => assert.fail('ожидался отказ транспорта'), (error: unknown) => { assert.ok(error instanceof TransportFailure, 'TransportFailure'); assert.deepEqual([error.code, error.delivery, error.outcome], ['transport_failed', 'not_sent', 'not_sent']); return error; });
 
 test('transport_ca_option: ca = корни процесса (getCACertificates(default)) + сертификаты файла; без поля ca не передаётся; rejectUnauthorized и minVersion на месте', async (t) => {
   await withCerts(t, ['B'], async ({ certs }) => {
-    const seen = [];
-    const httpsRequest = (options) => {
-      seen.push(options);
-      const req = new EventEmitter();
+    const seen: Seen[] = [];
+    const httpsRequest = (options: https.RequestOptions | string | URL) => {
+      seen.push(options as Seen);   // `as`: транспорт всегда передаёт объект параметров с собственным Agent
+      const req = new EventEmitter() as FakeRequest;
       req.end = () => queueMicrotask(() => req.emit('error', new Error('синтетический отказ')));
       req.destroy = () => {};
-      return req;
+      return req as ClientRequest;
     };
     const filePem = parseCaPem(certs.B.certPem);
     await failed(ping(transportOf(ENDPOINT, filePem, { httpsRequest })));
     await failed(ping(transportOf(ENDPOINT, undefined, { httpsRequest })));
-    const [withCa, without] = seen.map((options) => options.agent.options);
+    const [withCa, without] = seen.map((options) => options.agent.options) as [https.AgentOptions, https.AgentOptions];   // `as`: сделано ровно два запроса
     const defaults = getCACertificates('default');
     assert.ok(defaults.length > 50, 'встроенные корни процесса присутствуют');
     assert.deepEqual(withCa.ca, [...defaults, ...filePem], 'доверие = корни процесса + файл');
     assert.equal(without.ca, undefined, 'без ключа ca не передаётся (корни процесса и NODE_EXTRA_CA_CERTS остаются как есть)');
-    for (const options of [withCa, without, seen[0], seen[1]]) assert.equal(options.rejectUnauthorized, true);
+    for (const options of [withCa, without, (seen as [Seen, Seen])[0], (seen as [Seen, Seen])[1]]) assert.equal(options.rejectUnauthorized, true);
     for (const options of [withCa, without]) assert.equal(options.minVersion, 'TLSv1.2');
-    assert.ok(seen[0].agent !== seen[1].agent, 'у каждого запроса свой Agent');
+    assert.ok((seen as [Seen, Seen])[0].agent !== (seen as [Seen, Seen])[1].agent, 'у каждого запроса свой Agent');
     // форма поля — контракт: пустой массив, не-PEM и более 64 элементов отвергаются до создания Agent
     for (const bad of [[], ['text'], [filePem[0], 5], 'x', Array(65).fill(filePem[0])]) assert.throws(() => transportOf(ENDPOINT, bad, { httpsRequest }), TypeError);
   });
@@ -179,10 +190,10 @@ test('transport_ca_option: ca = корни процесса (getCACertificates(d
 
 test('instance_ca_isolation, wrong_san_zero_post: на настоящем TLS каждый экземпляр доверяет только своему файлу; чужой, третий и неверный по SAN сертификаты не проходят — ноль POST; глобальный Agent не меняется', async (t) => {
   await withCerts(t, ['B', 'C', 'W'], async ({ certs }) => {
-    const servers = {};
+    const servers = {} as Record<'B' | 'C' | 'W', TlsServer>;   // `as`: заполняется в цикле ниже до первого обращения; закрываются только созданные
     try {
-      for (const name of ['B', 'C', 'W']) servers[name] = await startTlsServer(certs[name]);
-      const pemOf = (name) => parseCaPem(certs[name].certPem);
+      for (const name of ['B', 'C', 'W'] as const) servers[name] = await startTlsServer(certs[name]);
+      const pemOf = (name: 'B' | 'C' | 'W') => parseCaPem(certs[name].certPem);
       const posts = () => ({ B: servers.B.counters().posts, C: servers.C.counters().posts, W: servers.W.counters().posts });
       const globalBefore = JSON.stringify({ ca: https.globalAgent.options.ca ?? null, reject: https.globalAgent.options.rejectUnauthorized ?? null });
       const withB = transportOf(servers.B.endpoint, pemOf('B'));

@@ -10,18 +10,18 @@ const K = 'a3b4c5d6-e7f8-4a9b-8c0d-1e2f3a4b5c6d';
 const F = `12345678${K.slice(8)}`;                                // чужой GUID с тем же 24-значным суффиксом
 const index = () => { const value = createKeyIndex(); value.add([K]); return value; };
 /** base64-запись с обязательным padding «=»: содержимое дополняется, пока длина не перестанет делиться на три. */
-function record(text) {
+function record(text: string) {
   let value = text;
   while (Buffer.byteLength(value) % 3 === 0) value += '.';
   const encoded = Buffer.from(value).toString('base64');
   assert.ok(encoded.endsWith('=') && encoded.length >= 32, 'запись с padding');
   return encoded;
 }
-const wrapAt = (text, width, eol) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
-const BENIGN = ['первая запись: безобидное описание документа номер один', 'вторая запись: безобидное описание документа номер два'];
-const withKey = (label, guid) => `${label} запись: идентификатор ${guid} конец записи`;
-const shapes = (records) => {
-  const out = [];
+const wrapAt = (text: string, width: number, eol: string) => text.replace(new RegExp(`(.{${width}})`, 'g'), `$1${eol}`);
+const BENIGN: [string, string] = ['первая запись: безобидное описание документа номер один', 'вторая запись: безобидное описание документа номер два'];
+const withKey = (label: string, guid: string) => `${label} запись: идентификатор ${guid} конец записи`;
+const shapes = (records: string[]) => {
+  const out: [string, string][] = [];
   for (const eol of ['\n', '\r\n']) {
     out.push([`по одной строке, ${JSON.stringify(eol)}`, records.join(eol)], [`в окружении текста, ${JSON.stringify(eol)}`, `начало:${eol}${records.join(eol)}${eol}конец`]);
     for (const width of [16, 32, 64, 76]) out.push([`по строкам ${width}, ${JSON.stringify(eol)}`, records.map((item) => wrapAt(item, width, eol).replace(new RegExp(`${eol}$`), '')).join(eol)]);
@@ -31,7 +31,7 @@ const shapes = (records) => {
 
 test('записи: две записи с padding в одном тексте (LF/CRLF, одной строкой и по строкам 16/32/64/76) — оцениваются ОБЕ: свой ключ во второй записи (и в первой, и в обеих) отвергается; безобидные и чужой GUID в обеих — нет', () => {
   const guard = index();
-  const cases = [
+  const cases: [string, string[], boolean][] = [
     ['свой ключ ТОЛЬКО во второй', [record(BENIGN[0]), record(withKey('вторая', K))], true],
     ['свой ключ только в первой', [record(withKey('первая', K)), record(BENIGN[1])], true],
     ['свой ключ в обеих', [record(withKey('первая', K)), record(withKey('вторая', K))], true],
@@ -59,11 +59,11 @@ test('записи: каждая запись по отдельности дек
 test('записи: продолжения одной MIME-записи склеиваются по-прежнему — GUID, разорванный переносом внутри записи, виден целиком (чужой не отражение, свой отражение); короткая строка без padding тоже закрывает запись', () => {
   const guard = index();
   for (const width of [16, 32, 64, 76]) for (const eol of ['\n', '\r\n']) {
-    const wrapped = (guid) => wrapAt(record(`${'x'.repeat(39)}${guid} Image metadata bytes end.`), width, eol);
+    const wrapped = (guid: string) => wrapAt(record(`${'x'.repeat(39)}${guid} Image metadata bytes end.`), width, eol);
     assert.equal(guard.hits(wrapped(F)), false, `чужой, ${width}`);
     assert.equal(guard.hits(wrapped(K)), true, `свой, ${width}`);
     // запись без padding (длина кратна трём), последняя строка короче ширины, затем вторая запись
-    const plain = (guid) => Buffer.from(`${guid} ровно кратно трём байтам!!`.padEnd(120, '!').slice(0, 120)).toString('base64');
+    const plain = (guid: string) => Buffer.from(`${guid} ровно кратно трём байтам!!`.padEnd(120, '!').slice(0, 120)).toString('base64');
     assert.equal(guard.hits(`${wrapAt(plain(F), width, eol).trimEnd()}${eol}${wrapAt(plain(K), width, eol).trimEnd()}`), true, `две записи без padding, ${width}: вторая не теряется`);
     assert.equal(guard.hits(`${wrapAt(plain(F), width, eol).trimEnd()}${eol}${wrapAt(plain(F), width, eol).trimEnd()}`), false, `две чужие записи без padding, ${width}`);
   }
@@ -77,7 +77,7 @@ test('записи: продолжения одной MIME-записи скле
  * при росте входа в 16 раз — свыше 2 раз). Такой рост ОГРАНИЧЕН константой, а у квадратичного кода стоимость на знак растёт пропорционально размеру входа без предела — поэтому сравниваются крайние размеры
  * (в 85…150 раз) и допускается рост стоимости на знак в `PER_CHAR_GROWTH` раз.
  */
-const perCall = (action, rounds = 15, targetMs = 1) => {
+const perCall = (action: () => unknown, rounds = 15, targetMs = 1) => {
   action();
   let reps = 1;
   for (;;) {
@@ -100,7 +100,7 @@ const perCall = (action, rounds = 15, targetMs = 1) => {
  * На спокойной машине первая же попытка проходит, повторов нет.
  */
 const BIG_MS = 400, NESTED_MS = 200, LARGE_ROUNDS = 5, ATTEMPTS = 5;
-const measure = (smallAction, largeAction, limit, ceiling) => {
+const measure = (smallAction: () => unknown, largeAction: () => unknown, limit: number, ceiling: number) => {
   let first = Infinity, second = Infinity;
   for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
     first = Math.min(first, perCall(smallAction));
@@ -109,8 +109,8 @@ const measure = (smallAction, largeAction, limit, ceiling) => {
   }
   return { first, second };
 };
-const nestedObject = (depth) => `${'{"a":'.repeat(depth)}"x"${'}'.repeat(depth)}`;
-const nestedArray = (depth) => `${'['.repeat(depth)}"x"${']'.repeat(depth)}`;
+const nestedObject = (depth: number) => `${'{"a":'.repeat(depth)}"x"${'}'.repeat(depth)}`;
+const nestedArray = (depth: number) => `${'['.repeat(depth)}"x"${']'.repeat(depth)}`;
 
 test('линейность — строки из подряд идущих «-», «{», «}» (обрамляющие знаки декодированного текста; прямо, в base64 и в hex) и вложенный JSON глубиной до 1024: при росте входа в 85…150 раз (4 тыс. → 340…600 тыс. знаков) стоимость на знак растёт не более чем в 10 раз (линейный код — 1, квадратичный — до 150), одна проверка самого большого входа — десятки миллисекунд', () => {
   const guard = index();
@@ -125,7 +125,7 @@ test('линейность — строки из подряд идущих «-»
   // hex (a ≈ 1,0·10⁻⁴, N = 340k) — 3,0·10⁻⁹ (прежний: 3,6·10⁻⁹). Смесь b = 4,5·10⁻¹⁰ на «-{}» прямо (171,9 мс на 600k знаков) даёт рост ≈ 15 против 10; b = 5·10⁻⁹ на любом обрамлении — ≈ 20…40.
   // Потолок BIG_MS на самом большом входе (обычное время 9…45 мс) ловит грубое замедление, одинаковое на всех размерах.
   const PER_CHAR_GROWTH = 10;
-  const ratioOk = (label, make, small, large) => {
+  const ratioOk = (label: string, make: (size: number) => string, small: number, large: number) => {
     const smallText = make(small), largeText = make(large);
     const growth = large / small, limit = PER_CHAR_GROWTH * growth;
     const { first, second } = measure(() => assert.equal(guard.hits(smallText), false, label), () => assert.equal(guard.hits(largeText), false, label), limit, BIG_MS);
@@ -133,7 +133,7 @@ test('линейность — строки из подряд идущих «-»
     assert.ok(second < BIG_MS, `${label}: ${large} — ${second.toFixed(1)} мс (потолок ${BIG_MS} мс)`);
   };
   for (const frame of ['-', '{', '}', '-{}']) {
-    const body = (bytes) => frame.repeat(Math.ceil(bytes / frame.length));
+    const body = (bytes: number) => frame.repeat(Math.ceil(bytes / frame.length));
     ratioOk(`base64 от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('base64'), 3_000, 256_000);
     ratioOk(`hex от «${frame}»×n и «x»`, (bytes) => Buffer.from(`${body(bytes)}x`).toString('hex'), 2_000, 170_000);
     ratioOk(`прямая строка «${frame}»×n и «x»`, (bytes) => `${body(bytes)}x`, 4_000, 600_000);
@@ -150,7 +150,7 @@ test('линейность — строки из подряд идущих «-»
 test('обрамляющие дефисы и скобки не меняют смысла — полный ключ с «-» и «{» по краям находится, фрагмент ключа и чужой GUID с такими краями — нет', () => {
   const guard = index();
   const digits = K.replaceAll('-', '');
-  const b64 = (text) => Buffer.from(text).toString('base64');
+  const b64 = (text: string) => Buffer.from(text).toString('base64');
   assert.equal(guard.hits(b64(`---${digits}: и далее достаточно длинный текст`)), true);
   assert.equal(guard.hits(b64(`{{${K}}}: и далее достаточно длинный текст`)), true);
   assert.equal(guard.hits(b64(`---${digits.slice(5)}: и далее достаточно длинный текст`)), false, 'фрагмент ключа не отражение');

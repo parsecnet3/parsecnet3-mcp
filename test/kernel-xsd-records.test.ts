@@ -1,28 +1,37 @@
 // Записи по WSDL — производные типы `$type`, состояния optional/nil/""/[], строгий порядок и кратность ответа, `null` у необязательных полей, пределы вложенности.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { FieldDecl, Json, LexicalView, LimitInfo, QName, RecordType, ResolvedField } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { compileTypes, decodeRecord, encodeFields } from '../src/kernel/types.ts';
 import { parseXml } from '../src/kernel/xml.ts';
 import { WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 import { bytes, NS, q, wrapperDecl, XS, XSI } from './fixtures/kernel-xsd/wsdl-declarations.ts';
 
-const table = compileTypes(WSDL_TYPES);
-const GUID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const node = (xml) => parseXml(bytes(xml), { maxDepth: 64, maxNodes: 100000 });
-const names = (nodes) => nodes.map((item) => item.name.local);
-const invalid = (reason) => (error) => error instanceof KernelError && error.code === 'invalid_arguments' && error.phase === 'validate' && error.outcome === 'not_sent' && error.closeState === 'not_attempted' && error.reason === reason;
-const badResponse = (error) => error instanceof KernelError && error.code === 'xml_invalid';
+/** Закодированный элемент, как его читают проверки: у контейнера `content` — элементы, у листа — строки (для `join` и `deepEqual` оба вида читаются одинаково). */
+type Elem = { name: QName; attrs: readonly { name: QName; value: string | QName }[]; content: Elem[] };
+type Wire = readonly [Elem, Elem, ...Elem[]];
+type Limits = { maxDepth: number; maxNodes: number; baseDepth?: number };
+type Typed = { $type?: string; Result?: number };
+type Decoded = { value: { [key: string]: unknown; FindPersonByIdentifierResult: Typed; FindPeopleResult: Typed[]; DeletePassageRoleResult: Typed }; lexical: LexicalView };
+type Limited = KernelError & { limit: LimitInfo };
 
-function request(name, input, limits) {
+const table = compileTypes(WSDL_TYPES);
+const GUID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const node = (xml: string) => parseXml(bytes(xml), { maxDepth: 64, maxNodes: 100000 });
+const names = (nodes: readonly Elem[]) => nodes.map((item) => item.name.local);
+const invalid = (reason?: string) => (error: unknown) => error instanceof KernelError && error.code === 'invalid_arguments' && error.phase === 'validate' && error.outcome === 'not_sent' && error.closeState === 'not_attempted' && error.reason === reason;
+const badResponse = (error: unknown) => error instanceof KernelError && error.code === 'xml_invalid';
+
+function request(name: string, input: Record<string, unknown>, limits?: Limits): Wire {
   const record = table.bind(wrapperDecl(name));
-  return encodeFields(record, record.fields.filter((field) => Object.hasOwn(input, field.name.local)).map((field) => ({ field, value: input[field.name.local] })), limits);
+  return encodeFields(record, record.fields.filter((field) => Object.hasOwn(input, field.name.local)).map((field) => ({ field, value: input[field.name.local] as Json })), limits) as Wire;   // `as`: значения проверяются кодировщиком (тесты передают и неверные); столько элементов, сколько полей у обёртки
 }
-function response(name, inner) {
-  return decodeRecord(table.bind(wrapperDecl(`${name}Response`)), node(`<${name}Response xmlns="${NS}" xmlns:i="${XSI}">${inner}</${name}Response>`));
+function response(name: string, inner: string) {
+  return decodeRecord(table.bind(wrapperDecl(`${name}Response`)), node(`<${name}Response xmlns="${NS}" xmlns:i="${XSI}">${inner}</${name}Response>`)) as Decoded;   // `as`: тесты читают значения по именам ключей ответа
 }
 const person = { ID: GUID(1), ORG_ID: GUID(2) };
-const personXml = (a, b) => `<ID>${GUID(a)}</ID><ORG_ID>${GUID(b)}</ORG_ID>`;
+const personXml = (a: number, b: number) => `<ID>${GUID(a)}</ID><ORG_ID>${GUID(b)}</ORG_ID>`;
 
 test('$type: производный тип добавляет объявленные поля, в проводе — xsi:type с QName наследника, базовая ветвь xsi:type не несёт', () => {
   const [, base] = request('CreatePerson', { sessionID: GUID(9), person });
@@ -38,7 +47,7 @@ test('$type: допускаются все наследники (в том чи�
   const full = { PERSON_ID: GUID(2), IS_PRIMARY: true, ACCGROUP_ID: GUID(3), PRIVILEGE_MASK: '9007199254740993', IDENTIFTYPE: 1 };
   const temp = { VALID_FROM: '2026-12-04T00:00:00', VALID_TO: '2026-12-05T00:00:00' };
   const [, stock] = request('AddPersonIdentifier', { personEditSessionID: GUID(9), identifier: { $type: 'StockIdentifier', ...full, ...temp } });
-  assert.deepEqual(stock.attrs[0].value, { uri: NS, local: 'StockIdentifier' });
+  assert.deepEqual((stock.attrs[0] as Elem['attrs'][number]).value, { uri: NS, local: 'StockIdentifier' });
   assert.deepEqual(names(stock.content), ['PERSON_ID', 'IS_PRIMARY', 'ACCGROUP_ID', 'PRIVILEGE_MASK', 'IDENTIFTYPE', 'VALID_FROM', 'VALID_TO']);
   assert.doesNotThrow(() => request('AddPersonIdentifier', { personEditSessionID: GUID(9), identifier: { $type: 'Identifier', ...full } }), 'Identifier');
   assert.doesNotThrow(() => request('AddPersonIdentifier', { personEditSessionID: GUID(9), identifier: { $type: 'IdentifierTemp', ...full, ...temp } }), 'IdentifierTemp');
@@ -63,7 +72,7 @@ test('$type в ответе: первый ключ, поля базы и нас�
 });
 
 test('xsi:type ответа: префикс и пространство по умолчанию; предок, не наследник, неизвестный и чужое пространство — xml_invalid', () => {
-  const decode = (attr, xmlns = '') => response('FindPersonByIdentifier', `<FindPersonByIdentifierResult ${xmlns} ${attr}>${personXml(1, 2)}</FindPersonByIdentifierResult>`).value.FindPersonByIdentifierResult;
+  const decode = (attr: string, xmlns = '') => response('FindPersonByIdentifier', `<FindPersonByIdentifierResult ${xmlns} ${attr}>${personXml(1, 2)}</FindPersonByIdentifierResult>`).value.FindPersonByIdentifierResult;
   assert.equal(decode('i:type="PersonWithPhoto"').$type, 'PersonWithPhoto');
   assert.equal(decode('i:type="z:PersonWithPhoto"', `xmlns:z="${NS}"`).$type, 'PersonWithPhoto');
   for (const bad of ['i:type="BasePerson"', 'i:type="Holiday"', 'i:type="Unknown"', 'i:type="PersonWithPhoto "x"', 'i:type="q:Person"']) {
@@ -77,22 +86,22 @@ test('xsi:type ответа: префикс и пространство по у�
 });
 
 const NIL_PARAMS = { ParentEventID: null, StartDate: null, EndDate: null, StartTime0: null, EndTime0: null, StartTime1: null, EndTime1: null, EventsWithoutUser: null, MaxResultSize: null, UseLocalTime: false };
-const params = (extra = {}) => request('OpenEventHistorySession', { sessionID: GUID(9), parameters: { ...NIL_PARAMS, ...extra } })[1];
+const params = (extra: Record<string, unknown> = {}) => request('OpenEventHistorySession', { sessionID: GUID(9), parameters: { ...NIL_PARAMS, ...extra } })[1];
 
 test('состояния в запросе: пропуск ≠ nil ≠ пустая строка ≠ пустой массив; пропуск необязательной записи не заменяется объектом', () => {
   assert.deepEqual(request('OpenEventHistorySession', { sessionID: GUID(9) }).map((item) => item.name.local), ['sessionID'], 'parameters пропущен — элемента нет');
   const base = params();
   assert.deepEqual(names(base.content), ['ParentEventID', 'StartDate', 'EndDate', 'StartTime0', 'EndTime0', 'StartTime1', 'EndTime1', 'EventsWithoutUser', 'MaxResultSize', 'UseLocalTime']);
-  const nil = base.content[0];
+  const nil = base.content[0] as Elem;   // `as`: у параметров есть первый элемент
   assert.deepEqual(nil.attrs, [{ name: { uri: XSI, local: 'nil' }, value: 'true' }]);
   assert.deepEqual(nil.content, []);
   assert.deepEqual(params({ IDs: [] }).content[0], { name: { uri: NS, local: 'IDs' }, attrs: [], content: [] }, 'пустой массив — пустой элемент контейнера');
   const filled = params({ IDs: [GUID(1), GUID(2)], Operators: [], MaxResultSize: 10 });
-  assert.deepEqual(filled.content[0].content.map((item) => [item.name.local, item.content.join('')]), [['guid', GUID(1)], ['guid', GUID(2)]]);
+  assert.deepEqual((filled.content[0] as Elem).content.map((item) => [item.name.local, item.content.join('')]), [['guid', GUID(1)], ['guid', GUID(2)]]);
   assert.deepEqual(names(filled.content), ['IDs', 'ParentEventID', 'StartDate', 'EndDate', 'StartTime0', 'EndTime0', 'StartTime1', 'EndTime1', 'Operators', 'EventsWithoutUser', 'MaxResultSize', 'UseLocalTime'], 'порядок — по WSDL независимо от порядка ключей');
-  assert.equal(filled.content.at(-2).content.join(''), '10');
+  assert.equal((filled.content.at(-2) as Elem).content.join(''), '10');
   const text = request('SetPersonExtraFieldValue', { personEditSessionID: GUID(9), templateID: GUID(2), value: { lexical: '' } });
-  assert.deepEqual(text.at(-1).content, [], 'пустая строка — элемент без текста, но элемент есть');
+  assert.deepEqual((text.at(-1) as Elem).content, [], 'пустая строка — элемент без текста, но элемент есть');
 });
 
 test('JSON null: у nillable — xsi:nil; у необязательного не-nillable — invalid_arguments с причиной omit_field; у обязательного и в массиве — без причины', () => {
@@ -104,7 +113,7 @@ test('JSON null: у nillable — xsi:nil; у необязательного не
   assert.throws(() => request('GetMultiplePersons', { sessionID: GUID(9), personIDs: [GUID(1), null] }), invalid(undefined), 'null-элемент массива без nillable');
   assert.throws(() => request('OpenEventHistorySession', { sessionID: GUID(9), parameters: { ...NIL_PARAMS, ParentEventID: undefined } }), (error) => error instanceof KernelError && error.code === 'invalid_arguments');
   assert.throws(() => request('CreatePerson', { sessionID: null, person }), invalid(undefined));
-  const error = (() => { try { params({ IDs: null }); } catch (e) { return e; } return null; })();
+  const error = (() => { try { params({ IDs: null }); } catch (e) { return e; } return null; })() as KernelError;   // `as`: отказ ожидается (иначе `assert.throws` выше уже упал)
   assert.equal(JSON.stringify({ ...error, message: error.message }).includes('IDs'), false, 'ни имя поля, ни значение в ошибку не попадают');
 });
 
@@ -123,7 +132,7 @@ test('ответ: состояния различимы — нет элемен�
 });
 
 test('ответ строго по WSDL: порядок, кратность, лишние элементы и атрибуты, смешанный текст, пространства имён', () => {
-  const decode = (inner, tail = '') => response('DeletePassageRole', `<DeletePassageRoleResult ${tail}>${inner}</DeletePassageRoleResult>`).value.DeletePassageRoleResult;
+  const decode = (inner: string, tail = '') => response('DeletePassageRole', `<DeletePassageRoleResult ${tail}>${inner}</DeletePassageRoleResult>`).value.DeletePassageRoleResult;
   assert.deepEqual(decode('<Result>5</Result>'), { Result: 5 });
   assert.deepEqual(decode('\n  <Result>5</Result>\n  <ErrorMessage>m</ErrorMessage>\n'), { Result: 5, ErrorMessage: 'm' }, 'пробельный текст между элементами допустим');
   for (const bad of ['', '<ErrorMessage>m</ErrorMessage><Result>5</Result>', '<Result>5</Result><Result>6</Result>', '<Result>5</Result><Extra/>', '<Result>5</Result><ErrorMessage>a</ErrorMessage><ErrorMessage>b</ErrorMessage>',
@@ -142,14 +151,14 @@ const custom = compileTypes([...WSDL_TYPES,
     { name: q('Child'), type: q('Node'), min: 0, max: 1, nillable: true },
     { name: q('Many'), type: q('int', XS), min: 1, max: 2, nillable: false },
   ] }]);
-const nodeType = custom.bind({ kind: 'record', name: q('Holder'), base: null, fields: [{ name: q('N'), type: q('Node'), min: 0, max: 1, nillable: false }] });
-const holder = (value, limits) => encodeFields(nodeType, [{ field: nodeType.fields[0], value }], limits);
-const chain = (depth) => { let value = { Many: [1] }; for (let i = 1; i < depth; i += 1) value = { Child: value, Many: [1] }; return value; };
+const nodeType = custom.bind({ kind: 'record', name: q('Holder'), base: null, fields: [{ name: q('N'), type: q('Node'), min: 0, max: 1, nillable: false }] }) as RecordType & { fields: [FieldDecl] };   // `as`: у записи ровно одно поле
+const holder = (value: unknown, limits?: Limits) => encodeFields(nodeType, [{ field: nodeType.fields[0], value } as ResolvedField], limits) as Wire;   // `as`: значения проверяются кодировщиком (тесты передают и неверные); результат — элемент N
+const chain = (depth: number) => { let value: Record<string, Json> = { Many: [1] }; for (let i = 1; i < depth; i += 1) value = { Child: value, Many: [1] }; return value; };
 
 test('кратность: minOccurs/maxOccurs у повторяемых полей; повторяемое поле — всегда массив; [] допустим только при min=0', () => {
   assert.equal(holder({ Many: [1, 2] })[0].content.length, 2);
   for (const value of [{ Many: [] }, { Many: [1, 2, 3] }, { Many: 1 }, { Many: '1' }, {}]) assert.throws(() => holder(value), invalid(), JSON.stringify(value));
-  const decode = (inner) => decodeRecord(nodeType, node(`<Holder xmlns="${NS}" xmlns:i="${XSI}"><N>${inner}</N></Holder>`)).value.N;
+  const decode = (inner: string) => decodeRecord(nodeType, node(`<Holder xmlns="${NS}" xmlns:i="${XSI}"><N>${inner}</N></Holder>`)).value.N;
   assert.deepEqual(decode('<Many>1</Many>'), { Many: [1] }, 'один элемент повторяемого поля — массив из одного');
   assert.deepEqual(decode('<V>x</V><Child i:nil="true"/><Many>1</Many><Many>2</Many>'), { V: 'x', Child: null, Many: [1, 2] });
   for (const bad of ['', '<Many>1</Many><Many>2</Many><Many>3</Many>', '<Many>1</Many><V>x</V>']) assert.throws(() => decode(bad), badResponse, bad);
@@ -157,7 +166,7 @@ test('кратность: minOccurs/maxOccurs у повторяемых поле
 
 test('вход: неизвестные ключи, прототипные ключи, не-объекты и массивы вместо записи — invalid_arguments без отражения клиентских данных', () => {
   const extra = { Many: [1], CLIENT_KEY_SYNTH: 1 };
-  assert.throws(() => holder(extra), (error) => invalid()(error) && !JSON.stringify({ ...error, message: error.message }).includes('CLIENT_KEY_SYNTH'));
+  assert.throws(() => holder(extra), (error: KernelError) => invalid()(error) && !JSON.stringify({ ...error, message: error.message }).includes('CLIENT_KEY_SYNTH'));
   assert.throws(() => holder(JSON.parse('{"Many":[1],"__proto__":{"V":"x"}}')), invalid());
   assert.throws(() => holder(JSON.parse('{"Many":[1],"constructor":1}')), invalid());
   for (const value of ['x', 1, true, [], [{ Many: [1] }], new Date(0), new Map(), Object.create({ Many: [1] })]) assert.throws(() => holder(value), invalid(), String(value));
@@ -166,24 +175,24 @@ test('вход: неизвестные ключи, прототипные клю
 });
 
 test('предел вложенности исходящего XML: глубина считается от конверта и проверяется ДО создания узла; по умолчанию 64', () => {
-  const limited = (depth) => holder({ Many: [1], ...chain(depth) }, { maxDepth: 10, maxNodes: 1000, baseDepth: 3 });
+  const limited = (depth: number) => holder({ Many: [1], ...chain(depth) }, { maxDepth: 10, maxNodes: 1000, baseDepth: 3 });
   assert.doesNotThrow(() => limited(6), 'N(4)+Child…: шесть уровней помещаются в предел 10');
-  assert.throws(() => limited(9), (error) => error instanceof KernelError && error.code === 'xml_depth_limit' && error.phase === 'validate' && error.outcome === 'not_sent' && error.limit.name === 'xml-max-depth' && error.limit.max === 10 && error.limit.atLeast === true);
+  assert.throws(() => limited(9), (error: Limited) => error instanceof KernelError && error.code === 'xml_depth_limit' && error.phase === 'validate' && error.outcome === 'not_sent' && error.limit.name === 'xml-max-depth' && error.limit.max === 10 && error.limit.atLeast === true);
   assert.doesNotThrow(() => holder(chain(60)));
-  assert.throws(() => holder(chain(70)), (error) => error.code === 'xml_depth_limit' && error.limit.max === 64);
-  assert.throws(() => holder(chain(100000)), (error) => error.code === 'xml_depth_limit', 'очень глубокий JSON не исчерпывает стек: отказ до рекурсии вглубь');
+  assert.throws(() => holder(chain(70)), (error: Limited) => error.code === 'xml_depth_limit' && error.limit.max === 64);
+  assert.throws(() => holder(chain(100000)), (error: KernelError) => error.code === 'xml_depth_limit', 'очень глубокий JSON не исчерпывает стек: отказ до рекурсии вглубь');
   assert.throws(() => holder({ Many: [1] }, { maxDepth: 0, maxNodes: 10 }), TypeError);
   assert.throws(() => holder({ Many: [1] }, { maxDepth: 4.5, maxNodes: 10 }), TypeError);
 });
 
 test('у nillable позиции при xsi:nil содержимое пусто, явный xsi:type проверяется и только затем возвращается null; несовместимый тип — xml_invalid', () => {
-  const people = (item) => response('FindPeople', `<FindPeopleResult>${item}</FindPeopleResult>`).value.FindPeopleResult;
+  const people = (item: string) => response('FindPeople', `<FindPeopleResult>${item}</FindPeopleResult>`).value.FindPeopleResult;
   assert.deepEqual(people('<Person i:nil="true" i:type="PersonWithPhoto"/>'), [null], 'наследник — совместимый тип');
   assert.deepEqual(people('<Person i:nil="true" i:type="Person"/>'), [null]);
   for (const bad of ['<Person i:nil="true" i:type="Holiday"/>', '<Person i:nil="true" i:type="Unknown"/>', '<Person i:nil="true" i:type="q:Person"/>', '<Person i:nil="true" i:type="BasePerson"/>', '<Person i:nil="true"><ID>x</ID></Person>']) {
     assert.throws(() => people(bad), badResponse, bad);
   }
-  const strings = (item) => response('GetHardwareEvents', `<GetHardwareEventsResult>${item}</GetHardwareEventsResult>`).value.GetHardwareEventsResult;
+  const strings = (item: string) => response('GetHardwareEvents', `<GetHardwareEventsResult>${item}</GetHardwareEventsResult>`).value.GetHardwareEventsResult;
   assert.deepEqual(strings('<string i:nil="true" xmlns:xs="http://www.w3.org/2001/XMLSchema" i:type="xs:string"/>'), [null]);
   assert.throws(() => strings('<string i:nil="true" xmlns:xs="http://www.w3.org/2001/XMLSchema" i:type="xs:int"/>'), badResponse, 'nil-элемент строки с несовместимым xsi:type');
   assert.throws(() => request('CreatePerson', { sessionID: GUID(9), person: { ...person, ID: { nil: true } } }), invalid(undefined), '{nil:true} у типизированного не-nillable поля');

@@ -5,66 +5,79 @@
 // • консервативный запас не даёт ложного snapshot_limit на границе бюджета (парные тесты по обе стороны порога 65 536). Размеры и сериализатор страниц — собственные.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { FrameContext, FrameLimitProbe, Json, Operation, PageMeta, Pager, ToolResult } from '../contracts/kernel.d.mts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { createPager } from '../src/kernel/pagination.ts';
 import { createRpcFrame } from '../src/kernel/rpc-tools-frame.ts';
 import { createFrameContext, frameSlack } from '../src/kernel/shared.ts';
 import { fakeFrame, monotonicClock } from './helpers/contract-doubles.ts';
 
-const op = { name: 'GetThings', paging: 'local' };
+/** Страница пагинатора в форме, которую читает файл (у цельного ответа `mcp.page` нет). */
+interface PageInfo { readonly mode: string; readonly start: number; readonly end: number; readonly total: number; readonly complete: boolean; readonly cursor?: string }
+interface Paged { readonly structuredContent: { readonly data: string | readonly unknown[]; readonly mcp: { readonly page?: PageInfo } } }
+/** Ответ-двойник нарочно не по контракту `ToolResult` (пустой `content`, строка вместо данных): измеритель кадра сериализует любое значение. */
+interface Probe { readonly content: readonly unknown[]; readonly structuredContent: unknown }
+interface Stats { calls: number; units: number; probes: number }
+/** Подсказка запаса: 'rpc' — штатная; 'none' — фабрика без подсказки; функция — сторонний объект со свойством idSlack; `{ factory }` — вход фабрики. */
+type Hint = 'rpc' | 'none' | (() => unknown) | { readonly factory: () => number };
+interface Env { frame: FrameContext; stats: Stats; max: number; id: unknown; worstId: string | number }
+
+const op = { name: 'GetThings', paging: 'local' } as Operation;   // `as`: пагинатору нужны только имя и режим; остальные поля описания операции здесь не читаются
 const UUID_ID = 'req-9f1c2b7e-0a4d-4a77-bb11-5d9a3c1e6f20';
 const MIN_SAFE = Number.MIN_SAFE_INTEGER;
 const pagerOf = (maxBytes = 1 << 30) => { const clock = monotonicClock(1000); return createPager({ maxBytes, ttlMs: 1_000_000, now: clock.now, random: (n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i += 1) b[i] = (i * 7 + 3) & 255; return b; } }); };
-const lineBytes = (id, result) => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8') + 1;
-const toolResult = (payload) => ({ content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload });
-const idJsonBytes = (id) => Buffer.byteLength(JSON.stringify(id).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'));
+const lineBytes = (id: unknown, result: unknown) => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8') + 1;
+const toolResult = (payload: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload });
+const idJsonBytes = (id: unknown) => Buffer.byteLength(JSON.stringify(id).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'));
 /** Независимый выбор худшего id: более длинная запись из «L × \u0001» и MIN_SAFE_INTEGER. */
-const worstIdOf = (length) => (idJsonBytes('\u0001'.repeat(length)) >= idJsonBytes(MIN_SAFE) ? '\u0001'.repeat(length) : MIN_SAFE);
+const worstIdOf = (length: number) => (idJsonBytes('\u0001'.repeat(length)) >= idJsonBytes(MIN_SAFE) ? '\u0001'.repeat(length) : MIN_SAFE);
 const EMPTY = { content: [], structuredContent: {} };
-const dataUnits = (data) => (Array.isArray(data) ? JSON.stringify(data).length - 2 : typeof data === 'string' ? data.length : 0);
-const isCalibration = (r) => { const page = r.structuredContent.mcp.page; const d = r.structuredContent.data; return page?.start === 0 && page.end === 0 && page.complete === true && (typeof d === 'string' || (Array.isArray(d) && d.length === 1 && typeof d[0] === 'string')); };
+const dataUnits = (data: unknown) => (Array.isArray(data) ? JSON.stringify(data).length - 2 : typeof data === 'string' ? data.length : 0);
+const isCalibration = (r: Paged) => { const page = r.structuredContent.mcp.page; const d = r.structuredContent.data; return page?.start === 0 && page.end === 0 && page.complete === true && (typeof d === 'string' || (Array.isArray(d) && d.length === 1 && typeof d[0] === 'string')); };
 
 /**
  * Кадр на реальном сериализаторе RPC-слоя со счётчиком. `hint`: 'rpc' — подсказка штатной фабрики (число RPC-слоя через вход createFrameContext); 'none' — контекст фабрики без подсказки; функция — СТОРОННИЙ объект
  * (не из фабрики) со свойством idSlack; { factory: f } — вход idSlack фабрики createFrameContext произвольной функцией.
  */
-function framed({ max, id = 7, maxIdLength = 128, hint = 'rpc' }) {
+function framed({ max, id = 7, maxIdLength = 128, hint = 'rpc' }: { max: number; id?: unknown; maxIdLength?: number; hint?: Hint }): Env {
   const inner = createRpcFrame({ maxBytes: max, id, maxIdLength });
   const stats = { calls: 0, units: 0, probes: 0 };
-  const note = (r) => { stats.calls += 1; stats.units += dataUnits(r.structuredContent?.data); if (isCalibration(r)) stats.probes += 1; };
-  const parts = { measure: (r) => { note(r); return inner.measure(r); }, fitsWorstCase: (r) => { note(r); return inner.fitsWorstCase(r); } };
-  let frame;
-  if (typeof hint === 'function') frame = { ...parts, fits: (r) => { note(r); return inner.fits(r); }, idSlack: hint };
-  else frame = createFrameContext({ ...parts, ...(hint === 'rpc' ? { idSlack: () => frameSlack(inner) } : hint === 'none' ? {} : { idSlack: hint.factory }) });
+  // `as`: счётчик читает только результаты пагинатора (страницы с `data` и `mcp`); сторожевую пробу предела кадра пагинатор в измеритель не передаёт
+  const note = (r: ToolResult | FrameLimitProbe) => { stats.calls += 1; stats.units += dataUnits((r as Paged).structuredContent?.data); if (isCalibration(r as Paged)) stats.probes += 1; };
+  const parts = { measure: (r: ToolResult | FrameLimitProbe) => { note(r); return inner.measure(r); }, fitsWorstCase: (r: ToolResult) => { note(r); return inner.fitsWorstCase(r); } };
+  let frame: FrameContext & { idSlack?: unknown };
+  if (typeof hint === 'function') frame = { ...parts, fits: (r: ToolResult) => { note(r); return inner.fits(r); }, idSlack: hint };
+  else frame = createFrameContext({ ...parts, ...(hint === 'rpc' ? { idSlack: () => frameSlack(inner) as number } : hint === 'none' ? {} : { idSlack: hint.factory }) });   // `as`: контекст штатной фабрики `createRpcFrame` всегда несёт подсказку
   return { frame, stats, max, id, worstId: worstIdOf(maxIdLength) };
 }
-function walk(pager, first, env) {
-  const pages = [];
+function walk(pager: Pager, first: Paged, env: Env): [Paged, ...Paged[]] {
+  const pages: Paged[] = [];
   for (let page = first; ;) {
     assert.ok(lineBytes(env.id, page) <= env.max && (page.structuredContent.mcp.page === undefined || lineBytes(env.worstId, page) <= env.max), `страница ${pages.length} вне кадра`);
     pages.push(page);
     const cursor = page.structuredContent.mcp.page?.cursor;
-    if (cursor === undefined) return pages;
-    page = pager.next(op, cursor, env.frame);
+    if (cursor === undefined) return pages as [Paged, ...Paged[]];   // `as`: первая страница добавлена в `pages` до выхода из цикла
+    page = pager.next(op, cursor, env.frame) as Paged;   // `as`: успешный результат пагинатора — `data` и `mcp` (форму читают проверки файла)
   }
 }
-function assemble(pages) {
+function assemble(pages: [Paged, ...Paged[]]) {
   const mode = pages[0].structuredContent.mcp.page?.mode ?? 'whole';
   const data = pages.map((p) => p.structuredContent.data);
   if (mode === 'whole') return data[0];
   if (mode === 'items') return data.flat();
-  if (mode === 'json-bytes') return JSON.parse(Buffer.concat(data.map((d) => Buffer.from(d, 'base64'))).toString('utf8'));
+  if (mode === 'json-bytes') return JSON.parse(Buffer.concat(data.map((d) => Buffer.from(d as string, 'base64'))).toString('utf8'));
   return data.join('');
 }
-function deliver(value, meta, env, budget) {
+function deliver(value: Json, meta: PageMeta, env: Env, budget?: number) {
   const pager = pagerOf(budget);
-  const first = pager.first(op, value, meta, env.frame);
+  const first = pager.first(op, value, meta, env.frame) as Paged;   // `as`: успешный результат пагинатора — `data` и `mcp` (форму читают проверки файла)
   const planned = { ...env.stats };
   return { pages: walk(pager, first, env), planned };
 }
-const asItems = { rootEncoding: 'items' };
-const jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value));
-const ceilingOf = (bytes) => (1 << 20) + 24 * bytes;
-const bytes = (count) => { const b = Buffer.alloc(count); let s = 12345; for (let i = 0; i < count; i += 1) { s = (s * 1103515245 + 12345) & 0x7fffffff; b[i] = s >> 16; } return b; };
+const asItems: PageMeta = { rootEncoding: 'items' };
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const ceilingOf = (bytes: number) => (1 << 20) + 24 * bytes;
+const bytes = (count: number) => { const b = Buffer.alloc(count); let s = 12345; for (let i = 0; i < count; i += 1) { s = (s * 1103515245 + 12345) & 0x7fffffff; b[i] = s >> 16; } return b; };
 
 // ───────── Точность запаса по записям примитивных id ─────────
 const IDS = [0, 1, 7, 123_456_789, MIN_SAFE, Number.MAX_SAFE_INTEGER, -1, 'a', 'ab', UUID_ID, 'q"uote', 'back\\slash', '\u0001ctrl\u001f', 'line\u2028sep\u2029x', '\ud800lone', '\udc00lone', 'é😀', '"'.repeat(128), '\u2028'.repeat(128), '\u0001'.repeat(128), ''];
@@ -75,7 +88,7 @@ test('idSlack равен разности реальных кадров (худ�
     for (const id of IDS) {
       if (typeof id === 'string' && id.length > maxIdLength) continue;
       const frame = createRpcFrame({ maxBytes: 1 << 20, id, maxIdLength });
-      const slack = frameSlack(frame);
+      const slack = frameSlack(frame) as number;   // `as`: контекст штатной фабрики `createRpcFrame` всегда несёт подсказку
       assert.ok(Number.isInteger(slack) && slack >= 0 && slack < 770, `id ${JSON.stringify(id)}, L=${maxIdLength}: ${slack}`);
       for (const result of results) { assert.equal(slack, lineBytes(worstIdOf(maxIdLength), result) - lineBytes(id, result), `id ${JSON.stringify(id)}, L=${maxIdLength}`); checked += 1; }
     }
@@ -84,15 +97,15 @@ test('idSlack равен разности реальных кадров (худ�
 });
 
 test('при maxIdLength 1 и 2 худший id — числовой MIN_SAFE_INTEGER (17 байт), при 3 и больше — строка; fitsWorstCase согласован с записью худшего id', () => {
-  for (const [maxIdLength, expectNumber] of [[1, true], [2, true], [3, false], [8, false]]) {
+  for (const [maxIdLength, expectNumber] of [[1, true], [2, true], [3, false], [8, false]] as [number, boolean][]) {
     const frame = createRpcFrame({ maxBytes: 3000, id: 5, maxIdLength });
     const worst = worstIdOf(maxIdLength);
     assert.equal(typeof worst === 'number', expectNumber);
-    const filler = (n) => ({ content: [], structuredContent: { data: 'x'.repeat(n) } });
+    const filler = (n: number): Probe => ({ content: [], structuredContent: { data: 'x'.repeat(n) } });
     let n = 0;
     while (lineBytes(worst, filler(n + 1)) <= 3000) n += 1;
-    assert.equal(frame.fitsWorstCase(filler(n)), true, `L=${maxIdLength}`);
-    assert.equal(frame.fitsWorstCase(filler(n + 1)), false, `L=${maxIdLength}`);
+    assert.equal(frame.fitsWorstCase(filler(n) as ToolResult), true, `L=${maxIdLength}`);   // `as`: заполнитель нарочно не по контракту (пустой `content`): измеряется размер кадра, а не форма результата
+    assert.equal(frame.fitsWorstCase(filler(n + 1) as ToolResult), false, `L=${maxIdLength}`);
   }
   assert.equal(frameSlack(createRpcFrame({ maxBytes: 3000, id: 5, maxIdLength: 1 })), 16);          // 17 − 1
   assert.equal(frameSlack(createRpcFrame({ maxBytes: 3000, id: MIN_SAFE, maxIdLength: 2 })), 0);
@@ -107,13 +120,13 @@ test('смена id на продолжении (maxIdLength 1, 2, 3; число
     for (const firstId of firstIds) {
       const a = framed({ max, id: firstId, maxIdLength });
       const pager = pagerOf();
-      let page = pager.first(op, value, asItems, a.frame);
+      let page = pager.first(op, value, asItems, a.frame) as Paged;   // `as`: успешный результат пагинатора — `data` и `mcp` (форму читают проверки файла)
       const got = [...page.structuredContent.data];
       for (const laterId of laterIds) {
         const b = framed({ max, id: laterId, maxIdLength });
         const cursor = page.structuredContent.mcp.page?.cursor;
         if (cursor === undefined) break;
-        page = pager.next(op, cursor, b.frame);                        // frame_limit здесь — дефект худшего id
+        page = pager.next(op, cursor, b.frame) as Paged;                     // frame_limit здесь — дефект худшего id
         assert.ok(lineBytes(laterId, page) <= max && (page.structuredContent.mcp.page === undefined || lineBytes(b.worstId, page) <= max));
         got.push(...page.structuredContent.data);
       }
@@ -131,7 +144,7 @@ test('конс. граница запаса выведена из сериали
   assert.equal(largest, 769);
 });
 
-function astraCases() {
+function astraCases(): [Json, number, number][] {
   return [
     [Array.from({ length: 374 }, () => '\u2028'.repeat(44)), 200_000, 2],
     [Array.from({ length: 1026 }, (_, i) => String.fromCharCode(97 + (i % 26)).repeat(1024)), 2 << 20, 2],
@@ -152,7 +165,7 @@ test('три контрольных размера со строковым id Б
   }
 });
 
-function dataFor(mode, max, factor) {
+function dataFor(mode: string, max: number, factor: number): [Json, PageMeta] {
   const size = Math.ceil(max * factor);
   if (mode === 'items') return [Array.from({ length: Math.ceil(size / 110) }, (_, i) => ({ n: i, t: 'q'.repeat(100) })), asItems];
   if (mode === 'utf8') return [Array.from({ length: size }, (_, i) => (i % 50 === 0 ? '"' : i % 77 === 0 ? '\n' : 'a')).join(''), { rootEncoding: 'utf8' }];
@@ -206,19 +219,19 @@ test('у контекста нет свойства idSlack и установи�
   assert.equal('idSlack' in inner, false);
   assert.equal(Object.isFrozen(inner), true);
   assert.equal(frameSlack(inner), 769);
-  assert.throws(() => { inner.idSlack = () => 1; }, TypeError);
+  assert.throws(() => { (inner as FrameContext & { idSlack: unknown }).idSlack = () => 1; }, TypeError);   // `as`: попытка нарочно записать свойство, которого в типе контекста нет
   assert.equal(frameSlack(inner), 769);
   const foreign = [{ ...inner }, Object.create(inner), Object.assign({}, inner), createFrameContext({ measure: inner.measure, fitsWorstCase: inner.fitsWorstCase }), { measure: inner.measure, fits: inner.fits, fitsWorstCase: inner.fitsWorstCase, idSlack: () => 5 },
     new Proxy(inner, {})];
   for (const frame of foreign) assert.equal(frameSlack(frame), undefined);
-  for (const junk of [undefined, null, 5, 'text', Symbol('s'), () => 1]) assert.equal(frameSlack(junk), undefined);
+  for (const junk of [undefined, null, 5, 'text', Symbol('s'), () => 1] as unknown[]) assert.equal(frameSlack(junk as FrameContext), undefined);   // `as`: проверка безопасности — функция получает произвольные значения вместо контекста
   assert.equal(frameSlack(fakeFrame({ maxBytes: 9999 })), 769);
   assert.equal(frameSlack(fakeFrame({ maxBytes: 9999, withSlack: false })), undefined);
 });
 
 test('вход idSlack фабрики вызывается ОДИН раз за создание и в try; исключение, нецелое, отрицательное, ≥ 770, не число — «подсказки нет»; геттер входа читается один раз и не ломает создание', () => {
   const parts = createRpcFrame({ maxBytes: 5000, id: 7 });
-  const make = (idSlack) => createFrameContext({ measure: parts.measure, fitsWorstCase: parts.fitsWorstCase, idSlack });
+  const make = (idSlack: unknown) => createFrameContext({ measure: parts.measure, fitsWorstCase: parts.fitsWorstCase, idSlack } as Parameters<typeof createFrameContext>[0]);   // `as`: вход нарочно получает значения вне типа (не функцию, нечисло, исключение)
   for (const [value, expected] of [[0, 0], [1, 1], [769, 769], [770, undefined], [-1, undefined], [2.5, undefined], [Number.NaN, undefined], [Infinity, undefined], ['5', undefined], [null, undefined], [undefined, undefined], [10n, undefined], [199_000, undefined]]) {
     let calls = 0;
     const frame = make(() => { calls += 1; return value; });
@@ -230,7 +243,7 @@ test('вход idSlack фабрики вызывается ОДИН раз за 
   assert.equal(frameSlack(make(() => { thrown += 1; throw new Error('boom'); })), undefined);
   assert.equal(thrown, 1);
   let reads = 0;
-  const getterInput = { measure: parts.measure, fitsWorstCase: parts.fitsWorstCase, get idSlack() { reads += 1; throw new Error('геттер'); } };
+  const getterInput = { measure: parts.measure, fitsWorstCase: parts.fitsWorstCase, get idSlack(): () => number { reads += 1; throw new Error('геттер'); } };
   assert.doesNotThrow(() => createFrameContext(getterInput));
   assert.equal(reads, 1);
   assert.equal(frameSlack(createFrameContext(getterInput)), undefined);
@@ -241,11 +254,11 @@ test('вход подсказки вызван один раз за кадр д�
   const big = [{ PersonID: 'p', Template: bytes(120_000).toString('base64') }];          // запись не помещается в items: план переходит к json-bytes
   const inner = createRpcFrame({ maxBytes: 200_000, id: UUID_ID });
   let calls = 0;
-  const frame = createFrameContext({ measure: inner.measure, fitsWorstCase: inner.fitsWorstCase, idSlack: () => { calls += 1; return frameSlack(inner); } });
+  const frame = createFrameContext({ measure: inner.measure, fitsWorstCase: inner.fitsWorstCase, idSlack: () => { calls += 1; return frameSlack(inner) as number; } });   // `as`: контекст штатной фабрики `createRpcFrame` всегда несёт подсказку
   assert.equal(calls, 1);
   const env = { frame, stats: { calls: 0, units: 0, probes: 0 }, max: 200_000, id: UUID_ID, worstId: worstIdOf(128) };
   const { pages } = deliver(big, asItems, env);
-  assert.equal(pages[0].structuredContent.mcp.page.mode, 'json-bytes');
+  assert.equal((pages[0].structuredContent.mcp.page as PageInfo).mode, 'json-bytes');   // `as`: у перехода к json-bytes страница непременно есть
   assert.deepEqual(assemble(pages), big);
   assert.equal(calls, 1, 'вход не вызывался при планировании');
   // сторонний объект: свойство idSlack (геттер, бросающий и считающий чтения) пагинатор не читает вообще
@@ -274,7 +287,7 @@ test('сторонние объекты с любым idSlack (бросающи�
 
 test('заниженная подсказка ИЗ ФАБРИКИ (0, 3; внутренний вход, не сторонний объект) не ломает доставку: финальная проверка её отвергает — 20 000 ASCII-байт при кадре 4096 и бюджете 20 543; 1 132 463 ASCII-байта при кадре 2 МиБ (там же 769)', () => {
   const text = 'a'.repeat(20_000);
-  const meta = { rootEncoding: 'utf8' };
+  const meta: PageMeta = { rootEncoding: 'utf8' };
   const reference = deliver(text, meta, framed({ max: 4096, hint: 'none' }), 20_543);
   assert.ok(reference.pages.length >= 5);
   for (const lie of [0, 3]) {
@@ -293,13 +306,13 @@ test('заниженная подсказка ИЗ ФАБРИКИ (0, 3; вну�
 
 // ───────── Порог 65 536 и граница бюджета снимка ─────────
 test('граничные примеры (63 600 Б / бюджет 63 935; 64 000 ASCII-байт / бюджет 64 335) при кадрах 65 535, 65 536, 65 537 — без ложного snapshot_limit, 2 страницы при любом id, с подсказкой и без', () => {
-  for (const [length, budget] of [[63_600, 63_935], [64_000, 64_335]]) {
+  for (const [length, budget] of [[63_600, 63_935], [64_000, 64_335]] as [number, number][]) {
     const text = 'a'.repeat(length);
     for (const max of [65_535, 65_536, 65_537]) {
       for (const id of [7, UUID_ID, '\u0001'.repeat(128)]) {
         const withHint = deliver(text, { rootEncoding: 'utf8' }, framed({ max, id }), budget);
         assert.equal(withHint.pages.length, 2, `${length}/${max}/${typeof id}: с подсказкой`);
-        for (const hint of ['none', () => 0, () => 769]) {                                 // без подсказки, сторонний объект с ложной подсказкой 0, сторонний с 769 (не принимаются)
+        for (const hint of ['none', () => 0, () => 769] as const) {                                 // без подсказки, сторонний объект с ложной подсказкой 0, сторонний с 769 (не принимаются)
           const out = deliver(text, { rootEncoding: 'utf8' }, framed({ max, id, hint }), budget);
           assert.deepEqual(assemble(out.pages), text);
           assert.equal(out.pages.length, 2, `${length}/${max}/${typeof id}: ${typeof hint === 'string' ? hint : typeof hint}`);
@@ -334,7 +347,7 @@ test('тесный бюджет снимка у большого кадра: о�
     for (const extra of [0, 16, 335, 400]) {
       const budget = 100_500 + 335 + extra;                                          // данные + служебные байты снимка + две записи индекса
       let exactOk = true;
-      try { deliver(text, { rootEncoding: 'utf8' }, framed({ max: 200_000, id }), budget); } catch (e) { exactOk = false; assert.equal(e.code, 'snapshot_limit'); }
+      try { deliver(text, { rootEncoding: 'utf8' }, framed({ max: 200_000, id }), budget); } catch (e) { exactOk = false; assert.equal((e as KernelError).code, 'snapshot_limit'); }
       if (!exactOk) continue;                                                        // точный путь тоже отказывает — сравнивать нечего
       const third = deliver(text, { rootEncoding: 'utf8' }, framed({ max: 200_000, id, hint: 'none' }), budget);
       assert.deepEqual(assemble(third.pages), text, `запас ${extra}/${typeof id}`);

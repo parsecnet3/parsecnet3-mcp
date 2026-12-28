@@ -1,41 +1,48 @@
 import assert from 'node:assert/strict';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
+import type { HttpReply, Json, KernelConfig, LaunchResult, Operation, PublicRef, RefKind, RefParent, RefStore, SessionDeps } from '../contracts/kernel.d.mts';
 import { bootstrap } from '../src/kernel/bootstrap.ts';
+import { buildInternalOps } from '../src/kernel/bootstrap-internal.ts';
 import { parseLaunch } from '../src/kernel/config.ts';
 import { flagsToSettings } from './helpers/launch-file.ts';
 import { toToolFailure } from '../src/kernel/errors.ts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { resolveBudgets } from '../src/kernel/limits.ts';
 import { createRefStore } from '../src/kernel/refs.ts';
 import { validateJson } from '../src/kernel/schema.ts';
 import { createSessionEngine } from '../src/kernel/session.ts';
 import { REGISTRY } from '../src/registry.ts';
+import { compileTypes } from '../src/kernel/types.ts';
+import { WSDL_TYPES } from '../src/kernel/wsdl-types.ts';
 
-const types = [
+type Limits = NonNullable<Parameters<typeof createRefStore>[0]['maxRefsByKind']>;
+type Served = Extract<LaunchResult, { readonly config: KernelConfig }>;
+const types: [Exclude<RefKind, 'session'>, 'max-refs-report' | 'max-refs-person-edit' | 'max-refs-org-unit-edit'][] = [
   ['report', 'max-refs-report'],
   ['personEdit', 'max-refs-person-edit'],
   ['orgUnitEdit', 'max-refs-org-unit-edit'],
 ];
 const CATALOG_FLAG = '--catalog=2026.09';
 // настройки — только файл: список флагов теста переводится в объект настроек, бюджеты файла дополняют его
-const parse = (argv, budgets) => {
+const parse = (argv: string[], budgets?: Record<string, Json>): Promise<Served> => {
   const { settings, rest } = flagsToSettings(argv);
   return parseLaunch([...rest, '--config=synthetic.json'], {}, async (file) => {
     assert.equal(file, 'synthetic.json');
     return { ...settings, catalog: '2026.09', budgets: { ...settings.budgets, ...budgets } };
-  });
+  }) as Promise<Served>;   // `as`: запуск с этими флагами — не справка, настройки есть
 };
-const store = (options = {}) => createRefStore({
+const store = (options: Partial<Parameters<typeof createRefStore>[0]> = {}) => createRefStore({
   maxRefs: 12, ttlMs: 100, now: () => 0, random: (n) => new Uint8Array(n), ...options,
 });
-const expectedLimit = (name, max, actual) => ({ name, max, actual });
-const refuses = (reserve, name, max, actual) => assert.throws(reserve, {
+const expectedLimit = (name: string, max: number, actual: number) => ({ name, max, actual });
+const refuses = (reserve: () => unknown, name: string, max: number, actual: number) => assert.throws(reserve, {
   code: 'ref_capacity', phase: 'resolve', closeState: 'not_attempted', limit: expectedLimit(name, max, actual),
 });
-const open = (refs, kind, parent) => refs.publish(refs.prepare(refs.reserve(kind, parent), `synthetic-${kind}`));
-const parentOf = (refs) => refs.resolve(open(refs, 'session'), 'session');
+const open = (refs: RefStore, kind: RefKind, parent?: RefParent) => refs.publish(refs.prepare(refs.reserve(kind, parent), `synthetic-${kind}`));
+const parentOf = (refs: RefStore) => refs.resolve(open(refs, 'session'), 'session');
 
-async function preview(flags, budgets) {
+async function preview(flags: string[], budgets?: Record<string, Json>) {
   const launch = await parse([CATALOG_FLAG, '--preview', '--allow-rule=all', ...flags], budgets);
   let stdout = '';
   const output = new Writable({ write(chunk, _, done) { stdout += chunk.toString('utf8'); done(); } });
@@ -66,8 +73,8 @@ test('контроль видовых пределов: обычный пред�
 
 test('каждый предел вида учитывает резерв, подготовленную и опубликованную запись по всему процессу', () => {
   for (let i = 0; i < types.length; i += 1) {
-    const [kind, flag] = types[i];
-    const [neighbor] = types[(i + 1) % types.length];
+    const [kind, flag] = types[i] as (typeof types)[number];   // `as`: индекс цикла — внутри таблицы
+    const [neighbor] = types[(i + 1) % types.length] as (typeof types)[number];
     const refs = store({ maxRefsByKind: { [kind]: 1 } });
     const parent = parentOf(refs), otherParent = parentOf(refs);
     const held = refs.reserve(kind, parent);
@@ -115,25 +122,25 @@ test('отказ реального плана до транспорта выд�
   refs.reserve('report', refs.resolve(parent, 'session'));
   let sends = 0;
   const engine = createSessionEngine({
-    post() { sends += 1; throw new Error('test: reached transport boundary'); },
-    codecs: {}, refs, budgets: resolveBudgets({}), now: () => 0,
+    post(): Promise<HttpReply> { sends += 1; throw new Error('test: reached transport boundary'); },
+    codecs: compileTypes(WSDL_TYPES), refs, budgets: resolveBudgets({}), credentials: { username: 'SYNTH-OPERATOR', password: 'SYNTH-PASSWORD-9' }, domain: undefined, now: () => 0,
     bindingFor: () => ({ version: '1.1', action: 'urn:synthetic:open', requestQName: { uri: 'urn:synthetic', local: 'Synthetic' },
       responseQName: { uri: 'urn:synthetic', local: 'SyntheticResponse' } }),
-    internalSession: 'deny', internalOps: {},
-  });
-  const op = {
+    internalSession: 'deny', internalOps: buildInternalOps(REGISTRY),
+  } satisfies SessionDeps);
+  const op: Pick<Operation, 'name' | 'sessionClass' | 'effect' | 'lifecycle'> & { refs: readonly Pick<Operation['refs'][number], 'arg' | 'kind'>[] } = {
     name: 'Synthetic', sessionClass: 'S2', effect: 'resource_open',
     refs: [{ arg: 'sessionRef', kind: 'session' }],
     lifecycle: { action: 'open', kind: 'report', receiptPath: '/Value' },
   };
-  await assert.rejects(engine.prepare(op, [], { sessionRef: parent }).run(), (error) => {
+  await assert.rejects(engine.prepare(op as Operation, [], { sessionRef: parent }).run(), (error) => {   // `as`: операция-двойник описана только полями, которые читает план открытия
     assert.equal(sends, 0, 'резерв должен отказать до входа в post');
     const result = toToolFailure(error);
     const { message, ...fields } = result.structuredContent.error;
     assert.ok(message);
     assert.deepEqual(fields, { code: 'ref_capacity', phase: 'resolve', outcome: 'not_sent',
       closeState: 'not_attempted', limit: expectedLimit('max-refs-report', 1, 2) });
-    const schema = REGISTRY.find(({ name }) => name === 'OpenEventHistorySession').operation.outputSchema;
+    const schema = (REGISTRY.find(({ name }) => name === 'OpenEventHistorySession') as { operation: Operation }).operation.outputSchema;   // `as`: запись реестра с этой операцией есть
     assert.deepEqual(validateJson(schema, result.structuredContent, { maxDepth: 64, maxSteps: 10_000, maxIssues: 10 }), []);
     assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
     return true;
@@ -170,7 +177,7 @@ test('прямой резолвер не подменяет общую и вид
   const protectedStore = store({ maxRefsByKind: { report: 3 }, maxProtectedKeys: 2 });
   const protectedParent = parentOf(protectedStore);
   protectedStore.reserve('report', protectedParent);
-  assert.throws(() => protectedStore.reserve('report', protectedParent), (error) =>
+  assert.throws(() => protectedStore.reserve('report', protectedParent), (error: KernelError) =>
     error.code === 'ref_capacity' && error.limit === undefined);
 });
 

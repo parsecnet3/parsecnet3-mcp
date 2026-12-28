@@ -2,11 +2,17 @@
 // пробные ветви без накопления проблем; шаги общие (в том числе required); глубина равенства; итеративные $ref и поиск циклов; неблокирующие уточнения.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Issue, JsonObject, ValidationBudget } from '../contracts/kernel.d.mts';
 import { assertSchema, validateJson } from '../src/kernel/schema.ts';
 
+type Chain = { $ref: string; $defs: { [name: string]: JsonObject } };
+/** Список проблем, у которого последний элемент (`at(-1)`) в этих проверках всегда есть: тест читает его после отказа по бюджету. */
+interface IssueList extends ReadonlyArray<Issue> { at(index: number): Issue }
+
 const BUDGET = { maxIssues: 20, maxDepth: 32, maxSteps: 100000 };
-const check = (schema, value, budget = BUDGET) => validateJson(schema, value, budget);
-const codes = (issues) => issues.map((issue) => `${issue.path}:${issue.code}`);
+// `as`: `at(-1)` в проверках бюджета всегда находит проблему (список не пуст); у массива по типу результат `Issue | undefined`.
+const check = (schema: JsonObject, value: unknown, budget: ValidationBudget = BUDGET) => validateJson(schema, value, budget) as IssueList;
+const codes = (issues: readonly Issue[]) => issues.map((issue) => `${issue.path}:${issue.code}`);
 
 test('открытая ветвь {} + const "A": $type "A" проходит ДВЕ ветви — one_of_many; $type "B" — ровно одну', () => {
   const schema = { oneOf: [
@@ -23,9 +29,9 @@ test('открытая ветвь {} + const "A": $type "A" проходит Д�
 });
 
 test('доказанный дискриминатор (закрытые объекты, уникальные обязательные const, одна закрытая базовая ветвь) даёт точные проблемы; нарушение любого условия — обычный подсчёт', () => {
-  const closed = (extra) => ({ type: 'object', additionalProperties: false, ...extra });
+  const closed = (extra: JsonObject) => ({ type: 'object', additionalProperties: false, ...extra });
   const base = closed({ properties: { X: { type: 'string' } }, required: ['X'] });
-  const d = (name) => closed({ properties: { $type: { const: name }, X: { type: 'string' } }, required: ['$type', 'X'] });
+  const d = (name: string) => closed({ properties: { $type: { const: name }, X: { type: 'string' } }, required: ['$type', 'X'] });
   const proven = { oneOf: [base, d('D1'), d('D2')] };
   assert.deepEqual(codes(check(proven, { $type: 'D1' })), ['/X:required']);
   assert.deepEqual(codes(check(proven, { $type: 'Nope' })), [':unknown_discriminator']);
@@ -57,12 +63,12 @@ test('шаги общие и включают перебор required: огро�
 });
 
 test('глубина рекурсивного равенства const/enum ограничена бюджетом; цепочки $ref разрешаются итеративно с ограничением длины', () => {
-  let nested = { v: 1 };
+  let nested: JsonObject = { v: 1 };
   for (let i = 0; i < 40; i += 1) nested = { n: nested };
   assert.deepEqual(check({ const: nested }, nested, { maxIssues: 5, maxDepth: 64, maxSteps: 100000 }), []);
   assert.equal(check({ const: nested }, nested, { maxIssues: 5, maxDepth: 8, maxSteps: 100000 }).at(-1).code, 'budget_depth');
   assert.equal(check({ enum: [nested] }, nested, { maxIssues: 5, maxDepth: 8, maxSteps: 100000 }).at(-1).code, 'budget_depth');
-  const chain = (length) => ({ $ref: '#/$defs/A0', $defs: { ...Object.fromEntries(Array.from({ length }, (_, i) => [`A${i}`, i === length - 1 ? { type: 'string' } : { $ref: `#/$defs/A${i + 1}` }])) } });
+  const chain = (length: number): Chain => ({ $ref: '#/$defs/A0', $defs: { ...Object.fromEntries(Array.from({ length }, (_, i) => [`A${i}`, i === length - 1 ? { type: 'string' } : { $ref: `#/$defs/A${i + 1}` }])) } });
   assert.deepEqual(check(chain(30), 'x'), []);
   assert.deepEqual(codes(check(chain(30), 1)), [':type']);
   assert.equal(check(chain(100), 'x').at(-1).code, 'budget_depth', 'цепочка длиннее предела — штатный отказ');
@@ -89,7 +95,7 @@ test('неблокирующее: Date не равна {} в const/enum, не-JS
 });
 
 test('кеш проверенных схем — только по глубокой неизменяемости: изменяемая схема перепроверяется при каждом вызове', () => {
-  const schema = { type: 'object', properties: { a: { type: 'string' } } };
+  const schema: { type: string; properties: { a: { [key: string]: string } } } = { type: 'object', properties: { a: { type: 'string' } } };
   Object.freeze(schema);
   assert.deepEqual(check(schema, { a: 'x' }), [], 'схема заморожена лишь поверхностно');
   schema.properties.a = { format: 'date' };
@@ -97,9 +103,9 @@ test('кеш проверенных схем — только по глубок�
 });
 
 test('равенство const/enum получает ТЕКУЩУЮ глубину — глубокая константа внутри свойства, а не только в корне', () => {
-  let nested = { v: 1 };
+  let nested: JsonObject = { v: 1 };
   for (let i = 0; i < 8; i += 1) nested = { n: nested };
-  const budget = (maxDepth) => ({ maxIssues: 5, maxDepth, maxSteps: 100000 });
+  const budget = (maxDepth: number) => ({ maxIssues: 5, maxDepth, maxSteps: 100000 });
   assert.deepEqual(check({ const: nested }, nested, budget(9)), [], 'в корне равенство начинается с глубины 0: достигает 9');
   assert.equal(check({ properties: { p: { const: nested } } }, { p: nested }, budget(9)).at(-1).code, 'budget_depth', 'внутри свойства — с глубины 1: достигает 10');
   assert.deepEqual(check({ properties: { p: { const: nested } } }, { p: nested }, budget(10)), []);

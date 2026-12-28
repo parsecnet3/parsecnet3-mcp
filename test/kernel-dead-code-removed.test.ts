@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as kernel from '../src/kernel/index.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const walk = async (dir) => (await readdir(dir, { withFileTypes: true })).flatMap((entry) => (entry.isDirectory() ? [] : [join(dir, entry.name)]));
+const walk = async (dir: string) => (await readdir(dir, { withFileTypes: true })).flatMap((entry) => (entry.isDirectory() ? [] : [join(dir, entry.name)]));
 
 test('дубль листинга удалён: файла нет, createToolListing нигде не используется', async () => {
   // Файл не должен появиться ни в одном из двух расширений исходников (`.mjs`, `.ts`); сканируются файлы обоих расширений.

@@ -5,14 +5,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CREDENTIALS, closeReply, holidaysReply, openReply, sampleRegistry } from './helpers/integ-samples.ts';
 import { runKernel, toolCall } from './helpers/integ-run.ts';
+import type { FixtureReply } from './helpers/soap-fixture.ts';
 
 const ARGV = ['--catalog=2026.09', '--internal-session=allow', '--allow-insecure-http', `--username=${CREDENTIALS.username}`, `--password=${CREDENTIALS.password}`, '--allow-rule=name:GetHolidays'];
 const MAY_REMAIN = 'internal_session_may_remain';
 const REMAIN_TEXT = /сеанс оператора на службе мог остаться открытым/u;
 
-async function call(replies, names) {
+type ToolFailure = { code: string; phase: string; closeState: string; reason: string; message: string; outcome: unknown };
+type ToolFrame = { isError: boolean; structuredContent: { error: ToolFailure }; content: [{ text: string }] };
+
+async function call(replies: readonly FixtureReply[], names: readonly string[]) {
   const run = await runKernel({ argv: ARGV, registry: sampleRegistry, messages: [toolCall(2, 'GetHolidays')], fixture: { replies: [openReply('1.1'), holidaysReply('1.1', names), ...replies] } });
-  const frame = run.frames.find((item) => item.id === 2).result;
+  const frame = (run.frames.find((item) => item.id === 2) as { result: ToolFrame }).result;   // `as`: кадр с id 2 есть всегда (иначе тест упадёт ниже), `result` — кадр инструмента
   return { run, frame, error: frame.structuredContent?.error };
 }
 

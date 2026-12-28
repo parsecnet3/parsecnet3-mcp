@@ -1,6 +1,8 @@
 // Исполнитель: defineOperation — заголовок, аннотации, схемы входа/выхода (ветви без пересечения), проекция и опускание ключей, слоты запроса, квитанции, инварианты определения.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { HttpReply, JsonSchema, KeyProof, Lifecycle, ManagedSlot, OpenInspection, Operation, OperationSpec, RefReplacement, WireField, XmlNode } from '../contracts/kernel.d.mts';
+import type { KernelError } from '../src/kernel/errors.ts';
 import { createKeyProof } from '../src/kernel/shared.ts';
 import { bindingFor, bytes, codecs, KEYS, kernel, OPS, R, SPECS, xmlReply } from './helpers/kernel-executor-kit.ts';
 
@@ -9,12 +11,36 @@ const { typeLayer } = kernel;
 const { NS, q, field, opt, record, xsd, ms } = typeLayer;
 const xmlBudget = { maxDepth: 64, maxNodes: 10_000 };
 const vb = { maxIssues: 50, maxDepth: 64, maxSteps: 100_000 };
-const nodeOf = (op, reply) => typeLayer.decodeSoap(bindingFor()(op), reply, xmlBudget);
-const valid = (schema, value) => typeLayer.validateJson(schema, value, vb).length === 0;
-const branchNames = (schema) => schema.oneOf.map((branch) => branch.$ref.replace('#/$defs/', ''));
-const matching = (op, value) => op.outputSchema.oneOf.map((b) => b.$ref.replace('#/$defs/', '')).filter((name) => valid({ ...op.outputSchema.$defs[name], $defs: op.outputSchema.$defs }, value));
+
+/** Узел схемы выхода/входа: поля, которые у конкретной схемы бывают, объявлены обязательными — тест обращается к ним без проверок. */
+type SchemaNode = {
+  readonly $ref: string;
+  readonly $defs: { readonly [name: string]: SchemaNode };
+  readonly oneOf: readonly [SchemaNode, ...SchemaNode[]];
+  readonly properties: { readonly [name: string]: SchemaNode };
+  readonly required: readonly string[];
+  readonly type: string;
+  readonly additionalProperties: boolean;
+};
+/** Схема с известными именованными определениями / свойствами (обращение по имени не даёт `undefined`). */
+type WithDefs<Name extends string> = SchemaNode & { readonly $defs: { readonly [P in Name]: SchemaNode } };
+type WithProps<Name extends string> = SchemaNode & { readonly properties: { readonly [P in Name]: SchemaNode } };
+/** Поле запроса со слотом, управляемым ядром. */
+type SlotField = { readonly field: WireField['field']; readonly value: ManagedSlot };
+/** Открыватель: `inspectOpen` есть, ключ-доказательство проверен. */
+type Opener = Operation & Required<Pick<Operation, 'inspectOpen'>>;
+type ProvenOpen = OpenInspection & { readonly keyProof: KeyProof };
+
+// `as`: ответ образцов всегда обычный (не Fault) — сужение `XmlNode | SoapFault`.
+const nodeOf = (op: Operation, reply: HttpReply) => typeLayer.decodeSoap(bindingFor()(op), reply, xmlBudget) as XmlNode;
+const valid = (schema: JsonSchema, value: unknown) => typeLayer.validateJson(schema, value, vb).length === 0;
+// `as`: схема публичной формы выхода — объект узлов `SchemaNode` (тип схемы — общий JSON).
+const branchNames = (schema: JsonSchema) => (schema as SchemaNode).oneOf.map((branch) => branch.$ref.replace('#/$defs/', ''));
+const matching = (op: Operation, value: unknown) => (op.outputSchema as SchemaNode).oneOf.map((b) => b.$ref.replace('#/$defs/', '')).filter((name) => valid({ ...(op.outputSchema as SchemaNode).$defs[name], $defs: (op.outputSchema as SchemaNode).$defs }, value));
 const GUID = KEYS.other;
-const define = (spec) => operation.defineOperation(spec);
+/** Спецификация, у которой `lifecycle` допускает явный `undefined` (тесты сбрасывают поле копией образца). */
+type SpecInput = Omit<OperationSpec, 'lifecycle'> & { readonly lifecycle?: Lifecycle | undefined };
+const define = (spec: SpecInput) => operation.defineOperation(spec as OperationSpec);   // `as`: тест нарочно сбрасывает `lifecycle` значением `undefined`, а контракт при exactOptionalPropertyTypes допускает лишь отсутствие поля
 
 test('defineOperation: заголовок «название (ИмяWSDL)», описание ≤400 кодовых точек, замороженный результат, аннотации по эффекту', () => {
   const op = OPS.GetHolidays;
@@ -31,7 +57,7 @@ test('defineOperation: заголовок «название (ИмяWSDL)», о�
 
 test('defineOperation: инварианты определения — TypeError при определении, не при вызове', () => {
   const ok = SPECS.GetHolidays;
-  const bad = (patch) => assert.throws(() => define({ ...ok, ...patch }), TypeError, JSON.stringify(Object.keys(patch)));
+  const bad = (patch: Readonly<Record<string, unknown>>) => assert.throws(() => define({ ...ok, ...patch }), TypeError, JSON.stringify(Object.keys(patch)));
   bad({ description: 'я'.repeat(401) });
   bad({ description: '' });
   bad({ titleStem: 'Уже (GetHolidays)' });
@@ -60,36 +86,36 @@ test('defineOperation: инварианты определения — TypeError
 
 test('defineOperation: replace — единственный источник, непересекающиеся назначения, без корня, без перезаписи WSDL-поля; consume — arg в refs с тем же kind', () => {
   const open = SPECS.OpenEventHistorySession;
-  const withReplace = (replace) => ({ ...open, projection: { result: 'OpenEventHistorySessionResult', replace } });
+  const withReplace = (replace: readonly RefReplacement[]) => ({ ...open, projection: { result: 'OpenEventHistorySessionResult', replace } });
   for (const replace of [[{ from: '/Value', to: '/Result' }], [{ from: '/Value', to: '/Value' }], [{ from: '', to: '/reportRef' }], [{ from: '/Value', to: '' }],
     [{ from: '/Value', to: '/a' }, { from: '/Value', to: '/b' }], [{ from: '/Value', to: '/a' }, { from: '/ErrorMessage', to: '/a/b' }], [{ from: '/Other', to: '/reportRef' }], [{ from: 'Value', to: '/reportRef' }]]) {
     assert.throws(() => define(withReplace(replace)), TypeError, JSON.stringify(replace));
   }
   assert.throws(() => define({ ...SPECS.GetHolidays, projection: { result: 'GetHolidaysResult', replace: [{ from: '/Value', to: '/ref' }] } }), TypeError, 'replace допустим только у открывателя');
   const consume = SPECS.SaveOrgUnit.lifecycle;
-  for (const lifecycle of [{ ...consume, kind: 'personEdit' }, { ...consume, arg: 'other' }, { ...consume, when: 'always' }, { ...consume, kind: 'session' }]) assert.throws(() => define({ ...SPECS.SaveOrgUnit, lifecycle }), TypeError);
+  for (const lifecycle of [{ ...consume, kind: 'personEdit' }, { ...consume, arg: 'other' }, { ...consume, when: 'always' }, { ...consume, kind: 'session' }]) assert.throws(() => define({ ...SPECS.SaveOrgUnit, lifecycle } as SpecInput), TypeError);   // `as`: заведомо недопустимые варианты lifecycle — проверяется отказ определения
   assert.doesNotThrow(() => define({ ...SPECS.SaveOrgUnit }));
 });
 
 test('inputSchema: слоты заменены аргументами-ссылками; S1 — sessionRef необязателен, S2/S3 — обязательны; реквизиты убраны, domain остаётся; поле WSDL sessionID не принимается', () => {
-  const holidays = OPS.GetHolidays.inputSchema;
+  const holidays = OPS.GetHolidays.inputSchema as SchemaNode;
   const direct = holidays.oneOf[0];
   assert.deepEqual(Object.keys(direct.properties), ['sessionRef']);
   assert.deepEqual(direct.required, []);
   assert.equal(direct.additionalProperties, false);
   assert.deepEqual(holidays.oneOf[1], { type: 'object', required: ['mcpCursor'], properties: { mcpCursor: { type: 'string', minLength: 1, maxLength: 128 } }, additionalProperties: false });
   assert.deepEqual([valid(holidays, {}), valid(holidays, { sessionRef: 'ses_x' }), valid(holidays, { mcpCursor: 'cur_x' }), valid(holidays, { mcpCursor: 'c', sessionRef: 's' }), valid(holidays, { sessionID: KEYS.other })], [true, true, true, false, false]);
-  const del = OPS.DeleteOrgUnit.inputSchema;
+  const del = OPS.DeleteOrgUnit.inputSchema as SchemaNode;
   assert.deepEqual(del.required, ['orgUnitID']);
   assert.equal(del.oneOf, undefined, 'ветвь mcpCursor — только у paging:"local"');
   assert.deepEqual([valid(del, { orgUnitID: GUID }), valid(del, {}), valid(del, { orgUnitID: 'not-a-guid' }), valid(del, { orgUnitID: GUID, sessionRef: 'ses_a' }), valid(del, { orgUnitID: GUID, sessionID: GUID })], [true, false, false, true, false]);
   assert.deepEqual(OPS.CloseSession.inputSchema.required, ['sessionRef']);
   assert.deepEqual(OPS.GetEventHistoryResultCount.inputSchema.required, ['sessionRef', 'reportRef']);
   assert.deepEqual(OPS.SaveOrgUnit.inputSchema.required, ['orgUnitEditRef']);
-  assert.deepEqual(Object.keys(OPS.SaveOrgUnit.inputSchema.properties), ['orgUnit', 'orgUnitEditRef'], 'ключ редактирования — вместо orgUnitEditSessionID (запрос SaveOrgUnit в WSDL)');
-  assert.deepEqual(Object.keys(OPS.OpenSession.inputSchema.properties), ['domain'], 'userName/password — только из argv');
+  assert.deepEqual(Object.keys((OPS.SaveOrgUnit.inputSchema as SchemaNode).properties), ['orgUnit', 'orgUnitEditRef'], 'ключ редактирования — вместо orgUnitEditSessionID (запрос SaveOrgUnit в WSDL)');
+  assert.deepEqual(Object.keys((OPS.OpenSession.inputSchema as SchemaNode).properties), ['domain'], 'userName/password — только из argv');
   assert.deepEqual(OPS.OpenSession.inputSchema.required, []);
-  assert.equal(OPS.SetNote.inputSchema.properties.TAG.oneOf.some((s) => s.type === 'null'), true, 'nillable — null допустим');
+  assert.equal((OPS.SetNote.inputSchema as WithProps<'TAG'>).properties.TAG.oneOf.some((s) => s.type === 'null'), true, 'nillable — null допустим');
 });
 
 test('outputSchema: ветви без пересечения oneOf; недостижимые ветви исключены; Present с isError-формой, Absent/AbsentReceipt/Fragment/Failure', () => {
@@ -115,7 +141,7 @@ test('outputSchema: ветви без пересечения oneOf; недост
   assert.equal(matching(holidays, { operation: 'GetHolidays', mcp: { dataState: 'absent' } })[0], 'Absent');
   assert.equal(matching(holidays, { operation: 'GetHolidays', data: [], mcp: {} })[0], 'Present');
   assert.equal(matching(holidays, { operation: 'GetHolidays', data: [{ MONTH: 1, DAY: 2 }, null], mcp: {} })[0], 'Present', 'позиции null сохраняются');
-  const page = (mode, extra = {}) => ({ mode, start: 0, end: 1, total: 2, complete: false, cursor: 'c', ...extra });
+  const page = (mode: string, extra = {}) => ({ mode, start: 0, end: 1, total: 2, complete: false, cursor: 'c', ...extra });
   assert.equal(matching(holidays, { operation: 'GetHolidays', data: [{ MONTH: 1, DAY: 2 }], mcp: { page: page('items') } })[0], 'FragmentItems');
   assert.equal(matching(holidays, { operation: 'GetHolidays', data: 'QUJD', mcp: { page: page('json-bytes') } })[0], 'FragmentText');
   assert.equal(matching(holidays, { operation: 'GetHolidays', data: 'QUJD', mcp: { page: page('items') } }).length, 0, 'data и mode согласованы');
@@ -126,9 +152,10 @@ test('outputSchema: ветви без пересечения oneOf; недост
 });
 
 /** Схема данных ветви Present (у открывателей: 0 — успех со ссылкой, 1 — отказ) и разыменование по пути свойств. */
-const presentData = (op, which = 0) => { const present = op.outputSchema.$defs.Present; return (present.oneOf === undefined ? present : present.oneOf[which]).properties.data; };
-const deref = (op, schema) => { let s = schema; while (s?.$ref !== undefined) s = op.outputSchema.$defs[s.$ref.slice('#/$defs/'.length)]; return s; };
-const schemaAt = (op, which, ...path) => path.reduce((s, key) => deref(op, deref(op, s).properties[key]), presentData(op, which));
+// `as` (presentData): ветвь Present — объект со свойством data; (deref, schemaAt): определение и свойство найдены по ссылке/пути схемы, не `undefined`.
+const presentData = (op: Operation, which = 0): SchemaNode => { const present = (op.outputSchema as WithDefs<'Present'>).$defs.Present; return ((present.oneOf === undefined ? present : present.oneOf[which]) as WithProps<'data'>).properties.data; };
+const deref = (op: Operation, schema: SchemaNode): SchemaNode => { let s = schema; while (s?.$ref !== undefined) s = (op.outputSchema as SchemaNode).$defs[s.$ref.slice('#/$defs/'.length)] as SchemaNode; return s; };
+const schemaAt = (op: Operation, which: number, ...path: string[]) => path.reduce((s, key) => deref(op, deref(op, s).properties[key] as SchemaNode), presentData(op, which));
 
 test('outputSchema: опускаемые ключи удалены из схемы данных, поля замен добавлены только в ветви успеха (Session.SessionID → sessionRef; /Value → reportRef); корневые GUID остаются; общие определения не испорчены', () => {
   const ok = deref(OPS.OpenSession, schemaAt(OPS.OpenSession, 0, 'Value'));
@@ -139,14 +166,14 @@ test('outputSchema: опускаемые ключи удалены из схем
   const opened = { operation: 'OpenSession', data: { Result: 0, Value: { RootOrgUnitID: KEYS.root, RootTerritoryID: KEYS.territory, sessionRef: 'ses_a' } }, mcp: {} };
   assert.equal(matching(OPS.OpenSession, opened)[0], 'Present');
   assert.equal(matching(OPS.OpenSession, { ...opened, data: { Result: 0, Value: { ...opened.data.Value, SessionID: KEYS.session } } }).length, 0, 'сырой SessionID выдаваться не может');
-  const shared = OPS.OpenSession.outputSchema.$defs.Session;
+  const shared = (OPS.OpenSession.outputSchema as WithDefs<'Session'>).$defs.Session;
   assert.deepEqual(Object.keys(shared.properties), ['RootOrgUnitID', 'RootTerritoryID'], 'типовое правило вычищено из общего определения, правка пути — на копии');
   const report = deref(OPS.OpenEventHistorySession, schemaAt(OPS.OpenEventHistorySession, 0));
   assert.deepEqual(Object.keys(report.properties), ['Result', 'ErrorMessage', 'reportRef']);
   assert.deepEqual(report.required, ['Result', 'reportRef']);
   const refusedReport = deref(OPS.OpenEventHistorySession, schemaAt(OPS.OpenEventHistorySession, 1));
   assert.deepEqual(Object.keys(refusedReport.properties), ['Result', 'ErrorMessage']);
-  assert.ok('Value' in OPS.OpenEventHistorySession.outputSchema.$defs.GuidResult.properties, 'общий GuidResult не тронут правкой пути');
+  assert.ok('Value' in (OPS.OpenEventHistorySession.outputSchema as WithDefs<'GuidResult'>).$defs.GuidResult.properties, 'общий GuidResult не тронут правкой пути');
 });
 
 test('Present открывателя различает успех и отказ в одной ветви: успех — ссылка обязательна, без outcome; отказ — outcome обязателен, ссылки нет; точные Result/ErrorMessage отказа валидны', () => {
@@ -156,7 +183,7 @@ test('Present открывателя различает успех и отказ
   assert.deepEqual([matching(op, success), matching(op, refusal)], [['Present'], ['Present']]);
   for (const bad of [{ ...success, data: { Result: 0 } }, { ...success, mcp: { outcome: 'rejected' } }, { ...refusal, mcp: {} }, { ...refusal, data: { Result: -3, reportRef: 'rpt_x' } },
     { ...success, data: { Result: 0, reportRef: 'rpt_x', Value: KEYS.report } }, { ...refusal, data: { Result: -3, Value: KEYS.report } }]) assert.deepEqual(matching(op, bad), [], JSON.stringify(bad));
-  assert.equal(OPS.DeleteOrgUnit.outputSchema.$defs.Present.oneOf, undefined, 'без замен ветвь одна');
+  assert.equal((OPS.DeleteOrgUnit.outputSchema as WithDefs<'Present'>).$defs.Present.oneOf, undefined, 'без замен ветвь одна');
 });
 test('projection.omit: правила типов, keyPaths и источники replace с приоритетом replace → operation → type; точные пути', () => {
   assert.deepEqual(OPS.OpenSession.projection.omit, [{ path: '/Value/SessionID', kind: 'session', origin: 'replace' }]);
@@ -166,7 +193,7 @@ test('projection.omit: правила типов, keyPaths и источники
   const byPath = define({ ...SPECS.GetObjectName, name: 'GetObjectNameKey', projection: { result: 'GetObjectNameResult', replace: [], keyPaths: [{ path: '/Value', kind: 'report' }] } });
   assert.deepEqual(byPath.projection.omit, [{ path: '/Value', kind: 'report', origin: 'operation' }]);
   assert.ok(!('Value' in deref(byPath, schemaAt(byPath, 0)).properties), 'на пути ключ удалён');
-  assert.ok('Value' in byPath.outputSchema.$defs.StringResult.properties, 'общее определение не тронуто');
+  assert.ok('Value' in (byPath.outputSchema as WithDefs<'StringResult'>).$defs.StringResult.properties, 'общее определение не тронуто');
   assert.deepEqual(OPS.GetHolidays.projection.omit, []);
   assert.throws(() => define({ ...SPECS.GetObjectName, projection: { result: 'GetObjectNameResult', replace: [], keyPaths: [{ path: '', kind: 'report' }] } }), TypeError);
   assert.ok(Object.isFrozen(OPS.OpenSession.projection.omit) && Object.isFrozen(OPS.OpenSession.projection.omit[0]));
@@ -174,28 +201,28 @@ test('projection.omit: правила типов, keyPaths и источники
 
 test('buildRequest: порядок WSDL; S1 без ссылки — слот internalSession на месте sessionID; со ссылкой — ref; реквизиты — слоты credential; пропуск — нет элемента; значения как есть', () => {
   const { isManagedSlot } = kernel.shared;
-  const names = (wire) => wire.map(({ field: f }) => f.name.local);
-  const internal = OPS.DeleteOrgUnit.buildRequest({ orgUnitID: GUID });
+  const names = (wire: readonly WireField[]) => wire.map(({ field: f }) => f.name.local);
+  const internal = OPS.DeleteOrgUnit.buildRequest({ orgUnitID: GUID }) as [SlotField, WireField];   // `as`: первый элемент — слот сеанса (см. проверки ниже)
   assert.deepEqual(names(internal), ['sessionID', 'orgUnitID']);
   assert.ok(isManagedSlot(internal[0].value));
   assert.deepEqual({ ...internal[0].value }, { slot: 'internalSession' });
   assert.equal(internal[1].value, GUID);
-  const explicit = OPS.DeleteOrgUnit.buildRequest({ orgUnitID: GUID, sessionRef: 'ses_a' });
+  const explicit = OPS.DeleteOrgUnit.buildRequest({ orgUnitID: GUID, sessionRef: 'ses_a' }) as [SlotField, WireField];   // `as`: первый элемент — слот ссылки
   assert.deepEqual({ ...explicit[0].value }, { slot: 'ref', arg: 'sessionRef' });
-  const open = OPS.OpenSession.buildRequest({});
+  const open = OPS.OpenSession.buildRequest({}) as readonly SlotField[];   // `as`: у OpenSession все поля — слоты реквизитов
   assert.deepEqual(names(open), ['userName', 'password']);
   assert.deepEqual(open.map(({ value }) => ({ ...value })), [{ slot: 'credential', name: 'userName' }, { slot: 'credential', name: 'password' }]);
   assert.deepEqual(names(OPS.OpenSession.buildRequest({ domain: '' })), ['domain', 'userName', 'password'], 'пустая строка ≠ пропуск');
   const note = OPS.SetNote.buildRequest({ TEXT: '', LEVEL: 0, TAG: null });
   assert.deepEqual(note.slice(1).map(({ field: f, value }) => [f.name.local, value]), [['TEXT', ''], ['LEVEL', 0], ['TAG', null]]);
   assert.deepEqual(names(OPS.SetNote.buildRequest({ TAG: null })), ['sessionID', 'TAG']);
-  assert.deepEqual(OPS.CloseEventHistorySession.buildRequest({ sessionRef: 's', reportRef: 'r' }).map(({ value }) => ({ ...value })), [{ slot: 'ref', arg: 'sessionRef' }, { slot: 'ref', arg: 'reportRef' }]);
+  assert.deepEqual((OPS.CloseEventHistorySession.buildRequest({ sessionRef: 's', reportRef: 'r' }) as readonly SlotField[]).map(({ value }) => ({ ...value })), [{ slot: 'ref', arg: 'sessionRef' }, { slot: 'ref', arg: 'reportRef' }]);
   assert.ok(OPS.DeleteOrgUnit.buildRequest({ orgUnitID: GUID }).every(({ field: f }) => Object.isFrozen(f)), 'поля привязаны к таблице кодеков');
 });
 
 test('inspectReceipt: baseResult — 0/≠0/нет …Result/повреждённый Result/дубль; emptyReceipt; continueCode; value; чтение без результата — none', () => {
   const op = OPS.DeleteOrgUnit;
-  const receipt = (reply, which = op) => which.inspectReceipt(nodeOf(which, reply));
+  const receipt = (reply: HttpReply, which: Operation = op) => which.inspectReceipt(nodeOf(which, reply));
   assert.equal(receipt(R.base('DeleteOrgUnit', 0)), 'confirmed');
   assert.equal(receipt(R.base('DeleteOrgUnit', -7, 'текст')), 'rejected');
   assert.equal(receipt(R.base('DeleteOrgUnit', 2147483647)), 'rejected');
@@ -208,7 +235,7 @@ test('inspectReceipt: baseResult — 0/≠0/нет …Result/повреждён�
   assert.equal(receipt(R.close(), OPS.CloseSession), 'confirmed', 'корректный пустой ответ void — emptyReceipt');
   assert.equal(receipt(xmlReply('CloseSession', 'мусор'), OPS.CloseSession), 'unknown');
   assert.equal(receipt(xmlReply('CloseSession', '<X/>'), OPS.CloseSession), 'unknown');
-  const cont = (value) => receipt(xmlReply('ContinueSession', `<ContinueSessionResult>${value}</ContinueSessionResult>`), OPS.ContinueSession);
+  const cont = (value: number | string) => receipt(xmlReply('ContinueSession', `<ContinueSessionResult>${value}</ContinueSessionResult>`), OPS.ContinueSession);
   assert.deepEqual([cont(0), cont(-1), cont(5), cont('x')], ['confirmed', 'rejected', 'unknown', 'unknown']);
   assert.equal(receipt(R.noResult('ContinueSession'), OPS.ContinueSession), 'unknown', 'обязательный результат отсутствует — повреждение, не «нет результата»');
   assert.equal(receipt(R.holidays(), OPS.GetHolidays), 'none');
@@ -245,18 +272,18 @@ test('parseResponse: Parsed{data,evidence,lexical}; пустой ответ void
   const rejected = OPS.GetObjectName.parseResponse(nodeOf(OPS.GetObjectName, R.base('GetObjectName', -3, 'нет доступа')));
   assert.deepEqual([rejected.data, openOmission(rejected).paths], [{ Result: -3, ErrorMessage: 'нет доступа' }, []]);
   assert.deepEqual(openOmission({ data: 1 }), { paths: [], keys: [] }, 'без запечатывания — пусто');
-  assert.throws(() => OPS.GetHolidays.parseResponse(nodeOf(OPS.GetHolidays, xmlReply('GetHolidays', '<Other/>'))), (e) => e.code === 'xml_invalid');
+  assert.throws(() => OPS.GetHolidays.parseResponse(nodeOf(OPS.GetHolidays, xmlReply('GetHolidays', '<Other/>'))), (e: KernelError) => e.code === 'xml_invalid');
 });
 
 test('частичный Open: inspectOpen отделяет доказательство ключа от качества Value; неоднозначный или негодный ключ не даёт доказательства', () => {
   const { openKeyProof } = kernel.shared;
-  const inspect = (reply) => OPS.OpenSession.inspectOpen(nodeOf(OPS.OpenSession, reply));
-  const complete = inspect(R.open(KEYS.session));
+  const inspect = (reply: HttpReply) => (OPS.OpenSession as Opener).inspectOpen(nodeOf(OPS.OpenSession, reply));   // `as`: у OpenSession `inspectOpen` есть (открыватель)
+  const complete = inspect(R.open(KEYS.session)) as ProvenOpen;   // `as`: ключ однозначен
   assert.deepEqual([complete.receipt, complete.valueQuality, openKeyProof(complete.keyProof)], ['confirmed', 'complete', KEYS.session]);
   assert.equal(JSON.stringify(complete.keyProof), '{}');
-  const partialXml = (inner) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
+  const partialXml = (inner: string) => xmlReply('OpenSession', `<OpenSessionResult><Result>0</Result><Value>${inner}</Value></OpenSessionResult>`);
   // Value неполон (нет корневых GUID), но ключ однозначен — закрываем по доказательству
-  const partial = inspect(partialXml(`<SessionID>${KEYS.session}</SessionID>`));
+  const partial = inspect(partialXml(`<SessionID>${KEYS.session}</SessionID>`)) as ProvenOpen;   // `as`: ключ однозначен
   assert.deepEqual([partial.receipt, partial.valueQuality, openKeyProof(partial.keyProof)], ['confirmed', 'partial', KEYS.session]);
   // неоднозначный ключ (две записи SessionID) — доказательства нет, закрывать нечем
   const ambiguous = inspect(partialXml(`<SessionID>${KEYS.session}</SessionID><SessionID>${KEYS.other}</SessionID>`));
@@ -269,12 +296,12 @@ test('частичный Open: inspectOpen отделяет доказатель
   assert.deepEqual([rejected.receipt, rejected.keyProof], ['rejected', null]);
   const absent = inspect(R.noResult('OpenSession'));
   assert.deepEqual([absent.receipt, absent.keyProof], ['absent_result', null]);
-  const report = OPS.OpenEventHistorySession.inspectOpen(nodeOf(OPS.OpenEventHistorySession, R.guid('OpenEventHistorySession', KEYS.report)));
+  const report = (OPS.OpenEventHistorySession as Opener).inspectOpen(nodeOf(OPS.OpenEventHistorySession, R.guid('OpenEventHistorySession', KEYS.report))) as ProvenOpen;   // `as`: открыватель; ключ однозначен
   assert.equal(openKeyProof(report.keyProof), KEYS.report, 'путь ключа — lifecycle.receiptPath');
   assert.ok(createKeyProof);
 });
 
 test('граф зависимостей: operation использует схемы и типы слоя кодеков только через контракт (определение не читает сеть и окружение)', () => {
   assert.equal(typeof OPS.GetHolidays.buildRequest, 'function');
-  assert.ok(record && field && opt && xsd && ms && q && NS && codecs && bytes);
+  assert.ok((record as object) && (field as object) && (opt as object) && (xsd as object) && (ms as object) && (q as object) && NS && codecs && bytes);   // `as object`: проверка наличия экспорта не считается «всегда истинной функцией»
 });

@@ -2,21 +2,20 @@
 // второй — сценарий БЕЗ SOAP (xml, types, schema, wsdl-types) под --permission БЕЗ --allow-net, записи и чтения вне src/: любое обращение к сети или файлам было бы отказом разрешений. Граф зависимостей и запреты гигиены — test/kernel-hygiene.test.ts и test/hygiene.test.ts.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runObserved } from '../acceptance/helpers/observed-child.ts';
+import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
-const href = (name) => JSON.stringify(pathToFileURL(join(SRC, 'kernel', name)).href);
+const href = (name: string) => JSON.stringify(pathToFileURL(join(SRC, 'kernel', name)).href);
 
 test('xml, soap, types, schema и wsdl-types: наблюдатель не видит ни одной попытки подключения, stdout/stderr пусты, кроме маркера результата', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'pn3-wire-pure-'));
+  const work = makeTempDir('pn3-wire-pure-');
   try {
     const script = join(work, 'run-typeLayer.mjs');
-    await writeFile(script, `
+    writeInside(work, 'run-typeLayer.mjs', `
 import { decodeSoap, encodeSoap } from ${href('soap.ts')};
 import { compileTypes, decodeRecord } from ${href('types.ts')};
 import { schemaFor, validateJson } from ${href('schema.ts')};
@@ -42,15 +41,15 @@ process.stdout.write('wire-ok ' + sent.body.length + ' ' + value.GetHolidaysResu
     assert.match(run.stdout, /^wire-ok \d+ 1 0$/);
     assert.deepEqual([run.code, run.observer.attempts], [0, 0]);
   } finally {
-    await rm(work, { recursive: true, force: true });
+    removeTempDir(work);
   }
 });
 
 test('xml, types, schema и wsdl-types (без SOAP) под --permission без --allow-net, без записи и без чтения вне src/: сценарий выполняется (сеть и файлы недоступны по разрешениям)', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'pn3-wire-pure2-'));
+  const work = makeTempDir('pn3-wire-pure2-');
   try {
     const script = join(work, 'run-typeLayer.mjs');
-    await writeFile(script, `
+    writeInside(work, 'run-typeLayer.mjs', `
 import { compileTypes, encodeFields } from ${href('types.ts')};
 import { schemaFor, validateJson } from ${href('schema.ts')};
 import { parseXml } from ${href('xml.ts')};
@@ -68,6 +67,6 @@ process.stdout.write('OK ' + nodes.length + ' ' + issues.length + ' ' + node.nam
     const denied = spawnSync(process.execPath, ['--permission', '--disable-warning=ExperimentalWarning', '-e', "import('node:net').then((net) => { net.connect(9, '127.0.0.1').on('error', (error) => process.stdout.write(error.code)); })"], { cwd: work, env, encoding: 'utf8', timeout: 20000 });
     assert.equal(denied.stdout, 'ERR_ACCESS_DENIED', 'контроль: без --allow-net сама песочница отказывает в сети');
   } finally {
-    await rm(work, { recursive: true, force: true });
+    removeTempDir(work);
   }
 });

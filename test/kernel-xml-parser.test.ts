@@ -1,20 +1,26 @@
 // Ограниченный namespace-aware разборщик XML 1.0 (src/kernel/xml.ts). Ожидания записаны независимо от разборщика (литералы и уравнения счёта).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { LimitInfo, XmlAttr, XmlBudget, XmlNode } from '../contracts/kernel.d.mts';
 import { KernelError } from '../src/kernel/errors.ts';
 import { parseXml, resolveQName } from '../src/kernel/xml.ts';
 
-const BUDGET = { maxDepth: 64, maxNodes: 1000 };
-const bytes = (text) => new TextEncoder().encode(text);
-const parse = (text, budget = BUDGET) => parseXml(bytes(text), budget);
-const q = (uri, local) => ({ uri, local });
-const rejects = (input, code = 'xml_invalid', budget = BUDGET) => {
+type Limited = KernelError & { limit: LimitInfo };
+// `as` ниже: форма разобранного документа известна по входу теста (два дочерних узла; хотя бы один атрибут)
+type WithChildren = XmlNode & { content: [XmlNode, XmlNode] };
+type OneAttr = [XmlAttr, ...XmlAttr[]];
+
+const BUDGET: XmlBudget = { maxDepth: 64, maxNodes: 1000 };
+const bytes = (text: string) => new TextEncoder().encode(text);
+const parse = (text: string, budget: XmlBudget = BUDGET) => parseXml(bytes(text), budget);
+const q = (uri: string, local: string) => ({ uri, local });
+const rejects = (input: string | Uint8Array, code = 'xml_invalid', budget: XmlBudget = BUDGET) => {
   const source = typeof input === 'string' ? bytes(input) : input;
   assert.throws(() => parseXml(source, budget), (error) => error instanceof KernelError && error.code === code && error.phase === 'method' && error.closeState === 'not_attempted', String(input).slice(0, 60));
 };
 
 test('дерево: QName по URI, пространство по умолчанию, префиксы, атрибуты без префикса вне пространства, xml:lang', () => {
-  const root = parse('<?xml version="1.0" encoding="utf-8"?><a xmlns="urn:d" xmlns:p="urn:p" id="1" p:id="2" xml:lang="ru"><b/><p:c xmlns="">t</p:c></a>');
+  const root = parse('<?xml version="1.0" encoding="utf-8"?><a xmlns="urn:d" xmlns:p="urn:p" id="1" p:id="2" xml:lang="ru"><b/><p:c xmlns="">t</p:c></a>') as WithChildren;
   assert.deepEqual(root.name, q('urn:d', 'a'));
   assert.deepEqual(root.attrs, [
     { name: q('', 'id'), value: '1' }, { name: q('urn:p', 'id'), value: '2' }, { name: q('http://www.w3.org/XML/1998/namespace', 'lang'), value: 'ru' },
@@ -26,7 +32,7 @@ test('дерево: QName по URI, пространство по умолчан
 });
 
 test('xmlns приватен: объявления не попадают в attrs, а контекст виден только через resolveQName', () => {
-  const root = parse('<a xmlns="urn:d" xmlns:p="urn:p" p:t="x"><b xmlns:p="urn:other"/></a>');
+  const root = parse('<a xmlns="urn:d" xmlns:p="urn:p" p:t="x"><b xmlns:p="urn:other"/></a>') as WithChildren;
   assert.equal(root.attrs.length, 1);
   assert.deepEqual(resolveQName(root, 'p:x'), q('urn:p', 'x'));
   assert.deepEqual(resolveQName(root.content[0], 'p:x'), q('urn:other', 'x'));
@@ -34,11 +40,11 @@ test('xmlns приватен: объявления не попадают в attr
   assert.deepEqual(resolveQName(root, '  p:x \n'), q('urn:p', 'x'), 'пробелы по XSD схлопываются');
   assert.deepEqual(parse('<a/>').content, []);
   assert.deepEqual(resolveQName(parse('<a/>'), 'plain'), q('', 'plain'));
-  assert.deepEqual(resolveQName(parse('<a xmlns="urn:d"><b xmlns=""/></a>').content[0], 'x'), q('', 'x'), 'xmlns="" снимает пространство');
+  assert.deepEqual(resolveQName((parse('<a xmlns="urn:d"><b xmlns=""/></a>') as WithChildren).content[0], 'x'), q('', 'x'), 'xmlns="" снимает пространство');
   assert.deepEqual(resolveQName(root, 'xml:lang'), q('http://www.w3.org/XML/1998/namespace', 'lang'));
-  for (const bad of ['q:x', '', 'a:b:c', ':x', 'x:', '1a', 'a b']) assert.throws(() => resolveQName(root, bad), (e) => e.code === 'xml_invalid', bad);
+  for (const bad of ['q:x', '', 'a:b:c', ':x', 'x:', '1a', 'a b']) assert.throws(() => resolveQName(root, bad), (e: KernelError) => e.code === 'xml_invalid', bad);
   assert.throws(() => resolveQName({ name: q('', 'x'), attrs: [], content: [] }, 'x'), TypeError, 'узел не от parseXml');
-  assert.throws(() => resolveQName(root, 5), TypeError);
+  assert.throws(() => resolveQName(root, 5 as never), TypeError);   // `as never`: намеренно неверный тип аргумента
 });
 
 test('атрибуты: уникальность по раскрытому имени (разные префиксы одного URI — дубликат), дубликат буквального имени', () => {
@@ -69,8 +75,8 @@ test('ссылки раскрываются один раз; числовые с
   assert.deepEqual(parse('<a>&amp;lt;&#38;#60;&lt;&gt;&quot;&apos;&#x41;&#66;&#x1F600;</a>').content, ['&lt;&#60;<>"\'AB😀']);
   assert.deepEqual(parse('<a>x<b/>y<![CDATA[<z>&amp;]]><c/>w</a>').content.map((item) => (typeof item === 'string' ? item : item.name.local)), ['x', 'b', 'y<z>&amp;', 'c', 'w']);
   assert.deepEqual(parse('<a>a<!--c-->b<![CDATA[]]>c</a>').content, ['abc']);
-  assert.equal(parse('<a q="&lt;&amp;&#9;&#10;&#13;&quot;"/>').attrs[0].value, '<&\t\n\r"');
-  assert.equal(parse("<a q='a&apos;b\"c'/>").attrs[0].value, 'a\'b"c');
+  assert.equal((parse('<a q="&lt;&amp;&#9;&#10;&#13;&quot;"/>').attrs as OneAttr)[0].value, '<&\t\n\r"');
+  assert.equal((parse("<a q='a&apos;b\"c'/>").attrs as OneAttr)[0].value, 'a\'b"c');
 });
 
 test('комментарий не склеивает половины ссылки; недопустимые ссылки и сегменты отклоняются', () => {
@@ -95,8 +101,8 @@ test('CR и CRLF нормализуются к LF, а &#13; сохраняетс
   assert.deepEqual(parse('<a>x\r\ny\rz\n</a>').content, ['x\ny\nz\n']);
   assert.deepEqual(parse('<a>x&#13;&#10;y</a>').content, ['x\r\ny']);
   assert.deepEqual(parse('<a><![CDATA[p\r\nq]]></a>').content, ['p\nq']);
-  assert.equal(parse('<a q="1\t2\r\n3\n4"/>').attrs[0].value, '1 2 3 4');
-  assert.equal(parse('<a q="1&#9;2&#13;3&#10;4"/>').attrs[0].value, '1\t2\r3\n4');
+  assert.equal((parse('<a q="1\t2\r\n3\n4"/>').attrs as OneAttr)[0].value, '1 2 3 4');
+  assert.equal((parse('<a q="1&#9;2&#13;3&#10;4"/>').attrs as OneAttr)[0].value, '1\t2\r3\n4');
 });
 
 test('Unicode: U+2028/U+2029, астральные символы и BOM допустимы; управляющие символы, U+FFFE и одиночные суррогаты — нет', () => {
@@ -147,7 +153,7 @@ test('бюджет узлов: элементы, атрибуты, объявл�
   // a(1) + xmlns(1) + xmlns:p(1) + p:x(1) + текст(1) = 5
   const doc = '<a xmlns="u" xmlns:p="v" p:x="1">t</a>';
   assert.doesNotThrow(() => parse(doc, { maxDepth: 8, maxNodes: 5 }));
-  assert.throws(() => parse(doc, { maxDepth: 8, maxNodes: 4 }), (e) => e.code === 'xml_nodes_limit' && e.limit.name === 'xml-max-nodes' && e.limit.max === 4 && e.limit.actual === 5 && e.limit.atLeast === true);
+  assert.throws(() => parse(doc, { maxDepth: 8, maxNodes: 4 }), (e: Limited) => e.code === 'xml_nodes_limit' && e.limit.name === 'xml-max-nodes' && e.limit.max === 4 && e.limit.actual === 5 && e.limit.atLeast === true);
   // a(1) + текст(1) + комментарий(1) + текст(1) + CDATA(1) = 5
   const mixed = '<a>x<!--c-->y<![CDATA[z]]></a>';
   assert.doesNotThrow(() => parse(mixed, { maxDepth: 8, maxNodes: 5 }));
@@ -163,9 +169,9 @@ test('бюджет узлов: элементы, атрибуты, объявл�
 });
 
 test('бюджет глубины: ровно предел проходит, на единицу больше — xml_depth_limit; глубокая вложенность не исчерпывает стек', () => {
-  const nested = (n) => '<a>'.repeat(n) + '</a>'.repeat(n);
+  const nested = (n: number) => '<a>'.repeat(n) + '</a>'.repeat(n);
   assert.doesNotThrow(() => parse(nested(3), { maxDepth: 3, maxNodes: 100 }));
-  assert.throws(() => parse(nested(4), { maxDepth: 3, maxNodes: 100 }), (e) => e.code === 'xml_depth_limit' && e.limit.name === 'xml-max-depth' && e.limit.max === 3 && e.limit.actual === 4 && e.limit.atLeast === true);
+  assert.throws(() => parse(nested(4), { maxDepth: 3, maxNodes: 100 }), (e: Limited) => e.code === 'xml_depth_limit' && e.limit.name === 'xml-max-depth' && e.limit.max === 3 && e.limit.actual === 4 && e.limit.atLeast === true);
   rejects(nested(200000), 'xml_depth_limit', { maxDepth: 64, maxNodes: 1000000 });
   rejects('<a><b><c/></b></a>', 'xml_depth_limit', { maxDepth: 2, maxNodes: 100 });
 });
@@ -187,8 +193,8 @@ test('ошибки без токенов входа: имена, префикс�
 });
 
 test('вход и бюджет проверяются как программные ошибки: не Uint8Array, нулевой и дробный предел', () => {
-  assert.throws(() => parseXml('<a/>', BUDGET), TypeError);
-  assert.throws(() => parseXml(bytes('<a/>'), undefined), TypeError);
+  assert.throws(() => parseXml('<a/>' as never, BUDGET), TypeError);   // `as never`: намеренно неверный тип аргумента
+  assert.throws(() => parseXml(bytes('<a/>'), undefined as never), TypeError);   // `as never`: намеренно неверный тип аргумента
   assert.throws(() => parseXml(bytes('<a/>'), { maxDepth: 0, maxNodes: 10 }), TypeError);
   assert.throws(() => parseXml(bytes('<a/>'), { maxDepth: 4, maxNodes: 1.5 }), TypeError);
 });
@@ -203,7 +209,7 @@ test('числовые ссылки с ведущими нулями допус�
   assert.deepEqual(parse(`<a>&#${'0'.repeat(200000)}65;&#x${'0'.repeat(200000)}41;</a>`, { maxDepth: 8, maxNodes: 10 }).content, ['AA'], 'длина записи ограничена только бюджетом входа');
   assert.deepEqual(parse('<a>&#x10FFFF;&#1114111;&#x0010ffff;</a>').content, ['\u{10ffff}'.repeat(3)]);
   for (const bad of ['&#1114112;', '&#x110000;', '&#00000000000001114112;', `&#x${'0'.repeat(50)}110000;`, '&#9999999999999999999999;', '&#xD800;', '&#00;', '&#x0;', '&#x;', '&#;', '&#x-1;', '&#1x;', '&#xG;', '&#12a;', '&#X41;', '&#+65;']) rejects(`<a>${bad}</a>`);
-  assert.equal(parse('<a q="&#0000010;&#x00000000D;"/>').attrs[0].value, '\n\r');
+  assert.equal((parse('<a q="&#0000010;&#x00000000D;"/>').attrs as OneAttr)[0].value, '\n\r');
 });
 
 test('ключ атрибута по раскрытому имени — без конкатенации: имена, различающиеся лишь границей URI/local, не сталкиваются', () => {

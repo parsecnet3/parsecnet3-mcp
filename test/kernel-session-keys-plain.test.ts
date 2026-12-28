@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
+import type { JsonObject, Warning } from '../contracts/kernel.d.mts';
 import { createKeyIndex, createKeyReflection } from '../src/kernel/session-keys.ts';
 import { treatServiceMessage } from '../src/kernel/operation-output.ts';
 import { createKeyProof } from '../src/kernel/shared.ts';
@@ -17,8 +18,11 @@ const PLAIN = [P12, P24_, PRU, PSPECIAL];
 assert.deepEqual([P12.length, P24_.length, PRU.length, PSPECIAL.length], [12, 24, 12, 13]);
 const GUIDS = [EDIT_KEYS.first, '81818181-8181-4181-8181-818181818181'];
 
+type OpenedFrame = { readonly isError?: undefined; readonly structuredContent: { readonly data: Readonly<Record<'personEditRef' | 'orgUnitEditRef', string>>; readonly mcp: { readonly warnings: readonly Warning[] } } };
+type CleanFrame = { readonly isError?: undefined; readonly structuredContent: { readonly mcp: { readonly warnings?: readonly Warning[] } } };
+
 /** Все формы ПОЛНОГО ключа: открытый текст (регистры), base64/base64url (padding и без; три выравнивания; хвост 0–2), hex (оба регистра; оба выравнивания), процентное кодирование. */
-function forms(key) {
+function forms(key: string): string[] {
   const out = new Set([key, key.toUpperCase(), key.toLowerCase(), encodeURIComponent(key), encodeURIComponent(key.toUpperCase())]);
   for (const variant of [key, key.toUpperCase()]) for (let head = 0; head < 3; head += 1) for (let tail = 0; tail < 3; tail += 1) {
     const bytes = Buffer.from(`${'.'.repeat(head)}${variant}${'.'.repeat(tail)}`);
@@ -31,7 +35,7 @@ function forms(key) {
   out.add(encodeURIComponent(bare.toString('base64')));
   return [...out];
 }
-const texts = (form) => [form, `фраза ${form} конец`, `x${form}y`, `${form}\n`, `начало:\n${form}\nконец`];
+const texts = (form: string) => [form, `фраза ${form} конец`, `x${form}y`, `${form}\n`, `начало:\n${form}\nконец`];
 
 test('не-GUID ключи длиной 12 и 24 знака (ASCII, кириллица, со спецзнаками) во всех формах находятся индексом и проверкой отражения; ключ не 12-символьный и не из набора — нет', () => {
   for (const key of PLAIN) {
@@ -52,9 +56,9 @@ test('не-GUID ключи длиной 12 и 24 знака (ASCII, кирилл
 test('служебное сообщение с не-GUID ключом (12 и 24 знака) в любой форме опускается (omitted), без ключа — выдаётся; hide удаляет всегда', () => {
   for (const key of PLAIN) {
     const reflect = createKeyReflection([key]);
-    const run = (message, mode) => {
+    const run = (message: string, mode: 'show' | 'hide') => {
       const data = { Result: 0, ErrorMessage: message };
-      return treatServiceMessage({ data, lexical: [{ path: ['ErrorMessage'], source: 'text', lexical: message }], mode, maxBytes: 4096, safe: reflect });
+      return treatServiceMessage({ data, lexical: [{ path: ['ErrorMessage'], source: 'text', lexical: message }], mode, maxBytes: 4096, safe: reflect }) as { readonly data: JsonObject; readonly omitted: boolean };   // `as`: сообщение есть — `data` в этих сценариях всегда объект
     };
     for (const form of forms(key)) {
       const shown = run(`сообщение службы: ${form}`, 'show');
@@ -74,7 +78,7 @@ test('через настоящие операции: не-GUID ключ в на
     for (const key of [P12, P24_, PRU]) for (const form of forms(key)) {
       const w = await world({ replies: [openEditReply(def.open, { value: EDIT_KEYS.second, message: `документ ${form}` })] });
       w.kit.refs.publish(w.kit.refs.prepare(w.kit.refs.reserve('report'), key));      // ключ не-GUID в наборе защиты (вид ссылки значения не имеет)
-      const frame = await w.open(def);
+      const frame = await w.open(def) as OpenedFrame;   // `as`: успешное открытие — ссылка в `data`, предупреждения в `mcp`
       assert.equal(frame.isError, undefined, `${key}: ${form.slice(0, 30)}`);
       assert.match(frame.structuredContent.data[def.refArg], new RegExp(`^${def.prefix}_`));
       assert.ok(frame.structuredContent.mcp.warnings.some((warning) => warning.code === 'service_message_omitted') && !('ErrorMessage' in frame.structuredContent.data), `опущено: ${key}: ${form.slice(0, 30)}`);
@@ -82,7 +86,7 @@ test('через настоящие операции: не-GUID ключ в на
     }
     const w = await world({ replies: [openEditReply(def.open, { message: Buffer.from('обычная безобидная строка сообщения').toString('base64') })] });
     w.kit.refs.publish(w.kit.refs.prepare(w.kit.refs.reserve('report'), P12));
-    const clean = await w.open(def);
+    const clean = await w.open(def) as CleanFrame;   // `as`: успешный ответ — без предупреждений (читается только `mcp.warnings`)
     assert.deepEqual([clean.isError, clean.structuredContent.mcp.warnings], [undefined, undefined], 'безобидный base64 выдаётся');
   }
 });
@@ -128,9 +132,9 @@ test('линейность и стоимость не ухудшились — 1
   const index = createKeyIndex();
   index.add([...Array.from({ length: 65_536 }, () => randomUUID()), P12]);
   // Linearity, not an absolute time (see the same check in kernel-session-keys-glue-tail): 4x the input costs about 4x the work, a quadratic scan 16x.
-  const cost = (text) => Math.min(...[0, 1, 2].map(() => { const began = cpuMs(); assert.equal(index.hits(text), false); return cpuMs() - began; }));
+  const cost = (text: string) => Math.min(...[0, 1, 2].map(() => { const began = cpuMs(); assert.equal(index.hits(text), false); return cpuMs() - began; }));
   const quarter = randomBytes(1 << 18), whole = randomBytes(1 << 20);
-  for (const encoding of ['base64', 'hex']) {
+  for (const encoding of ['base64', 'hex'] as const) {
     const small = cost(quarter.toString(encoding)), large = cost(whole.toString(encoding));
     assert.ok(large <= 8 * small + 100, `${encoding}: 256 КиБ — ${small.toFixed(0)} мс, 1 МиБ — ${large.toFixed(0)} мс (ожидается рост примерно вчетверо, не вшестнадцатеро)`);
     assert.ok(large < 15_000, `${encoding}, 1 МиБ: ${large.toFixed(0)} мс`);

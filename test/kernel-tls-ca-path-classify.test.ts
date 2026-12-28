@@ -3,8 +3,7 @@
 // Всё иное — `C:foo`, `C:`, `\foo`, `\\?\`, `\\.\`, UNC, потоки NTFS, управляющие символы — фиксированный отказ `config_invalid_value` по `tls-ca-file`, без пути и без эха.
 // Проверяется: таблица форм без ФС (обе платформы разделителей); читатель ФС (lstat/open) при отказе не вызывается; отказ не содержит путь; допустимые формы доходят до ФС (config_unreadable).
 import assert from 'node:assert/strict';
-import fsp, { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseLaunch } from '../src/kernel/config.ts';
 import { syncBuiltinESMExports } from 'node:module';
@@ -13,10 +12,11 @@ import { readCaFile, readConfigFile } from '../src/kernel/config-file.ts';
 import { classifyCaPath } from '../src/kernel/config-file-path.ts';
 import { describeRefusal } from '../src/kernel/config-help.ts';
 import { LaunchRefusal } from '../src/kernel/errors.ts';
+import { makeTempDir, removeTempDir, writeInside } from './helpers/temp-tree.ts';
 
 const WIN = process.platform === 'win32';
 
-const REFUSED = [
+const REFUSED: [string, unknown][] = [
   ['буква диска без разделителя', 'C:foo'], ['буква диска без разделителя, подкаталог', 'C:foo\\bar.pem'], ['буква диска без разделителя, косая', 'C:foo/bar.pem'],
   ['только буква диска', 'C:'], ['только буква диска, строчная', 'c:'], ['ведущая обратная косая без диска', '\\foo\\ca.pem'], ['ведущая прямая косая без диска', '/foo/ca.pem'],
   ['один разделитель', '\\'], ['префикс \\\\?\\', '\\\\?\\C:\\ca.pem'], ['префикс \\\\.\\', '\\\\.\\C:\\ca.pem'], ['префикс \\\\?\\ с UNC', '\\\\?\\UNC\\host\\share\\ca.pem'],
@@ -30,7 +30,7 @@ const REFUSED = [
   ['пробел перед расширением устройства COM1', 'sub\\com1 .pem'], ['пробел перед расширением устройства NUL, строчные', 'nul .pem'], ['C1 U+0080', 'ca\u0080.pem'], ['C1 U+0085 (NEL)', 'ca\u0085.pem'],
   ['C1 U+009F', 'ca\u009f.pem'],
 ];
-const ACCEPTED = [
+const ACCEPTED: [string, string, 'relative' | 'absolute'][] = [
   ['относительный', 'ca.pem', 'relative'], ['относительный с подкаталогом', 'sub/ca.pem', 'relative'], ['относительный, обратная косая', 'sub\\ca.pem', 'relative'],
   ['точечные сегменты', './sub/../up.pem', 'relative'], ['родительский каталог', '..\\up.pem', 'relative'], ['абсолютный, обратная косая', 'C:\\certs\\ca.pem', 'absolute'],
   ['абсолютный, прямая косая', 'D:/certs/ca.pem', 'absolute'], ['абсолютный, строчная буква', 'e:\\ca.pem', 'absolute'], ['абсолютный в корне', 'C:\\ca.pem', 'absolute'],
@@ -51,8 +51,8 @@ test('reader_not_called: при отказе классификации lstat/op
   const open = mock.method(fsp, 'open', async () => { throw new Error('ФС не должна вызываться'); });
   syncBuiltinESMExports();
   try {
-    for (const [name, path] of REFUSED.filter(([, p]) => typeof p === 'string')) {
-      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => {
+    for (const [name, path] of REFUSED.filter(([, p]) => typeof p === 'string') as [string, string][]) {   // `as`: фильтр оставляет только строковые пути
+      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error: unknown) => {
         assert.ok(error instanceof LaunchRefusal, name);
         assert.deepEqual([error.code, error.flag], ['config_invalid_value', 'tls-ca-file'], name);
         const text = `${error.message}\n${describeRefusal(error)}\n${JSON.stringify({ ...error })}`;
@@ -60,14 +60,14 @@ test('reader_not_called: при отказе классификации lstat/op
         return true;
       }, name);
     }
-    for (const bad of [5, null, undefined]) await assert.rejects(readCaFile('C:\\conf\\c.json', bad), (error) => error.code === 'config_unreadable' || error.code === 'config_invalid_value');
+    for (const bad of [5, null, undefined] as unknown[]) await assert.rejects(readCaFile('C:\\conf\\c.json', bad as string), (error: LaunchRefusal) => error.code === 'config_unreadable' || error.code === 'config_invalid_value');
     assert.equal(lstat.mock.callCount(), 0, 'lstat не вызван при отказе');
     assert.equal(open.mock.callCount(), 0, 'open не вызван при отказе');
     // контроль: допустимые формы доходят до ФС (двойник бросает → config_unreadable), то есть двойник действительно подключён
     // Формы с буквой диска доходят до ФС только на Windows: на POSIX результат разрешения содержит `:` и отвергается до lstat (продукт рассчитан на Windows, см. docs/*/configuration.md)
     const reaching = WIN ? ['ca.pem', 'C:\\certs\\ca.pem', 'D:/certs/ca.pem'] : ['ca.pem'];
     for (const path of ['ca.pem', 'C:\\certs\\ca.pem', 'D:/certs/ca.pem']) {
-      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
+      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error: LaunchRefusal) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
     }
     assert.equal(lstat.mock.callCount(), reaching.length, 'допустимые формы дошли до lstat');
   } finally {
@@ -86,15 +86,15 @@ test('device_components: --config и CA отвергают устройство 
       await assert.rejects(readConfigFile(path), (error) => error instanceof LaunchRefusal && error.code === 'config_unreadable' && error.flag === 'config', path);
     }
     for (const path of ['CON\\..\\ca.pem', 'C:\\x\\CON\\..\\ca.pem', 'sub/LPT1.x/../ca.pem']) {
-      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
+      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error: LaunchRefusal) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
     }
-    await assert.rejects(readCaFile('C:\\conf\\c.json', 'CON .pem'), (error) => error.code === 'config_invalid_value' && error.hint === 'path_shape');
+    await assert.rejects(readCaFile('C:\\conf\\c.json', 'CON .pem'), (error: LaunchRefusal) => error.code === 'config_invalid_value' && error.hint === 'path_shape');
     assert.equal(lstat.mock.callCount(), 0, 'lstat не вызван');
     assert.equal(open.mock.callCount(), 0, 'open не вызван');
     const ok = ['C:\\x\\..\\y.json', 'C:/x.json', 'a\\b.json', '..\\x.json', 'e:\\c.json', 'my.c.json', 'dir.v1\\c.json', 'CON\u00A0.json'];
-    for (const path of ok) await assert.rejects(readConfigFile(path), (error) => error.code === 'config_unreadable', path);
+    for (const path of ok) await assert.rejects(readConfigFile(path), (error: LaunchRefusal) => error.code === 'config_unreadable', path);
     for (const path of ['C:\\x\\..\\y\\ca.pem', 'C:/x/ca.pem', 'a\\b.pem', '..\\x\\ca.pem', 'e:\\ca.pem', 'my.ca.pem', 'dir.v1\\ca.pem', 'CON\u00A0.pem']) {
-      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
+      await assert.rejects(readCaFile('C:\\conf\\c.json', path), (error: LaunchRefusal) => error.code === 'config_unreadable' && error.flag === 'tls-ca-file', path);
     }
     // На POSIX три формы с буквой диска (`C:\x\..`, `C:/x`, `e:\`) превращаются в путь с `:` и отвергаются до lstat
     assert.equal(lstat.mock.callCount(), ok.length + (WIN ? 8 : 5), 'допустимые формы дошли до lstat');
@@ -106,10 +106,10 @@ test('device_components: --config и CA отвергают устройство 
 });
 
 test('nul_in_value: NUL в tls-ca-file отвергается общей проверкой значения (value_shape), не path_shape; текст фиксирован, без эха', async () => {
-  const run = async (caPath) => {
+  const run = async (caPath: string): Promise<[string, string | undefined, string | undefined, string]> => {
     try {
       await parseLaunch(['--preview', '--config=c.json'], {}, async () => ({ endpoint: 'https://127.0.0.1:8443/IntegrationService.asmx', 'tls-ca-file': caPath }), async () => assert.fail('ФС не должна вызываться'));
-    } catch (error) { return [error.code, error.flag, error.hint, describeRefusal(error)]; }
+    } catch (error) { return [(error as LaunchRefusal).code, (error as LaunchRefusal).flag, (error as LaunchRefusal).hint, describeRefusal(error as LaunchRefusal)]; }   // `as`: ждём отказ запуска
     return assert.fail('отказ ожидался');
   };
   const [code, flag, hint, text] = await run('секрет\u0000.pem');
@@ -119,13 +119,13 @@ test('nul_in_value: NUL в tls-ca-file отвергается общей про�
 });
 
 test('diagnostics_differ: форма пути и испорченное содержимое PEM в предпросмотре дают РАЗНЫЕ фиксированные тексты, без эха значения', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'pn3-capath-'));
+  const dir = makeTempDir('pn3-capath-');
   try {
-    await writeFile(join(dir, 'broken.pem'), 'это не PEM');
-    const preview = async (caPath) => {
+    writeInside(dir, 'broken.pem', 'это не PEM');
+    const preview = async (caPath: string) => {
       try {
         await parseLaunch(['--preview', '--config=c.json'], {}, async () => ({ endpoint: 'https://127.0.0.1:8443/IntegrationService.asmx', 'tls-ca-file': caPath }), (_config, path) => readCaFile(join(dir, 'c.json'), path));
-      } catch (error) { return describeRefusal(error); }
+      } catch (error) { return describeRefusal(error as LaunchRefusal); }   // `as`: ждём отказ запуска
       return assert.fail('отказ ожидался');
     };
     const shape = await preview('C:foo'), content = await preview('broken.pem');
@@ -135,5 +135,5 @@ test('diagnostics_differ: форма пути и испорченное соде
     assert.ok(!shape.includes('сертификатов CA не содержит') && !content.includes('форма пути'));
     assert.equal(await preview('C:foo'), shape, 'текст фиксированный');
     assert.equal(await preview('C:bar\\x'), shape, 'значение не эхом');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 });

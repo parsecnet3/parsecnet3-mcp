@@ -2,6 +2,7 @@
 // (настоящая реализация rpc.ts). Исполнитель операций — двойник; ожидания (байты кадра) строятся вручную, независимо от испытуемого кода.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Executor, FrameContext, Json, Operation, RpcTool, ToolResult } from '../contracts/kernel.d.mts';
 import { serializeLine } from '../src/canonical.ts';
 import { createServer } from '../src/rpc.ts';
 import { createRpcFrame, LIMIT_PROBE, serializeFrameLine } from '../src/kernel/rpc-tools-frame.ts';
@@ -9,16 +10,19 @@ import { frameSlack } from '../src/kernel/shared.ts';
 import { toRpcTool } from '../src/kernel/rpc-tools.ts';
 import { assertJsonTree } from '../src/kernel/rpc-tools-json.ts';
 
+/** Образец определения инструмента: `toRpcTool` читает только описание и схемы; поля заданы точными типами, чтобы тест мог их менять. */
+type Def = { name: string; title: string; description: string; annotations: { title: string; readOnlyHint: boolean; idempotentHint: boolean; destructiveHint: boolean; openWorldHint: boolean }; inputSchema: { type: string; properties: { sessionRef: { type: string }; [key: string]: { type: string } }; additionalProperties: boolean }; outputSchema: { type: string; oneOf: { type: string }[] } };
+type Called = Parameters<Executor>;
 const OP = () => ({
   name: 'GetHolidays', title: 'Праздники (GetHolidays)', description: 'Читает праздники.', annotations: { title: 'Праздники (GetHolidays)', readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true },
   inputSchema: { type: 'object', properties: { sessionRef: { type: 'string' } }, additionalProperties: false }, outputSchema: { type: 'object', oneOf: [{ type: 'object' }] },
-});
-const wrap = (structuredContent, isError) => ({ content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent, ...(isError ? { isError: true } : {}) });
-const FRAME = { measure: () => ({ actual: 1, max: 1 << 20 }), fits: () => true, fitsWorstCase: () => true };
+} as Operation & Def);   // `as`: полная операция тесту не нужна — читаются только поля `Def`
+const wrap = (structuredContent: unknown, isError?: boolean): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent, ...(isError ? { isError: true } : {}) }) as ToolResult;   // `as`: обёртка нарочно строит и недопустимые тела (проверяет `toRpcTool`)
+const FRAME: FrameContext = { measure: () => ({ actual: 1, max: 1 << 20 }), fits: () => true, fitsWorstCase: () => true };
 
 test('toRpcTool: определение — копия с замороженными полями; изменение исходной операции его не меняет; неполное описание и не-функция — TypeError', () => {
   const op = OP();
-  const tool = toRpcTool(op, async () => wrap({ operation: 'x', data: 1, mcp: {} }));
+  const tool = toRpcTool(op, async () => wrap({ operation: 'x', data: 1, mcp: {} })) as RpcTool & Pick<Def, 'inputSchema' | 'outputSchema'>;   // `as`: схемы инструмента — копии схем образца `Def`
   assert.deepEqual(Object.keys(tool).sort(), ['annotations', 'description', 'inputSchema', 'invoke', 'name', 'outputSchema', 'title']);
   assert.deepEqual({ name: tool.name, title: tool.title, description: tool.description, annotations: tool.annotations, inputSchema: tool.inputSchema, outputSchema: tool.outputSchema }, {
     name: op.name, title: op.title, description: op.description, annotations: op.annotations, inputSchema: op.inputSchema, outputSchema: op.outputSchema,
@@ -28,35 +32,35 @@ test('toRpcTool: определение — копия с замороженны
   op.annotations.readOnlyHint = false;
   assert.equal('extra' in tool.inputSchema.properties, false);
   assert.equal(tool.annotations.readOnlyHint, true);
-  for (const key of ['name', 'title', 'description', 'annotations', 'inputSchema', 'outputSchema']) assert.throws(() => toRpcTool({ ...OP(), [key]: undefined }, async () => {}), TypeError, key);
-  assert.throws(() => toRpcTool({ ...OP(), name: '' }, async () => {}), TypeError);
-  assert.throws(() => toRpcTool(null, async () => {}), TypeError);
-  assert.throws(() => toRpcTool(OP(), undefined), TypeError);
-  assert.throws(() => toRpcTool(OP(), {}), TypeError);
+  for (const key of ['name', 'title', 'description', 'annotations', 'inputSchema', 'outputSchema']) assert.throws(() => toRpcTool({ ...OP(), [key]: undefined } as never, (async () => {}) as never), TypeError, key);
+  assert.throws(() => toRpcTool({ ...OP(), name: '' }, (async () => {}) as never), TypeError);
+  assert.throws(() => toRpcTool(null as never, (async () => {}) as never), TypeError);
+  assert.throws(() => toRpcTool(OP(), undefined as never), TypeError);
+  assert.throws(() => toRpcTool(OP(), {} as never), TypeError);
 });
 
 test('invoke: исполнитель получает (op, args, frame) как есть; результат возвращается тем же объектом; исключения исполнителя не превращаются в Failure', async () => {
   const op = OP();
-  const calls = [];
+  const calls: Called[] = [];
   const result = wrap({ operation: 'GetHolidays', data: [], mcp: {} });
   const tool = toRpcTool(op, async (...args) => { calls.push(args); return result; });
   const args = { sessionRef: 'r' };
   assert.equal(await tool.invoke(args, FRAME), result);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], op);
-  assert.equal(calls[0][1], args);
-  assert.equal(calls[0][2], FRAME);
+  assert.equal((calls[0] as Called)[0], op);   // `as`: сверка длины выше
+  assert.equal((calls[0] as Called)[1], args);
+  assert.equal((calls[0] as Called)[2], FRAME);
   for (const odd of [undefined, null, 5, 'x', []]) assert.equal(await tool.invoke(odd, FRAME), result, 'схему входа проверяет исполнитель: аргументы не искажаются');
-  assert.equal(calls[1][1], undefined);
+  assert.equal((calls[1] as Called)[1], undefined);
   const boom = new Error('SYNTHETIC-BOOM');
   await assert.rejects(toRpcTool(op, async () => { throw boom; }).invoke({}, FRAME), (error) => error === boom);
   await assert.rejects(toRpcTool(op, () => { throw boom; }).invoke({}, FRAME), (error) => error === boom);
-  for (const frame of [undefined, null, {}, { measure() {}, fits() {} }, { fits() {}, fitsWorstCase() {} }, 'f']) await assert.rejects(tool.invoke({}, frame), TypeError);
+  for (const frame of [undefined, null, {}, { measure() {}, fits() {} }, { fits() {}, fitsWorstCase() {} }, 'f']) await assert.rejects(tool.invoke({}, frame as FrameContext), TypeError);   // `as`: тест нарочно передаёт недопустимые значения
   assert.equal(calls.length, 6, 'без FrameContext исполнитель не вызывается');
 });
 
 test('invoke: допустимые ветви ToolResult проходят (успех, отказ, отсутствие, Failure, фрагмент); недопустимая форма — TypeError (ошибка сервера, не Failure)', async () => {
-  const good = [
+  const good: ToolResult[] = [
     wrap({ operation: 'X', data: { Result: 0 }, mcp: {} }), wrap({ operation: 'X', data: { Result: -1 }, mcp: { outcome: 'rejected' } }, true), wrap({ operation: 'X', mcp: { dataState: 'absent' } }),
     wrap({ operation: 'X', mcp: { dataState: 'absent', outcome: 'unknown', warnings: [{ code: 'receipt_absent', message: 'm' }] } }, true),
     wrap({ error: { code: 'busy', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted', message: 'm' } }, true),
@@ -70,7 +74,7 @@ test('invoke: допустимые ветви ToolResult проходят (ус�
   for (const result of good) assert.equal(await toRpcTool(OP(), async () => result).invoke({}, FRAME), result);
   const sc = { operation: 'X', data: 1, mcp: {} };
   const failure = { error: { code: 'busy', phase: 'validate', outcome: 'not_sent', closeState: 'not_attempted', message: 'm' } };
-  const bad = [
+  const bad: unknown[] = [
     undefined, null, 'text', [], {}, { content: [], structuredContent: sc }, { content: [{ type: 'text', text: JSON.stringify(sc) }] },
     { content: [{ type: 'text', text: JSON.stringify(sc) }, { type: 'text', text: '{}' }], structuredContent: sc },
     { content: [{ type: 'image', text: JSON.stringify(sc) }], structuredContent: sc }, { content: [{ type: 'text', text: JSON.stringify({ ...sc, data: 2 }) }], structuredContent: sc },
@@ -88,12 +92,12 @@ test('invoke: допустимые ветви ToolResult проходят (ус�
     wrap({ operation: 'X', data: 1, mcp: { dataState: 'absent' } }), wrap({ operation: 'X', mcp: {} }), wrap({ operation: 'X', data: 1, mcp: {} }, true), wrap({ operation: 'X', data: 1, mcp: { outcome: 'rejected' } }),
     wrap({ operation: 'X', data: 1, mcp: { outcome: 'success' } }, true), wrap({ error: 5 }, true), wrap({ error: { code: 'busy' } }, true), wrap({ error: { code: 1, phase: 'p', outcome: null, closeState: 'c', message: 'm' } }, true),
   ];
-  for (const [index, result] of bad.entries()) await assert.rejects(toRpcTool(OP(), async () => result).invoke({}, FRAME), TypeError, `№${index}`);
+  for (const [index, result] of bad.entries()) await assert.rejects(toRpcTool(OP(), async () => result as ToolResult).invoke({}, FRAME), TypeError, `№${index}`);
 });
 
 // ───────── FrameContext ─────────
-const hand = (result, id) => Buffer.byteLength(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${JSON.stringify(result)}}`.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8') + 1;
-const result = (text, data = text) => ({ content: [{ type: 'text', text: JSON.stringify({ operation: 'X', data, mcp: {} }) }], structuredContent: { operation: 'X', data, mcp: {} } });
+const hand = (result: unknown, id: unknown) => Buffer.byteLength(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${JSON.stringify(result)}}`.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'), 'utf8') + 1;
+const result = (text: string, data: Json = text): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify({ operation: 'X', data, mcp: {} }) }], structuredContent: { operation: 'X', data, mcp: {} } });
 
 test('сериализатор кадра совпадает с canonical.ts на строках с U+2028/U+2029, суррогатами и управляющими символами', () => {
   for (const value of [{ a: 'x\u2028y\u2029z' }, { a: '😀\u0000\u001f"\\' }, [1, 'я'], { jsonrpc: '2.0', id: '\u2028', result: { content: [{ type: 'text', text: 'a\u2029' }] } }]) assert.equal(serializeFrameLine(value), serializeLine(value));
@@ -103,13 +107,13 @@ test('сериализатор кадра совпадает с canonical.ts н�
 test('FrameContext: measure — байты кадра с текущим id и LF по обеим копиям данных; U+2028/2029 — по шесть байт; UTF-8 считается в байтах; fits выводится из measure', () => {
   for (const id of [1, 99999999, 'abc', 'я😀', '\u2028', '"q"']) {
     const frame = createRpcFrame({ maxBytes: 100_000, id });
-    for (const r of [result('x'), result('абв😀 \u2028\u2029'), result('😀'.repeat(500)), { content: [{ type: 'text', text: '{}' }], structuredContent: {} }]) {
+    for (const r of [result('x'), result('абв😀 \u2028\u2029'), result('😀'.repeat(500)), { content: [{ type: 'text', text: '{}' }], structuredContent: {} }] as ToolResult[]) {   // `as`: последний образец нарочно без `operation`/`mcp`
       assert.deepEqual(frame.measure(r), { actual: hand(r, id), max: 100_000 }, `${JSON.stringify(id)}`);
     }
   }
   const frame = createRpcFrame({ maxBytes: 1000, id: 5 });
-  const fill = (n) => result('x'.repeat(n));
-  const biggest = (id, max) => { let n = 0; while (hand(fill(n + 1), id) <= max) n++; return n; };   // каждый символ входит в ОБЕ копии данных (+2 байта)
+  const fill = (n: number) => result('x'.repeat(n));
+  const biggest = (id: unknown, max: number) => { let n = 0; while (hand(fill(n + 1), id) <= max) n++; return n; };   // каждый символ входит в ОБЕ копии данных (+2 байта)
   const n = biggest(5, 1000);
   assert.ok(hand(fill(n), 5) <= 1000 && hand(fill(n + 1), 5) > 1000);
   assert.equal(frame.fits(fill(n)), true, 'наибольший помещающийся кадр');
@@ -123,8 +127,8 @@ test('FrameContext: fitsWorstCase — id из 128 экранируемых си�
   const frame = createRpcFrame({ maxBytes: 2000, id: 7 });
   const worst = '\u0001'.repeat(128);
   assert.equal(Buffer.byteLength(JSON.stringify(worst)), 770);
-  const fill = (n) => result('x'.repeat(n));
-  const biggest = (id) => { let n = 0; while (hand(fill(n + 1), id) <= 2000) n++; return n; };
+  const fill = (n: number) => result('x'.repeat(n));
+  const biggest = (id: unknown) => { let n = 0; while (hand(fill(n + 1), id) <= 2000) n++; return n; };
   const nWorst = biggest(worst), nShort = biggest(7);
   assert.ok(nWorst < nShort, 'worst-case id уменьшает страницу');
   assert.equal(frame.fitsWorstCase(fill(nWorst)), true);
@@ -140,25 +144,29 @@ test('FrameContext: fitsWorstCase — id из 128 экранируемых си�
 
 test('createRpcFrame: недопустимые параметры — TypeError (id не безопасное целое/слишком длинный, предел не положительный)', () => {
   for (const bad of [{ maxBytes: 0, id: 1 }, { maxBytes: -1, id: 1 }, { maxBytes: 1.5, id: 1 }, { maxBytes: 10, id: 1.5 }, { maxBytes: 10, id: 2 ** 53 }, { maxBytes: 10, id: null }, { maxBytes: 10, id: {} },
-    { maxBytes: 10, id: 'x'.repeat(129) }, { maxBytes: 10, id: 'x', maxIdLength: 0 }, { maxBytes: 10, id: 'x', maxIdLength: 129 }, { maxBytes: 10, id: 'x'.repeat(129), maxIdLength: 200 }, { maxBytes: undefined, id: 1 }]) assert.throws(() => createRpcFrame(bad), TypeError, JSON.stringify(bad));
+    { maxBytes: 10, id: 'x'.repeat(129) }, { maxBytes: 10, id: 'x', maxIdLength: 0 }, { maxBytes: 10, id: 'x', maxIdLength: 129 }, { maxBytes: 10, id: 'x'.repeat(129), maxIdLength: 200 }, { maxBytes: undefined, id: 1 }]) assert.throws(() => createRpcFrame(bad as Parameters<typeof createRpcFrame>[0]), TypeError, JSON.stringify(bad));   // `as`: параметры нарочно недопустимы
   assert.doesNotThrow(() => createRpcFrame({ maxBytes: 10, id: 'x'.repeat(128) }));
 });
 
 // ───────── листинг (настоящий — makeToolListing в src/rpc.ts; отдельного дубля листинга в ядре нет, проверки идут на настоящем сервере) ─────────
-const tools = (count, descriptionBytes = 900) => Array.from({ length: count }, (_, i) => ({
+const tools = (count: number, descriptionBytes = 900) => Array.from({ length: count }, (_, i): Definition => ({
   name: `Tool${String(i).padStart(3, '0')}`, title: `Инструмент ${i} (Tool${i})`, description: `${'описание \u2028 и \u2029 😀 '.repeat(Math.ceil(descriptionBytes / 30))}`.slice(0, descriptionBytes),
   inputSchema: { type: 'object', properties: { sessionRef: { type: 'string' } }, additionalProperties: false }, outputSchema: { type: 'object', oneOf: [{ type: 'object' }] },
   annotations: { title: `Инструмент ${i}`, readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true },
 }));
-const names = (list) => list.map((tool) => tool.name);
+const names = (list: readonly { name: string }[]) => list.map((tool) => tool.name);
+type Definition = { name: string; title: string; description: string; inputSchema: { type: 'object'; properties: { sessionRef: { type: 'string' } }; additionalProperties: boolean }; outputSchema: { type: string; oneOf: { type: string }[] }; annotations: { title: string; readOnlyHint: boolean; idempotentHint: boolean; destructiveHint: boolean; openWorldHint: boolean } };
+type ListPage = { readonly tools: Definition[]; readonly nextCursor?: string };
+type Listed = { readonly error: { readonly code: number; readonly message: string }; readonly result?: never } | { readonly result: ListPage; readonly error?: never };
+type Listing = (params: unknown, id: unknown) => Promise<Listed>;
 const CURSOR36 = '0'.repeat(36);    // токен настоящего листинга — UUID (36 символов): ожидаемые размеры считаются по нему
 /** Листинг настоящего сервера с пределом кадра `maxBytes`: `list(params, id)` → `{result}` либо `{error:{code,message}}` протокола. */
-function serverListing(definitions, maxBytes) {
+function serverListing(definitions: Definition[], maxBytes: number): Listing {
   const registry = definitions.map((d) => ({ ...d, handler: () => ({}) }));
   const server = createServer({ registry, policy: { enabled: names(definitions) }, ctx: {}, identity: { name: 's', title: 't', version: '1', instructions: 'i' }, logger: () => {}, profile: { maxFrameBytes: maxBytes, preflightToolList: false } });
-  const send = async (message) => { const line = await server.handleLine(Buffer.from(JSON.stringify(message))); return line === null ? null : JSON.parse(line); };
-  let ready = null;
-  return async (params, id) => {
+  const send = async (message: unknown) => { const line = await server.handleLine(Buffer.from(JSON.stringify(message))); return line === null ? null : JSON.parse(line); };
+  let ready: Promise<unknown> | null = null;
+  return async (params: unknown, id: unknown): Promise<Listed> => {
     // ответ initialize при малом пределе может не поместиться — состояние сервера от этого не зависит
     ready ??= send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } } })
       .then(() => send({ jsonrpc: '2.0', method: 'notifications/initialized' }));
@@ -167,7 +175,7 @@ function serverListing(definitions, maxBytes) {
     return answer.error ? { error: answer.error } : { result: answer.result };
   };
 }
-async function pages(listing, id) {
+async function pages(listing: Listing, id: unknown): Promise<ListPage[]> {
   const out = [];
   let cursor;
   for (let guard = 0; guard < 200; guard++) {
@@ -179,21 +187,21 @@ async function pages(listing, id) {
   }
   return assert.fail('слишком много страниц');
 }
-const publicOf = (d) => ({ name: d.name, title: d.title, description: d.description, inputSchema: d.inputSchema, outputSchema: d.outputSchema, annotations: d.annotations });
+const publicOf = (d: Definition) => ({ name: d.name, title: d.title, description: d.description, inputSchema: d.inputSchema, outputSchema: d.outputSchema, annotations: d.annotations });
 
 test('листинг: каждая страница ≤ предела по фактическому кадру и максимальна (следующее определение не поместилось бы); порядок сохранён; последняя без курсора; пустых нет; id любой формы', async () => {
   const definitions = tools(60, 600);
-  for (const [maxBytes, id] of [[4096, 1], [10_000, 'abc'], [10_000, '\u0001'.repeat(128)], [25_000, 9007199254740991], [10_000, 'я😀'], [10_000, '\u2028\u0001'.repeat(30)]]) {
+  for (const [maxBytes, id] of [[4096, 1], [10_000, 'abc'], [10_000, '\u0001'.repeat(128)], [25_000, 9007199254740991], [10_000, 'я😀'], [10_000, '\u2028\u0001'.repeat(30)]] satisfies [number, number | string][]) {
     const out = await pages(serverListing(definitions, maxBytes), id);
     assert.ok(out.length >= 2, 'несколько страниц');
     assert.deepEqual(out.flatMap((page) => names(page.tools)), names(definitions), 'все определения, порядок выдачи');
     assert.deepEqual(out.flatMap((page) => page.tools), definitions.map(publicOf), 'определения публикуются без искажений');
     assert.ok(out.every((page) => page.tools.length > 0));
-    assert.ok(out.slice(0, -1).every((page) => typeof page.nextCursor === 'string') && out.at(-1).nextCursor === undefined);
+    assert.ok(out.slice(0, -1).every((page) => typeof page.nextCursor === 'string') && (out.at(-1) as ListPage).nextCursor === undefined);
     for (const [i, page] of out.entries()) {
       assert.ok(hand(page, id) <= maxBytes, `страница ${i} в пределе`);
       if (i < out.length - 1) {
-        const next = out[i + 1].tools[0];
+        const next = (out[i + 1] as ListPage).tools[0];   // `as`: не последняя страница
         assert.ok(hand({ ...page, tools: [...page.tools, next] }, id) > maxBytes, `страница ${i} максимальна`);
       }
     }
@@ -203,9 +211,9 @@ test('листинг: каждая страница ≤ предела по фа
 test('листинг: курсор повторяем (повтор не сдвигает); неверный курсор — ошибка ПРОТОКОЛА; одно определение больше предела — Response too large; курсор чужого экземпляра не принимается', async () => {
   const definitions = tools(40, 600);
   const listing = serverListing(definitions, 8000);
-  const first = (await listing(undefined, 1)).result;
+  const first = (await listing(undefined, 1)).result as ListPage;   // `as`: успешный листинг несёт `result`
   assert.ok(first.nextCursor);
-  const again = (await listing({ cursor: first.nextCursor }, 2)).result;
+  const again = (await listing({ cursor: first.nextCursor }, 2)).result as ListPage;
   assert.deepEqual((await listing({ cursor: first.nextCursor }, 2)).result, again, 'повтор курсора даёт ту же страницу');
   assert.deepEqual((await listing(undefined, 1)).result, first, 'первая страница стабильна');
   assert.notDeepEqual(names(again.tools), names(first.tools));
@@ -251,15 +259,16 @@ test('листинг: побайтная точность границы — п�
 
 // ───────── точные числа, глубина без зависимости от пробела, единые проверки обеих форм ─────────
 const BIG = createRpcFrame({ maxBytes: 4 * 1024 * 1024, id: 1 });
-const outcome = async (result, frame = BIG) => { try { await toRpcTool(OP(), async () => result).invoke({}, frame); return 'ok'; } catch (error) { if (error instanceof TypeError) return 'rejected'; throw error; } };
-const withData = (token, data) => ({ content: [{ type: 'text', text: `{"operation":"X","data":${token},"mcp":{}}` }], structuredContent: { operation: 'X', data, mcp: {} } });
+// `as`: результат и кадр нарочно произвольные — их проверяет `invoke`
+const outcome = async (result: unknown, frame: unknown = BIG) => { try { await toRpcTool(OP(), async () => result as ToolResult).invoke({}, frame as FrameContext); return 'ok'; } catch (error) { if (error instanceof TypeError) return 'rejected'; throw error; } };
+const withData = (token: string, data: unknown) => ({ content: [{ type: 'text', text: `{"operation":"X","data":${token},"mcp":{}}` }], structuredContent: { operation: 'X', data, mcp: {} } });
 
 test('числа сравниваются ТОЧНО, без округления: эквивалентные записи принимаются; округляемые к другому значению, дробь, ноль из экспоненты и порядок вне предела — нет', async () => {
   const equal = [['1', 1], ['1.0', 1], ['1.000e0', 1], ['1e0', 1], ['10e-1', 1], ['0.1e1', 1], ['100', 100], ['1E2', 100], ['1e+2', 100], ['-0', 0], ['0.0', 0], ['0e5', 0], ['-0.0e-3', 0], ['1.5e3', 1500], ['15e2', 1500],
-    ['0.30000000000000004', 0.1 + 0.2], ['9007199254740992', 9007199254740992], ['1000000000000000000000', 1e21], ['1e21', 1e21], ['1.5e-7', 1.5e-7], ['0.00000015', 1.5e-7], ['-12.50', -12.5], ['5e-324', 5e-324], ['1.7976931348623157e308', Number.MAX_VALUE]];
+    ['0.30000000000000004', 0.1 + 0.2], ['9007199254740992', 9007199254740992], ['1000000000000000000000', 1e21], ['1e21', 1e21], ['1.5e-7', 1.5e-7], ['0.00000015', 1.5e-7], ['-12.50', -12.5], ['5e-324', 5e-324], ['1.7976931348623157e308', Number.MAX_VALUE]] satisfies [string, number][];
   for (const [token, value] of equal) assert.equal(await outcome(withData(token, value)), 'ok', `${token} == ${value}`);
   const different = [['1.00000000000000001', 1], ['1e-400', 0], ['9007199254740993', 9007199254740992], ['0.1', 0.1 + 0.2], ['1.0000000000000002', 1], ['-1', 1], ['1', -1], ['1e1', 1], ['10', 1], ['1', 10], ['0.5', 0], ['1', 0], ['0', 1e-300],
-    ['1e-324', 0], ['0.30000000000000004', 0.3], ['5e-324', 0], ['1.7976931348623158e308', Number.MAX_VALUE], ['123456789012345678', 123456789012345680], ['2', 2.0000000000000004]];
+    ['1e-324', 0], ['0.30000000000000004', 0.3], ['5e-324', 0], ['1.7976931348623158e308', Number.MAX_VALUE], ['123456789012345678', 123456789012345680], ['2', 2.0000000000000004]] satisfies [string, number][];
   for (const [token, value] of different) assert.equal(await outcome(withData(token, value)), 'rejected', `${token} != ${value}`);
   // чрезмерные токен и порядок — отказ без разворачивания в строку нулей
   const started = performance.now();
@@ -276,12 +285,12 @@ test('числа сравниваются ТОЧНО, без округлени�
 });
 
 /** Дерево anyType: объект + массив children — два уровня JSON на узел; листовое значение `leaf`. Компактная и форматированная записи строятся вручную (без рекурсии JSON.stringify). */
-function anyTree(depth, leaf = '{"x":1}', leafValue = { x: 1 }) {
+function anyTree(depth: number, leaf = '{"x":1}', leafValue: unknown = { x: 1 }) {
   const open = '{"name":{"uri":"u","local":"n"},"attributes":[],"children":[', close = ']}';
   let node = leafValue;
   for (let i = 0; i < depth; i++) node = { name: { uri: 'u', local: 'n' }, attributes: [], children: [node] };
   const compactTree = open.repeat(depth) + leaf + close.repeat(depth);
-  const wrap = (tree) => `{"operation":"X","data":${tree},"mcp":{}}`;
+  const wrap = (tree: string) => `{"operation":"X","data":${tree},"mcp":{}}`;
   const forms = { compact: wrap(compactTree), oneSpace: wrap(compactTree.replaceAll(':', ': ').replaceAll(',', ', ')), pretty: wrap(compactTree.replaceAll(',', ',\n  ').replaceAll('[', '[\n ').replaceAll(']', '\n]')), outer: ` ${wrap(compactTree)}\n` };
   return { sc: { operation: 'X', data: node, mcp: {} }, forms };
 }
@@ -293,7 +302,7 @@ test('глубина не зависит от пробела: обе запис�
   }
   // парный отказ: тот же дефект в листе отвергается в обеих формах одинаково — повтор ключа, другое значение, одиночный суррогат
   for (const depth of [10, 33, 34, 1000]) {
-    for (const [leafText, leafValue] of [['{"x":1,"x":1}', { x: 1 }], ['{"x":2}', { x: 1 }], ['{"x":1.00000000000000001}', { x: 1 }], ['{"x":"\\ud800"}', { x: '\ud800' }], ['{"x":1}', { x: '\ud800' }]]) {
+    for (const [leafText, leafValue] of [['{"x":1,"x":1}', { x: 1 }], ['{"x":2}', { x: 1 }], ['{"x":1.00000000000000001}', { x: 1 }], ['{"x":"\\ud800"}', { x: '\ud800' }], ['{"x":1}', { x: '\ud800' }]] satisfies [string, unknown][]) {
       const { sc, forms } = anyTree(depth, leafText, leafValue);
       for (const [name, text] of Object.entries(forms)) assert.equal(await outcome({ content: [{ type: 'text', text }], structuredContent: sc }), 'rejected', `глубина ${depth}, форма ${name}, лист ${leafText}`);
     }
@@ -338,9 +347,9 @@ test('единые проверки канонической и форматир
 });
 
 // ───────── предел кадра в БАЙТАХ, бюджет до помещения детей в стек, только обычные JSON-значения ─────────
-const bytesOf = (text) => Buffer.byteLength(text, 'utf8');
+const bytesOf = (text: string) => Buffer.byteLength(text, 'utf8');
 /** Данные из `filler`-символов ровно подобранной длины, чтобы ВЕСЬ текст имел заданное число байт (двухбайтные 'я' + ASCII для чётности). */
-function textWithBytes(total, shape, unit = 'я') {
+function textWithBytes(total: number, shape: (data: string) => string, unit = 'я') {
   const unitBytes = bytesOf(unit);
   for (let ascii = 0; ascii < unitBytes; ascii++) {
     const probe = shape('');
@@ -349,14 +358,14 @@ function textWithBytes(total, shape, unit = 'я') {
   }
   return assert.fail('не удалось подобрать длину');
 }
-const compactShape = (data) => `{"operation":"X","data":${JSON.stringify(data)},"mcp":{}}`;
-const spacedShape = (data) => `{ "operation": "X",\n  "data": ${JSON.stringify(data)},\n  "mcp": {} }`;
+const compactShape = (data: string) => `{"operation":"X","data":${JSON.stringify(data)},"mcp":{}}`;
+const spacedShape = (data: string) => `{ "operation": "X",\n  "data": ${JSON.stringify(data)},\n  "mcp": {} }`;
 
 test('предел кадра в БАЙТАХ: на границе 4096/4097 байт с не-ASCII (2- и 4-байтовые символы) обе формы — каноническая и с пробелами — принимаются на 4096 и отвергаются на 4097, хотя символов заметно меньше', async () => {
   const frame = createRpcFrame({ maxBytes: 4096, id: 1 });
   for (const unit of ['я', '😀', 'я😀']) {
-    for (const [name, shape] of [['каноническая', compactShape], ['с пробелами', spacedShape]]) {
-      for (const [bytes, verdict] of [[4096, 'ok'], [4097, 'rejected'], [4098, 'rejected'], [4095, 'ok']]) {
+    for (const [name, shape] of [['каноническая', compactShape], ['с пробелами', spacedShape]] satisfies [string, (data: string) => string][]) {
+      for (const [bytes, verdict] of [[4096, 'ok'], [4097, 'rejected'], [4098, 'rejected'], [4095, 'ok']] satisfies [number, string][]) {
         const { text, data } = textWithBytes(bytes, shape, unit);
         assert.ok(text.length < bytes - 500, `символов (${text.length}) заметно меньше байт (${bytes})`);
         assert.equal(await outcome({ content: [{ type: 'text', text }], structuredContent: { operation: 'X', data, mcp: {} } }, frame), verdict, `${name}/${unit}/${bytes} Б`);
@@ -388,7 +397,7 @@ test('бюджет — до помещения детей в стек: масс�
 });
 
 test('только обычные JSON-значения: Date, Map, Set, классы, типизированные массивы, объекты и массивы с toJSON, аксессоры, унаследованные перечислимые — отказ ОДИНАКОВО в канонической и форматированной записи; обычные объекты (в т.ч. без прототипа) — принимаются', async () => {
-  class Point { constructor() { this.x = 1; } }
+  class Point { declare x: number; constructor() { this.x = 1; } }
   const withHook = { a: 1, toJSON() { return { a: 1 }; } };
   const hookedArray = Object.assign([1, 2], { toJSON() { return [1, 2]; } });
   const accessor = Object.defineProperty({}, 'v', { enumerable: true, get() { return 1; } });
@@ -412,8 +421,8 @@ test('только обычные JSON-значения: Date, Map, Set, кла�
 });
 
 // ───────── бюджет без двойной оплаты и UTF-8, дескрипторы без вызова геттеров ─────────
-const nestedArrays = (depth) => { let node = [0]; for (let i = 1; i < depth; i++) node = [node]; return node; };
-const arrayForms = (depth) => {
+const nestedArrays = (depth: number) => { let node: unknown = [0]; for (let i = 1; i < depth; i++) node = [node]; return node; };
+const arrayForms = (depth: number) => {
   const compact = `{"operation":"X","data":${'['.repeat(depth)}0${']'.repeat(depth)},"mcp":{}}`;
   const spaced = `{ "operation": "X", "data": ${'[ '.repeat(depth)}0${' ]'.repeat(depth)}, "mcp": {} }`;
   return { sc: { operation: 'X', data: nestedArrays(depth), mcp: {} }, forms: { compact, spaced, tab: compact.replaceAll('[', '[\n\t').replaceAll(']', '\n]') } };
@@ -436,9 +445,9 @@ test('бюджет без двойной оплаты: [[[0]]] и глубины
 
 test('нижняя граница бюджета не превышает фактический размер компактной записи ни для каких значений (псевдослучайные структуры, юникод, числа, пустые контейнеры); точное значение принимается, на байт меньше с рядом значений — нет', () => {
   let seed = 12345;
-  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
   const strings = ['', 'a', 'я', '😀', 'ab\ncd', 'q"uote', 'back\\slash', '\u0000\u001f', 'длинная строка с юникодом ✓', '😀'.repeat(5)];
-  const make = (depth) => {
+  const make = (depth: number): unknown => {
     const kind = rnd(depth > 5 ? 6 : 9);
     if (kind === 0) return null;
     if (kind === 1) return rnd(2) === 0;
@@ -469,8 +478,8 @@ test('нижняя граница бюджета не превышает фак�
 /** Счётчик вызовов: геттеры и хуки увеличивают `calls`; сбрасывается ПОСЛЕ построения текста (JSON.stringify теста сам вызывает геттеры). */
 function probes() {
   const calls = { n: 0 };
-  const getter = (value) => function probe() { calls.n++; return value; };
-  const hidden = (target, key, descriptor) => Object.defineProperty(target, key, descriptor);
+  const getter = (value: unknown) => function probe() { calls.n++; return value; };
+  const hidden = <T extends object>(target: T, key: PropertyKey, descriptor: PropertyDescriptor): T => Object.defineProperty(target, key, descriptor);
   return { calls, getter, hidden };
 }
 
@@ -537,7 +546,7 @@ test('бюджет до обхода сохранён вместе с дескр
         created.push(createRpcFrame({ maxBytes: 4096, ...spec }));
       }
       assert.equal(hookCalls, 0, `createRpcFrame не обращается к унаследованному toJSON (${proto === Array.prototype ? 'Array' : 'Object'}.prototype)`);
-      for (const frame of created) assert.equal(Number.isInteger(frameSlack(frame)) && frameSlack(frame) >= 0 && frameSlack(frame) < 770, true);
+      for (const frame of created) assert.equal(Number.isInteger(frameSlack(frame)) && (frameSlack(frame) as number) >= 0 && (frameSlack(frame) as number) < 770, true);   // `as`: число подтверждено первым операндом
       assert.equal(hookCalls, 0, 'подсказка запаса не сериализует объекты');
       const data = proto === Array.prototype ? [1] : { a: 1 };
       const sc = { operation: 'X', data, mcp: {} };
@@ -549,7 +558,7 @@ test('бюджет до обхода сохранён вместе с дескр
       hookCalls = 0;
       assert.equal(realAfter.measure(LIMIT_PROBE).max, 4096);
       assert.equal(hookCalls, 0, 'measure(LIMIT_PROBE) не сериализует объекты');
-    } finally { delete proto.toJSON; }
+    } finally { delete (proto as { toJSON?: unknown }).toJSON; }
   }
   // размер пустого результата без сериализации равен независимому подсчёту по обычному сериализатору
   for (const id of [1, 123456, 'abc', 'я😀', '\u2028x', '"q"', '\u0001'.repeat(128)]) {

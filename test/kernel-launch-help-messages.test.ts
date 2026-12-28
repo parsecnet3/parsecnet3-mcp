@@ -26,7 +26,7 @@ test('proto_codes: коды-имена свойств прототипа — ф�
   assert.equal(describeRefusal(undefined), UNKNOWN_TEXT);
   // контроль: известные коды по-прежнему называются
   assert.match(describeRefusal({ code: 'pin_required', flag: 'expect-selection' }), /^Ошибка запуска \[pin_required\]: ключ expect-selection: /);
-  assert.ok(LAUNCH_REFUSAL_CODES.every((code) => !describeRefusal({ code }).startsWith('Ошибка запуска [launch_refused]') || code === 'launch_refused'), 'словарь причин покрывает все коды отказов');
+  assert.ok(LAUNCH_REFUSAL_CODES.every((code: string) => !describeRefusal({ code }).startsWith('Ошибка запуска [launch_refused]') || code === 'launch_refused'), 'словарь причин покрывает все коды отказов');
 });
 
 test('pin_mismatch_hint: причины смены пина названы, «контракт» не упоминается', () => {

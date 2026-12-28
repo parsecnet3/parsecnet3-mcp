@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import type { Json, RecordType, RegistryEntry, SoapVersion } from '../contracts/kernel.d.mts';
 import { REGISTRY } from '../src/registry.ts';
 import { encodeSoap } from '../src/kernel/soap.ts';
 import { compileTypes } from '../src/kernel/types.ts';
@@ -16,8 +17,8 @@ const names = REGISTRY.map((entry) => entry.name);
 const table = compileTypes(WSDL_TYPES);
 const BUDGET = { maxRequestBytes: 4 * 1024 * 1024, maxResponseBytes: 8 * 1024 * 1024, xml: { maxDepth: 64, maxNodes: 100000 } };
 
-function resolvedFields(request, typedInput) {
-  return request.fields.filter((field) => Object.hasOwn(typedInput, field.name.local)).map((field) => ({ field, value: typedInput[field.name.local] }));
+function resolvedFields(request: RecordType, typedInput: Readonly<Record<string, Json>>) {
+  return request.fields.filter((field) => Object.hasOwn(typedInput, field.name.local)).map((field) => ({ field, value: typedInput[field.name.local] as Json }));   // `as`: поле отфильтровано по `Object.hasOwn` выше
 }
 
 test('фикстура golden содержит все 156 операций реестра, у каждой — lexicalPairs, typedInput и обе буквальные формы тела', () => {
@@ -34,7 +35,7 @@ test('encodeSoap(typedInput) побайтно равен независимо п
   for (const entry of REGISTRY) {
     const request = table.bind(wrapperDecl(entry.name));
     const fields = resolvedFields(request, operations[entry.name].typedInput);
-    for (const version of ['1.1', '1.2']) {
+    for (const version of ['1.1', '1.2'] satisfies SoapVersion[]) {
       const binding = { version, action: entry.wsdl.actions[version], requestQName: q(entry.name), responseQName: q(`${entry.name}Response`) };
       const result = encodeSoap(binding, fields, BUDGET);
       const expected = Buffer.from(operations[entry.name].bodies[version], 'utf8');
@@ -63,7 +64,7 @@ test('заголовки запроса: 1.1 — text/xml и SOAPAction в ка�
 
 test('четыре void-запроса без полей и операции без параметров кодируются пустым методом', () => {
   for (const name of ['GetVersion', 'GetDomains']) {
-    const entry = REGISTRY.find((item) => item.name === name);
+    const entry = REGISTRY.find((item) => item.name === name) as RegistryEntry;   // `as`: имена взяты из реестра
     const result = encodeSoap({ version: '1.1', action: entry.wsdl.actions['1.1'], requestQName: q(name), responseQName: q(`${name}Response`) }, [], BUDGET);
     assert.equal(Buffer.from(result.body).toString('utf8'), operations[name].bodies['1.1']);
   }

@@ -3,29 +3,35 @@
 // Ожидаемые конверты строятся независимым построителем test/helpers/expected-xml.ts и вручную (реальный encodeSoap живёт в soap.ts).
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import type { ClientRequest } from 'node:http';
 import test from 'node:test';
+import type { Request, SoapVersion, TransportConfig, TransportDoubles } from '../contracts/kernel.d.mts';
+import type { TransportFailure } from '../src/kernel/errors.ts';
 import { createTransport } from '../src/kernel/transport.ts';
 import { ENVELOPE_NS, NS, request as soapRequest } from './helpers/expected-xml.ts';
 
-const BUDGETS = { 'max-soap-request': 1024 * 1024, 'max-soap-response': 1024 * 1024, 'timeout-ms': [1, 1, 1] };
-const config = (soap) => ({ endpoint: 'http://127.0.0.1:9/S.asmx', soap, 'allow-insecure-http': true, 'allow-remote-http': false, budgets: BUDGETS });
-const bytes = (text) => new Uint8Array(Buffer.from(text, 'utf8'));
+type HttpRequestDouble = NonNullable<TransportDoubles['httpRequest']>;
+
+const BUDGETS: TransportConfig['budgets'] = { 'max-soap-request': 1024 * 1024, 'max-soap-response': 1024 * 1024, 'timeout-ms': [1, 1, 1] };
+const config = (soap: SoapVersion): TransportConfig => ({ endpoint: 'http://127.0.0.1:9/S.asmx', soap, 'allow-insecure-http': true, 'allow-remote-http': false, budgets: BUDGETS });
+const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'utf8'));
 const NS11 = ENVELOPE_NS['1.1'], NS12 = ENVELOPE_NS['1.2'];
 const CT11 = 'text/xml; charset=utf-8';
 const CT12 = `application/soap+xml; charset=utf-8; action="${NS}/M"`;
 
 /** Попытка отправки: сколько раз вызван httpRequest и чем кончился вызов (ошибка транспорта либо таймаут после установки двойника). */
-async function attempt(soap, request) {
+async function attempt(soap: SoapVersion, request: Request) {
   let sent = 0;
-  const fake = () => { sent++; return Object.assign(new EventEmitter(), { end() {}, destroy() {} }); };
+  const fake = () => { sent++; return Object.assign(new EventEmitter(), { end() {}, destroy() {} }) as ClientRequest; };   // `as`: двойник реализует только `end`/`destroy` и события клиентского запроса
   // Часы транспорта зафиксированы: остаток срока всегда 30 мс независимо от пауз процесса (сборка мусора, нагрузка раннера).
   // Раньше срок считался от реального performance.now(), и пауза дольше 30 мс до проверки срока давала «не отправлено» (0 вместо 1) на загруженном Windows.
   const post = createTransport(config(soap), { httpRequest: fake, now: () => 0 });
-  try { await post(request, { phase: 'method', deadlineMs: 30 }); return { sent, error: null }; } catch (error) { return { sent, error }; }
+  try { await post(request, { phase: 'method', deadlineMs: 30 }); return { sent, error: null }; } catch (error) { return { sent, error } as { sent: number; error: TransportFailure }; }   // `as`: перехвачена ошибка транспорта; её поля читают проверки
 }
-const req11 = (body, contentType = CT11, soapAction = `"${NS}/M"`) => ({ version: '1.1', contentType, soapAction, body: bytes(body) });
-const req12 = (body, contentType = CT12) => ({ version: '1.2', contentType, soapAction: null, body: bytes(body) });
-const env = (ns, { prefix = 's', quote = '"', inner = '<M xmlns="x"/>' } = {}) => `<${prefix}:Envelope xmlns:${prefix}=${quote}${ns}${quote}><${prefix}:Body>${inner}</${prefix}:Body></${prefix}:Envelope>`;
+// `as Request`: тест намеренно передаёт SOAPAction вне контракта (`null`) при версии 1.1
+const req11 = (body: string, contentType = CT11, soapAction: string | null = `"${NS}/M"`) => ({ version: '1.1', contentType, soapAction, body: bytes(body) } as Request);
+const req12 = (body: string, contentType = CT12): Request => ({ version: '1.2', contentType, soapAction: null, body: bytes(body) });
+const env = (ns: string, { prefix = 's', quote = '"', inner = '<M xmlns="x"/>' }: { prefix?: string; quote?: string; inner?: string } = {}) => `<${prefix}:Envelope xmlns:${prefix}=${quote}${ns}${quote}><${prefix}:Body>${inner}</${prefix}:Body></${prefix}:Envelope>`;
 
 test('допустимые формы XML принимаются (ровно один вызов отправки): независимый построитель обеих версий, префиксы, одинарные кавычки, объявление, BOM, комментарии, пробелы, объявление по умолчанию, порядок атрибутов', async () => {
   const accepted11 = [soapRequest({ version: '1.1', method: 'M' }), soapRequest({ version: '1.1', method: 'M', prefix: 'soap' }), env(NS11, { quote: "'" }), env(NS11, { prefix: 'SOAP-ENV' }), env(NS11, { prefix: 'e.1' }),
@@ -84,15 +90,16 @@ test('Content-Type SOAP 1.1: text/xml с допустимыми параметр
 });
 
 test('Transfer-Encoding ответа: допустимо только chunked-кадрирование; gzip, список, identity и прочее — transport_failed/possibly_sent (двойник ответа)', async () => {
-  const reply = (headers, raw = ['Content-Type', 'text/xml']) => (options, callback) => Object.assign(new EventEmitter(), {
+  const reply = (headers: Record<string, string>, raw = ['Content-Type', 'text/xml']) => (options: unknown, callback: (res: EventEmitter) => void) => Object.assign(new EventEmitter(), {
     end() { queueMicrotask(() => { const res = Object.assign(new EventEmitter(), { statusCode: 200, headers, rawHeaders: raw }); callback(res); queueMicrotask(() => { res.emit('data', Buffer.from('<x/>')); res.emit('end'); res.emit('close'); }); }); },
     destroy() {},
   });
   // Часы транспорта зафиксированы, срок — 30 с по этим часам: ответ двойника приходит микрозадачами и не зависит от пауз раннера.
-  const run = (headers) => createTransport(config('1.1'), { httpRequest: reply(headers), now: () => 0 })(req11(env(NS11)), { phase: 'method', deadlineMs: 30_000 });
+  // `as HttpRequestDouble` ниже: двойник ответа реализует только `end`/`destroy` и события клиентского запроса.
+  const run = (headers: Record<string, string>) => createTransport(config('1.1'), { httpRequest: reply(headers) as HttpRequestDouble, now: () => 0 })(req11(env(NS11)), { phase: 'method', deadlineMs: 30_000 });
   for (const value of ['chunked', 'Chunked', ' chunked ']) assert.equal((await run({ 'transfer-encoding': value })).status, 200, value);
   assert.equal((await run({})).status, 200);
   for (const value of ['gzip', 'gzip, chunked', 'chunked, gzip', 'identity', 'deflate', 'chunked, chunked', '', 'x']) {
-    await assert.rejects(run({ 'transfer-encoding': value }), (error) => error.code === 'transport_failed' && error.delivery === 'possibly_sent', value);
+    await assert.rejects(run({ 'transfer-encoding': value }), (error: TransportFailure) => error.code === 'transport_failed' && error.delivery === 'possibly_sent', value);
   }
 });
