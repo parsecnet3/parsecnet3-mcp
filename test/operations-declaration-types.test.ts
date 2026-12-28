@@ -464,3 +464,70 @@ test('the transition check reads the syntax tree: it refuses every other way of 
     assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'no problem'}`);
   }
 });
+
+// ───────────────── the transitional cast of the registry ─────────────────
+
+/**
+ * While a module of the layer is untyped, `DECLARATIONS` of the index holds the callbacks of the untyped modules (unannotated destructured parameters), which are not the strict
+ * `OperationDeclaration` of the contract, and the typed registry (`src/registry.ts`) binds them. The one place where it is narrowed is the argument of `bindOperation` in the registry, written
+ * `<x> as OperationDeclaration` (erased, no code) with the marker `// transitional: operations` on the line above. The typed modules are held by `satisfies Declaration` and by `IndexConforms`; the
+ * untyped ones are checked by the slice that types them. When the queue of the layer is empty the cast and the marker are forbidden (the types conform and the cast would hide a mistake), as
+ * `OmitEach` is. Returns the problems.
+ */
+const REGISTRY_MARKER = '// transitional: operations';
+function registryCastProblems(registry: string, untyped: number): string[] {
+  const file = parse(registry);
+  const casts: ts.AsExpression[] = [];
+  const markerLines: number[] = [];
+  const seen = new Set<number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isAsExpression(node) && ts.isTypeReferenceNode(node.type) && node.type.typeName.getText(file) === 'OperationDeclaration') casts.push(node);
+    for (const range of ts.getLeadingCommentRanges(registry, node.getFullStart()) ?? []) {
+      if (seen.has(range.pos)) continue;
+      seen.add(range.pos);
+      if (registry.slice(range.pos, range.end).startsWith(REGISTRY_MARKER)) markerLines.push(file.getLineAndCharacterOfPosition(range.end).line);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const problems: string[] = [];
+  if (untyped === 0) {
+    if (casts.length > 0) problems.push('the queue of the layer is empty and the registry still casts to OperationDeclaration');
+    if (registry.includes('transitional: operations')) problems.push('the queue of the layer is empty and the marker of the transition is still in the file');
+    return problems;
+  }
+  if (casts.length !== 1 || casts[0] === undefined) return [`${casts.length} casts to OperationDeclaration instead of one`];
+  const [cast] = casts;
+  if (markerLines.length !== 1) problems.push(`${markerLines.length} markers of the transition (a comment \`${REGISTRY_MARKER}\`) instead of one`);
+  else if (markerLines[0] !== file.getLineAndCharacterOfPosition(cast.getStart(file)).line - 1) problems.push('the marker is not on the line above the cast');
+  if (!ts.isCallExpression(cast.parent) || cast.parent.expression.getText(file) !== 'bindOperation' || cast.parent.arguments[0] !== cast) problems.push('the cast is not the first argument of bindOperation');
+  if (ts.isAsExpression(cast.expression)) problems.push('the cast goes through another cast');
+  return problems;
+}
+
+test('the transitional cast of the registry is in the form the queue of the layer requires, and only in that form', () => {
+  const registry = readFileSync(join(root, 'src', 'registry.ts'), 'utf8');
+  assert.deepEqual(registryCastProblems(registry, [...backlog].filter((entry) => entry.startsWith('src/operations/')).length), []);
+});
+
+test('the transitional cast: the one cast with its marker is accepted while modules are untyped, and every other form is refused (the cast cannot outlive the queue)', () => {
+  const body = (cast: string, marker = `${REGISTRY_MARKER} (why)`, gap = ''): string => `function entry(d: D, w: W) {\n  return {\n    ${marker}\n${gap}    operation: bindOperation(${cast}, w),\n  };\n}\n`;
+  assert.deepEqual(registryCastProblems(body('d as OperationDeclaration'), 3), []);
+  assert.deepEqual(registryCastProblems(body('d', '// the declaration is bound as it is'), 0), []);
+  const refused: Record<string, [string, number, RegExp]> = {
+    'the queue is empty and the cast stays': [body('d as OperationDeclaration'), 0, /still casts/],
+    'the queue is empty and the marker stays without a cast': [body('d'), 0, /marker of the transition is still/],
+    'the queue is empty and the marker is in a string': ["const text = 'transitional: operations';\n", 0, /marker of the transition is still/],
+    'modules are untyped and there is no cast': [body('d'), 3, /0 casts/],
+    'modules are untyped and there are two casts': [`${body('d as OperationDeclaration')}${body('e as OperationDeclaration')}`, 3, /2 casts/],
+    'modules are untyped and the marker is missing': [body('d as OperationDeclaration', '// something else'), 3, /0 markers/],
+    'modules are untyped and the marker is a string, not a comment': [`const text = '${REGISTRY_MARKER}';\n${body('d as OperationDeclaration', '// something else')}`, 3, /0 markers/],
+    'modules are untyped and the marker is not on the line above the cast': [body('d as OperationDeclaration', `${REGISTRY_MARKER} (why)`, '\n'), 3, /not on the line above/],
+    'modules are untyped and the cast is not the argument of bindOperation': [`${REGISTRY_MARKER}\nconst x = d as OperationDeclaration;\n`, 3, /not the first argument of bindOperation/],
+    'modules are untyped and the cast goes through another type': [body('d as unknown as OperationDeclaration'), 3, /through another cast/],
+  };
+  for (const [name, [text, untyped, expected]] of Object.entries(refused)) {
+    const problems = registryCastProblems(text, untyped);
+    assert.ok(problems.some((line) => expected.test(line)), `${name}: ${problems.join(' | ') || 'no problem'}`);
+  }
+});

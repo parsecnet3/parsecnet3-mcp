@@ -5,7 +5,7 @@
 // Допуск занимается до `await` и освобождается в `finally`. Ссылка открытого ресурса публикуется ТОЛЬКО после безопасности, схемы и кадра, иначе — карантин. Ошибка после
 // получения квитанции несёт исход по ней (`executed_unreadable` при положительной квитанции значимой операции). Ни одно исключение наружу не выходит: результат — всегда ToolResult.
 
-import type { CloseState, CloseStateKernel, Executor, ExecutorDeps, FrameContext, Issue, Json, JsonObject, KernelErrorCode, KernelErrorInit, KernelOutcome, KernelPhase, KernelReason, LexicalView, Operation, OmittedKey, PageMeta, ReceiptState, SessionResult, ToolResult, ValidationBudget, Warning, AbsentReceiptBranch, JsonSchema } from '../../contracts/kernel.d.mts';
+import type { CloseState, CloseStateKernel, Executor, ExecutorDeps, FrameContext, Issue, Json, JsonObject, KernelErrorCode, KernelErrorInit, KernelOutcome, KernelPhase, KernelReason, LexicalView, Operation, OmittedKey, PageMeta, ReceiptState, SessionResult, ToolResult, Warning, AbsentReceiptBranch } from '../../contracts/kernel.d.mts';
 import { KernelError, toToolFailure } from './errors.ts';
 import { validateJson } from './schema.ts';
 import { isAbsent, isSignificantOutcome, outcomeBeforeSend as notSent } from './shared.ts';
@@ -38,8 +38,6 @@ type PagedSchema = {
 type Paged = { readonly structuredContent: { readonly mcp: { readonly warnings?: readonly Warning[] } } };
 /** Изменяемое состояние вызова: стадия и, после метода, квитанция и закрытие. */
 type Ctx = { stage: 'pre' | 'run' | 'post' | 'page'; receipt?: ReceiptState; close?: CloseState | undefined };
-/** `validateJson` с четвёртым (необязательным) аргументом — набором «опускаемых null»: так функция работает сейчас (`schema.ts`), контракт её пока не описывает. */
-type Validate = (schema: JsonSchema, value: unknown, budget: ValidationBudget, omittableNullIssues?: WeakSet<Issue>) => readonly Issue[];
 
 const ROOT_ENCODING = Object.freeze({ array: 'items', string: 'utf8', base64: 'base64', record: 'json' });
 const WARNING = Object.freeze({
@@ -72,7 +70,7 @@ export function makeExecutor(deps: ExecutorDeps): Executor {
     // `as`: оболочка страниц читается по полям `oneOf`/`$defs`; форма проверяется условиями ниже (иначе ветка пропускается).
     const schema = op.inputSchema as PagedSchema;
     const omittable = new WeakSet<Issue>();
-    let issues = (validateJson as Validate)(schema, args, validationBudget, omittable);   // `as`: см. Validate
+    let issues = validateJson(schema, args, validationBudget, omittable);
     if (issues.length === 0) return;
     // У оболочки страниц прямую ветвь можно уточнить только без курсора: вторая ветвь заведомо неприменима.
     // В остальных oneOf не угадываем ветвь по её позиции. Уточнение не меняет уже принятое решение об отказе.
@@ -81,7 +79,7 @@ export function makeExecutor(deps: ExecutorDeps): Executor {
         && cursor.required?.includes('mcpCursor') && !Object.hasOwn(args, 'mcpCursor')
         && schema.type === 'object' && Object.keys(schema).every((key) => ['type', 'oneOf', '$defs'].includes(key))
         && issues.length === 1 && issues[0]!.code === 'one_of_none' && issues[0]!.path === '') {   // `!`: длина 1
-      issues = (validateJson as Validate)({ ...schema.oneOf![0]!, ...(schema.$defs === undefined ? {} : { $defs: schema.$defs }) },   // `!`: длина 2
+      issues = validateJson({ ...schema.oneOf![0]!, ...(schema.$defs === undefined ? {} : { $defs: schema.$defs }) },   // `!`: длина 2
         args, validationBudget, omittable);
     }
     const omit = issues.length === 1 && omittable.has(issues[0]!);   // `!`: длина 1
@@ -145,7 +143,7 @@ export function makeExecutor(deps: ExecutorDeps): Executor {
   function verifyFragment(op: Operation, delivered: ToolResult, frame: FrameContext): ToolResult {
     // `as`: у ветви Failure поля `mcp` нет; чтение необязательное.
     if ((delivered.structuredContent as { readonly mcp?: { readonly page?: unknown } }).mcp?.page === undefined) return delivered;
-    if ((validateJson as Validate)(op.outputSchema, delivered.structuredContent, outputBudget).length > 0) throw fail('internal_error', 'deliver', null);
+    if (validateJson(op.outputSchema, delivered.structuredContent, outputBudget).length > 0) throw fail('internal_error', 'deliver', null);
     if (!frame.fits(delivered)) throw fail('frame_limit', 'deliver', null, 'not_attempted', { limit: { name: 'max-frame-bytes', ...frame.measure(delivered) } });
     return delivered;
   }
@@ -195,7 +193,7 @@ export function makeExecutor(deps: ExecutorDeps): Executor {
       if (variant.custom.length > 0) {
         safe([], variant.custom);
       }
-      if ((validateJson as Validate)(op.outputSchema, variant.result.structuredContent, outputBudget).length > 0) throw fail('internal_error', 'deliver', null);
+      if (validateJson(op.outputSchema, variant.result.structuredContent, outputBudget).length > 0) throw fail('internal_error', 'deliver', null);
       return variant.result;
     };
     let built = verified(build());

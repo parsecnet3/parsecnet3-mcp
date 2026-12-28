@@ -5,8 +5,16 @@
 
 const INITIAL_CAPACITY = 16 * 1024;
 
+/** Накопитель: `push` — `false`, если порция не помещается; `total` — принятые байты; `allocations` — число выделений; `result` — накопленное тело. */
+export interface BodyAccumulator {
+  push(chunk: Uint8Array): boolean;
+  readonly total: number;
+  readonly allocations: number;
+  result(): Buffer;
+}
+
 /** `createBodyAccumulator(max)` → `{push(chunk) → boolean, total, allocations, result()}`; `push` возвращает `false` (ничего не копируя), если порция не помещается в остаток до `max`. */
-export function createBodyAccumulator(max, initial = INITIAL_CAPACITY) {
+export function createBodyAccumulator(max: number, initial = INITIAL_CAPACITY): BodyAccumulator {
   if (!Number.isSafeInteger(max) || max <= 0) throw new TypeError('createBodyAccumulator: недопустимый предел');
   let buffer = Buffer.allocUnsafeSlow(Math.min(max, initial));
   let total = 0, allocations = 1;

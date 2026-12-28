@@ -6,10 +6,11 @@
 // Не runtime-авторизация: права оператора назначает администратор ParsecNET; не читает function-risk.json и сеть.
 
 import { createHash } from 'node:crypto';
+import type { Revision, RevisionRow, Risk } from '../../contracts/kernel.d.mts';
 import { SDK_OPERATIONS } from '../v2/inventory.ts';
 
 /** Дельты редакции относительно базовой таблицы меток: имя → новый класс риска. */
-export const RISK_DELTAS = Object.freeze({
+export const RISK_DELTAS: Readonly<Record<string, Risk>> = Object.freeze({
   ActivateVisitorRequest: 'security',
   CloseVisitorRequest: 'security',
   CloseAllActiveVisitorRequests: 'security',
@@ -21,17 +22,18 @@ export const RISK_DELTAS = Object.freeze({
   LicenseRegisterServer: 'security',
 });
 
-const DATA_DELTAS = Object.freeze({
+const DATA_DELTAS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   LicenseRegisterFeatureObject: Object.freeze(['license']),
 });
 
-const rows = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }) => [name, Object.freeze({ domain, risk: RISK_DELTAS[name] ?? risk, data: DATA_DELTAS[name] ?? Object.freeze([data]) })]));
+const rows = new Map(SDK_OPERATIONS.map(({ name, domain, risk, data }): [string, RevisionRow] => [name, Object.freeze({ domain, risk: RISK_DELTAS[name] ?? risk, data: DATA_DELTAS[name] ?? Object.freeze([data]) })]));
 const order = Object.freeze([...rows.keys()]);
-const sha256 = createHash('sha256').update(JSON.stringify(order.map((name) => { const row = rows.get(name); return [name, row.domain, row.risk, [...row.data]]; }))).digest('hex');
+// `!`: имена `order` взяты из ключей `rows`, запись есть.
+const sha256 = createHash('sha256').update(JSON.stringify(order.map((name) => { const row = rows.get(name)!; return [name, row.domain, row.risk, [...row.data]]; }))).digest('hex');
 
-export const REVISION = Object.freeze({
+export const REVISION: Revision = Object.freeze({
   catalog: '2026.09',
   sha256,
-  rowFor(name) { return rows.get(name); },
-  names() { return order; },
+  rowFor(name: string): RevisionRow | undefined { return rows.get(name); },
+  names(): readonly string[] { return order; },
 });

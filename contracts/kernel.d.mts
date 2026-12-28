@@ -290,7 +290,9 @@ export declare const RISK_DELTAS: Readonly<Record<string, Risk>>;
 export declare const REGISTRY: Registry;
 /** Источник допуска набора операторских сеансов (OpenSession, OpenSessionWithInLocale, ContinueSession, CloseSession): атомарное наличие `operation` у всех четырёх. Не выводится из argv; пока `false` — операции S2 блокируются
  *  с причиной `blocked_dependency`. У заглушки без операций — `false`. @module src/registry.ts */
-export declare function l0Accepted(entries?: Registry): boolean;
+export declare function l0Accepted(entries?: readonly L0Entry[]): boolean;
+/** Запись, которую читает `l0Accepted`: имя и наличие `operation` (читается только оно; вид операции не проверяется). `Registry` ей соответствует. */
+export interface L0Entry { readonly name: string; readonly operation?: object | undefined }
 
 // ───────────────────────── §4. XML, SOAP, типы, схемы ─────────────────────────
 
@@ -445,7 +447,8 @@ export interface Admission {
 }
 /** @module src/kernel/limits.ts */
 export declare const BUDGET_SPECS: readonly { [K in BudgetKey]-?: BudgetSpec<K> }[BudgetKey][];
-export declare function resolveBudgets(raw: RawBudgets): Budgets;
+/** Принимает и уже разрешённый набор (`Budgets`: сборка повторно проверяет `KernelConfig.budgets`). */
+export declare function resolveBudgets(raw: RawBudgets | Budgets): Budgets;
 export declare function createAdmission(options: { readonly budgets: Budgets; readonly now: () => number }): Admission;
 
 // ───────────────────────── Ошибки и результаты (§4 `errors.ts`, выход) ─────────────────────────
@@ -500,13 +503,13 @@ export type LaunchRefusalCode =
   | "credentials_required" | "unexpected_credentials" | "endpoint_required" | "invalid_endpoint" | "insecure_http_denied" | "remote_http_denied"
   | "missing_adapter" | "blocked_dependency" | "pin_required" | "pin_mismatch" | "revision_mismatch" | "tls_verification_disabled";
 export declare const LAUNCH_REFUSAL_CODES: readonly LaunchRefusalCode[];
-export type LaunchRefusalHint = "internal_session_allow" | "value_shape";
+export type LaunchRefusalHint = "internal_session_allow" | "value_shape" | "path_shape";
 export declare class LaunchRefusal extends Error {
   constructor(init: { readonly code: LaunchRefusalCode; readonly flag?: string; readonly hint?: LaunchRefusalHint });
   readonly code: LaunchRefusalCode;
   /** Имя известного флага без `--` и без значения. */
   readonly flag?: string;
-  /** Токен варианта фиксированной подсказки (без значений): `internal_session_allow` — только у `unexpected_credentials`; `value_shape` — у `config_invalid_value` по `tls-ca-file` (форма значения ключа, а не содержимое файла). */
+  /** Токен варианта фиксированной подсказки (без значений): `internal_session_allow` — только у `unexpected_credentials`; `value_shape` и `path_shape` — у `config_invalid_value` по `tls-ca-file`: `value_shape` — форма значения ключа, `path_shape` — форма пути к файлу CA (а не содержимое файла). */
   readonly hint?: LaunchRefusalHint;
 }
 /** Ошибка транспорта несёт `delivery` (§6). Исполнитель назначает итоговую фазу и исход ЦЕЛЕВОГО метода даже при падении внутреннего Open/Close.
@@ -564,13 +567,17 @@ export type PublicResult = ToolResult;
 /** @module src/kernel/errors.ts. Сообщения берутся из фиксированного словаря исполнителя. */
 export declare function toToolFailure(error: unknown): Extract<ToolResult, { readonly structuredContent: Failure }>;
 
+/** Сторожевое значение предела кадра: пустой результат (`content: []`), НЕ `ToolResult` (у того ровно один элемент `content`) и не идёт ни в `fits`, ни в `fitsWorstCase`, ни в ответ MCP.
+ *  Единственный экземпляр — `LIMIT_PROBE` (`src/kernel/rpc-tools-frame.ts`); `rpc-tools` вызывает `frame.measure(LIMIT_PROBE)` ПОСЛЕ исполнителя, чтобы узнать `max` без сериализации результата. */
+export interface FrameLimitProbe { readonly content: readonly []; readonly structuredContent: object }
 /** Кадр JSON-RPC: все методы используют ТОТ ЖЕ сериализатор RPC. `measure` — размер кадра с ТЕКУЩИМ `id` и завершающим LF и предел кадра
  *  (`{actual,max}`); `fits` ВЫВОДИТСЯ из `measure` (`actual <= max`); `fitsWorstCase` — с действительно максимальным экранированием допустимого `id`
  *  (128 экранируемых символов). Бинарный поиск страниц проверяет И `fits`, И `fitsWorstCase`. Создаёт RPC-слой. Допущение: `measure`,
  *  `fits` и `fitsWorstCase` — монотонный измеритель размера на ОДНОМ и том же сериализаторе RPC (`serializeFrameLine`): больший результат не даёт меньший размер,
  *  экранирование не зависит от позиции в кадре, `fitsWorstCase` не мягче `fits`. Исполнитель и пагинатор опираются на это допущение при бинарном поиске страниц. @module src/kernel/shared.ts */
 export interface FrameContext {
-  readonly measure: (result: ToolResult) => { readonly actual: number; readonly max: number };
+  /** Принимает и `FrameLimitProbe` (только `rpc-tools`, чтобы узнать предел кадра): измеритель, читающий `content[0]`, обязан различать маркер (по идентичности константы `LIMIT_PROBE`). */
+  readonly measure: (result: ToolResult | FrameLimitProbe) => { readonly actual: number; readonly max: number };
   readonly fits: (result: ToolResult) => boolean;
   readonly fitsWorstCase: (result: ToolResult) => boolean;
 }
@@ -884,5 +891,7 @@ export declare function reportLaunchFailure(error: unknown, host: Pick<Bootstrap
 /** Отказ запуска: `LaunchRefusal` → код выхода 2 с фиксированной причиной (код и имя флага, без значения); неизвестные исключения → 1; авария stdio → 4.
  *  Связывание: профиль → выбор → лимиты, транспорт, RefStore, Pager и исполнитель (один набор) → stdio. Вызывается из `src/server.ts` для режимов
  *  `help|preview|serve`; никто из модулей ядра не импортирует `bootstrap`. @module src/kernel/bootstrap.ts */
-export declare function bootstrap(launch: LaunchResult, host: BootstrapHost): Promise<ExitCode>;
+export declare function bootstrap(launch: LaunchResult, host: BootstrapHost, options?: BootstrapTestOptions): Promise<ExitCode>;
+/** Только для внутрипроцессных тестов кадра `tools/call` (из argv, MCP, окружения и настроек не задаётся): `preflightToolList: false` отключает предзапуск проверки листинга `tools/list` (по умолчанию `true`). */
+export interface BootstrapTestOptions { readonly preflightToolList?: boolean }
 

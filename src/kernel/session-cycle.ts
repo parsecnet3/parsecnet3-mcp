@@ -56,8 +56,7 @@ export type Exchange =
  */
 export async function exchange(deps: Pick<SessionDeps, 'bindingFor' | 'budgets' | 'post' | 'now'>, op: Operation, fields: readonly ResolvedField[], phase: 'open' | 'method' | 'close', timeoutIndex: 0 | 1 | 2): Promise<Exchange> {
   let request: SoapRequest;
-  // `as`: пока soap.ts не типизирован, выведенный тип Request расширяет `version` до string; по контракту (encodeSoap → Request) значение — одна из двух ветвей.
-  try { request = encodeSoap(deps.bindingFor(op), fields, soapBudget(deps.budgets)) as SoapRequest; } catch (error) { return { kind: 'error', error, sent: false }; }
+  try { request = encodeSoap(deps.bindingFor(op), fields, soapBudget(deps.budgets)); } catch (error) { return { kind: 'error', error, sent: false }; }
   let reply: HttpReply;
   try { reply = await deps.post(request, { phase, deadlineMs: deps.now() + deps.budgets['timeout-ms'][timeoutIndex] }); } catch (error) { return { kind: 'error', error, sent: !(error instanceof TransportFailure && error.delivery === 'not_sent') }; }
   try {

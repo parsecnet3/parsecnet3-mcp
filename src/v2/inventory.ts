@@ -5,9 +5,14 @@
 // Например, у оргдерева с субъектами домен не меняется, но вид данных учитывает субъектов.
 // История, оперативный поток и подписки — не справочные метаданные.
 // Неясную область или содержимое не угадываем; новые имена добавляются только вручную.
+import type { Risk } from '../../contracts/kernel.d.mts';
+
 export const SDK_RELEASE = '2026.09';
 
-export const SDK_OPERATIONS = Object.freeze([
+/** Строка базовой таблицы меток: имя WSDL, область, класс риска и одна метка вида данных. */
+export interface SdkOperationRow { readonly name: string; readonly domain: string; readonly risk: Risk; readonly data: string }
+
+export const SDK_OPERATIONS: readonly SdkOperationRow[] = Object.freeze(([
   // name, domain, risk, data
   ['ActivateVisitorRequest', 'visitor', 'write', 'visitor-request'],
   ['AddBioIdentifier', 'biometrics', 'write', 'biometrics'],
@@ -165,4 +170,4 @@ export const SDK_OPERATIONS = Object.freeze([
   ['SetScheduleFix', 'schedule', 'security', 'schedule'],
   ['UnblockPerson', 'person', 'security', 'access-policy'],
   ['ValidateExtraFieldValue', 'unknown', 'read', 'field-value'],
-].map(([name, domain, risk, data]) => Object.freeze({ name, domain, risk, data })));
+] satisfies readonly (readonly [name: string, domain: string, risk: Risk, data: string])[]).map(([name, domain, risk, data]) => Object.freeze({ name, domain, risk, data })));

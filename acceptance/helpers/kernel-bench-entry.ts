@@ -4,7 +4,7 @@
 // Параметры макета — переменная BENCH_OPTIONS (JSON): `fillers` — число инструментов-наполнителей листинга (по умолчанию 0). Двойник limits.ts подставляется, пока limits.ts — заглушка.
 // Двойник исполнителя: BenchPing — один POST через транспорт, ответ (статус, Content-Type, тело в base64 — оснастка не пропускает XML в stdio) выдаётся как есть; BenchBig — строка из n символов заданного вида с проверкой кадра.
 // Реквизиты и адреса в вывод не попадают: сообщения отказов фиксированные, предпросмотр не отражает адрес.
-import type { Executor, FrozenSelection, HttpReply, JsonObject, KernelConfig, LaunchResult, Operation, Registry, RpcTool, ToolResult } from '../../contracts/kernel.d.mts';
+import type { Executor, FrozenSelection, JsonObject, KernelConfig, LaunchResult, Operation, Registry, Revision, RevisionRow, RpcTool, ToolResult } from '../../contracts/kernel.d.mts';
 import { installLimitsDouble } from '../../test/helpers/limits-hook.ts';
 
 installLimitsDouble();
@@ -34,10 +34,10 @@ const L0_NAMES = ['OpenSession', 'OpenSessionWithInLocale', 'ContinueSession', '
 const BEFORE_L0 = registryWithoutLicenseRegister.map(({ operation, ...entry }) => (L0_NAMES.includes(entry.name) ? Object.freeze(entry) : Object.freeze({ ...entry, ...(operation === undefined ? {} : { operation }) })));
 const BENCH_REGISTRY: Registry = Object.freeze([...BEFORE_L0, SYNTHETIC_S2]);
 // Редакция-двойник: все имена макета в одной области (макет проверяет выбор на реестре, а не селекторы SDK).
-const REVISION = Object.freeze({ catalog: '2026.09', sha256: 'e'.repeat(64), rowFor: () => ({ domain: 'bench', risk: 'read', data: ['bench'] }), names: () => BENCH_REGISTRY.map((entry) => entry.name) });
+const REVISION: Revision = Object.freeze({ catalog: '2026.09', sha256: 'e'.repeat(64), rowFor: (): RevisionRow => ({ domain: 'bench', risk: 'read', data: ['bench'] }), names: () => BENCH_REGISTRY.map((entry) => entry.name) });
 async function launchOrExit(): Promise<LaunchResult | null> {
   try {
-    return await parseLaunch(process.argv.slice(2), process.env, readConfigFile, readCaFile) as LaunchResult;   // `as`: parseLaunch ещё не типизирован; контракт возвращает LaunchResult
+    return await parseLaunch(process.argv.slice(2), process.env, readConfigFile, readCaFile);
   } catch (error) {
     if (error instanceof LaunchRefusal) { err(describeRefusal(error)); exit(2); } else { err('Внутренняя ошибка MCP'); exit(1); }
     return null;
@@ -46,7 +46,7 @@ async function launchOrExit(): Promise<LaunchResult | null> {
 
 function selectOrExit(config: KernelConfig, serve: boolean): FrozenSelection | null {
   try {
-    const selection = compilePolicy(config, BENCH_REGISTRY, REVISION) as FrozenSelection;   // `as`: compilePolicy ещё не типизирован; контракт возвращает FrozenSelection
+    const selection = compilePolicy(config, BENCH_REGISTRY, REVISION);
     if (serve) { assertSelectionServable(selection, config); assertSelectionPin(selection, config); assertLaunchFit(config, selection, BENCH_REGISTRY); }
     return selection;
   } catch (error) {
@@ -81,7 +81,7 @@ function buildTools(config: KernelConfig) {
     const request = version === '1.1' ? { version, contentType: 'text/xml; charset=utf-8', soapAction: `"${NS}/GetVersion"`, body }
       : { version, contentType: `application/soap+xml; charset=utf-8; action="${NS}/GetVersion"`, soapAction: null, body };
     try {
-      const reply = await post(request, { phase: 'method', deadlineMs: performance.now() + ((args as BenchArgs).timeoutMs ?? budgets['timeout-ms'][1]) }) as HttpReply;   // `as`: createTransport ещё не типизирован; контракт возвращает Post с ответом HttpReply
+      const reply = await post(request, { phase: 'method', deadlineMs: performance.now() + ((args as BenchArgs).timeoutMs ?? budgets['timeout-ms'][1]) });
       return wrap({ operation: op.name, data: { status: reply.status, contentType: reply.contentType, base64: Buffer.from(reply.body).toString('base64') }, mcp: {} });
     } catch (error) {
       if (!(error instanceof TransportFailure)) throw error;
@@ -121,7 +121,7 @@ if (launch !== null) {
   } else if ((served = selectOrExit(launch.config, true)) !== null) {
     for (const warning of launchWarnings(launch.config, served)) err(warning);
     const rpc = createRpc(launch.config);
-    const outcome = await serveStdio({ input: process.stdin, output: process.stdout, handleLine: rpc.handleLine, oversize: rpc.oversize, internalError: rpc.internalError, maxLineBytes: launch.config.budgets['max-input-bytes'] }) as { ok: boolean };   // `as`: serveStdio ещё не типизирован
+    const outcome = await serveStdio({ input: process.stdin, output: process.stdout, handleLine: rpc.handleLine, oversize: rpc.oversize, internalError: rpc.internalError, maxLineBytes: launch.config.budgets['max-input-bytes'] });
     exit(outcome.ok ? 0 : 4);
   }
 }
