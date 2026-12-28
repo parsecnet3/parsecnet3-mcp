@@ -163,6 +163,13 @@ const INVALID: Record<string, [source: string, expected: RegExp]> = {
   'warnings written as a method with the hidden any behind an alias of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings(_data: unknown, args: Parsed) { return typeof args.missing === 'string' ? [] : []; },`), /not the type of the contract/],
   'warnings (a function expression) with the hidden any behind an alias of another file': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} warnings: function (_data: unknown, args: Parsed) { return typeof args.missing === 'string' ? [] : []; },`), /not the type of the contract/],
   'the predicate with a parameter that is not the type of the contract': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ captureValueReceipt(fields) { void fields; return (data: Parsed) => data !== null; } }),`), /not the type of the contract/],
+  'check with __proto__ that brings an inherited result with a parameter outside the whitelist': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ __proto__: { result: (data: Parsed) => { void data; } }, input: (args: object) => { void args; } }),`), /key in `check` that is not one of its callbacks/],
+  'check with the key __proto__ as a string': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ '__proto__': { result: (data: Parsed) => { void data; } }, input: (args: object) => { void args; } }),`), /key in `check` that is not one of its callbacks/],
+  'check with the key __proto__ as a computed string': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ ['__proto__']: { result: (data: Parsed) => { void data; } }, input: (args: object) => { void args; } }),`), /key in `check` that is not one of its callbacks/],
+  'check with the key __proto__ as a shorthand': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ __proto__, input: (args: object) => { void args; } }),`).replace(HEAD, `${HEAD}const __proto__ = { result: (data: unknown) => { void data; } };\n`), /key in `check` that is not one of its callbacks/],
+  'check with a key of another name': [declaration(`${LABELS} ...S1_READ, ${READ_TAIL} check: Object.freeze({ input: (args: object) => { void args; }, extra: 1 }),`), /key in `check` that is not one of its callbacks|extra/],
+  'the declaration with the key __proto__': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} __proto__: { warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) },`), /key `__proto__` in the declaration/],
+  'the declaration with the key __proto__ as a string': [withSupport(`${LABELS} ...S1_READ, ${READ_TAIL} '__proto__': { warnings: (_data: unknown, args: Parsed) => (typeof args.missing === 'string' ? [] : []) },`), /key `__proto__` in the declaration/],
   'an opener spread after labels that omit the data': [declaration(`name: 'Probe', titleStem: 'Probe', description: 'Probe.', domain: 'probe', ...sessionOpen('Probe', []),`), /data/],
 };
 
@@ -294,6 +301,7 @@ function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts
   for (const property of literal.properties) {
     if (ts.isSpreadAssignment(property)) { profile(property.expression); continue; }
     const name = keyName(property);
+    if (name === '__proto__') problems.push(`the key \`__proto__\` in the declaration (it would put an inherited callback): ${property.getText(file)}`);
     if (name === 'warnings') callback(property, contractOf('Warnings'), 'warnings');
     if (name !== 'check') continue;
     const checks = ts.isPropertyAssignment(property) ? objectOf(frozen(property.initializer) ?? property.initializer, undefined) : undefined;
@@ -301,7 +309,11 @@ function callbackProblems(program: ts.Program, checker: ts.TypeChecker, file: ts
     for (const entry of checks.properties) {
       if (ts.isSpreadAssignment(entry)) { problems.push(`a spread in \`check\`: ${entry.getText(file)}`); continue; }
       const entryName = keyName(entry);
-      if (entryName !== undefined && CHECK_CALLBACKS.includes(entryName)) callback(entry, propertyOf(contractOf('Checks'), entryName), `check.${entryName}`);
+      if (entryName === undefined) continue;
+      // Only the three callbacks may stand in `check`: a key of another name (`__proto__` above all, which the compiler does not take for an excess key, and which puts an inherited callback that
+      // the executor reads without a check of its own) is refused, in whatever way it is written.
+      if (!CHECK_CALLBACKS.includes(entryName)) { problems.push(`a key in \`check\` that is not one of its callbacks (${CHECK_CALLBACKS.join(', ')}): ${entry.getText(file)}`); continue; }
+      callback(entry, propertyOf(contractOf('Checks'), entryName), `check.${entryName}`);
     }
   }
   return problems;
