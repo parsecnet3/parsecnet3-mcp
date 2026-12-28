@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements ClosePersonEditingSession and ClosePersonEditingSessionResponse, types guid; reference docs/en/reference/ClosePersonEditingSession.md and docs/ru/reference/ClosePersonEditingSession.md.
 // Вместо `personEditSessionID` — обязательная `personEditRef`; операторский сеанс не открывается и в запросе не передаётся. Только полная квитанция (корректный пустой ответ) снимает ссылку; закрытия «за пользователя» нет.
 
-import { GUID, PERSON_EDIT_REF, S3_CLOSE, field, record } from './declare.ts';
+import { type Declaration, GUID, PERSON_EDIT_REF, S3_CLOSE, field, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'ClosePersonEditingSession',
@@ -19,4 +19,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'emptyReceipt',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'close', kind: 'personEdit' }),
-});
+} satisfies Declaration);

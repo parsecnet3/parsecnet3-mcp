@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CreateAccessSchedule and CreateAccessScheduleResponse, types BaseObject, ScheduleDay, ArrayOfTimeInterval, TimeInterval, Schedule, AccessSchedule, GuidResult, BaseResult, ArrayOfScheduleDay, guid; reference docs/en/reference/CreateAccessSchedule.md and docs/ru/reference/CreateAccessSchedule.md.
 // Результат — GuidResult (Result, ErrorMessage?, Value): Value обязателен по WSDL; Result≠0 — отказ службы; без квитанции исход неизвестен. Правила недельных расписаний (PDF) служба применяет сама: MCP их не проверяет.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CreateAccessSchedule',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CreateAccessSchedule', [SESSION_ID, field('schedule', q('AccessSchedule'), { min: 0 }), field('days', q('ArrayOfScheduleDay'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

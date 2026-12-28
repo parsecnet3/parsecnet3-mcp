@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements AddBioIdentifier and AddBioIdentifierResponse, types BaseObject, GuidResult, BaseResult, BioIdentifier, guid; reference docs/en/reference/AddBioIdentifier.md and docs/ru/reference/AddBioIdentifier.md.
 // Биометрический шаблон — особо чувствительные данные: MCP не пишет значение в stderr, журналы и собственные ошибки (данные ответа службы выдаются по настройкам защиты), большой вход не дробится (отказ по входному бюджету до сети). Без квитанции исход неизвестен; откат MCP не выполняет.
 
-import { S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, S1_WRITE, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'AddBioIdentifier',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('AddBioIdentifier', [SESSION_ID, field('bioIdentifier', q('BioIdentifier'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

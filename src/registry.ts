@@ -11,7 +11,7 @@
 // объявления в WSDL, без дублей. Производные типы, не названные в запросе/ответе, сюда не входят (их даёт библиотека типов, WSDL_TYPES).
 // `[]` значит «именованных деклараций нет». Имя элемента запроса равно имени операции, элемента ответа — `<имя>Response`.
 
-import type { L0Entry, Registry, RegistryEntry, WsdlSpec } from '../contracts/kernel.d.mts';
+import type { L0Entry, OperationDeclaration, Registry, RegistryEntry, WsdlSpec } from '../contracts/kernel.d.mts';
 import { DECLARATIONS } from './operations/index.ts';
 import { bindOperation } from './operations/bind.ts';
 
@@ -196,7 +196,8 @@ function entry([name, types]: Row): RegistryEntry {
   return Object.freeze({
     name,
     wsdl,
-    ...(DECLARED.has(name) ? { operation: bindOperation(DECLARED.get(name)!, wsdl) } : {}),
+    // transitional: operations (until the operation modules are typed, the slices O1-O3, the declarations of the index have the callbacks of the untyped modules; typed modules are held by `satisfies Declaration`)
+    ...(DECLARED.has(name) ? { operation: bindOperation(DECLARED.get(name)! as OperationDeclaration, wsdl) } : {}),
   });
 }
 

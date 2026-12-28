@@ -8,7 +8,7 @@ import { GUID, S1_READ, SESSION_ID, field, q, wire } from '../../src/operations/
 import { REGISTRY } from '../../src/registry.ts';
 
 // Образцы по WSDL: ответы GetOrgUnitSubItems и GetPersonScheduleFixes.
-const samples = new Map([
+const samples = new Map<string, readonly [arg: string, resultType: string]>([
   ['GetOrgUnitSubItems', ['orgUnitID', 'ArrayOfBaseObject']],
   ['GetPersonScheduleFixes', ['personID', 'ArrayOfPersonScheduleFix']],
 ]);
@@ -23,7 +23,7 @@ function profileRegistry(profile: string | undefined) {
     const { domain, data } = REVISION.rowFor(entry.name)!;   // `!`: имя взято из реестра; пустой ответ дал бы то же TypeError при разборе
     const op = bindOperation({
       name: entry.name, titleStem: 'Образец чтения', description: 'Синтетическое определение для проверки листинга.',
-      domain, data, ...S1_READ,
+      domain: domain!, data, ...S1_READ,   // `!` у domain: kernel/revision.ts ещё не типизирован (выведено `string | undefined`); метка области есть у каждой строки редакции
       ...wire(entry.name, [SESSION_ID, field(arg, GUID)], q(resultType)),
       resultPolicy: 'value', paging: 'local',
     }, entry.wsdl);

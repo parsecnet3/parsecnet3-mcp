@@ -239,6 +239,15 @@ export type OperationSpec =
     readonly titleStem: string; readonly wsdl: WsdlSpec; readonly codecs: CodecTable;
   };
 
+/** Данные модуля операции (`src/operations/<ИмяWSDL>.ts`): `OperationSpec` без `wsdl` и `codecs`. Диапазоны WSDL подставляет реестр из собственной записи, общую таблицу
+ *  кодеков — `bindOperation`. Строгая форма (по классам сеанса, эффекту, политике результата) — `Declaration` модуля `src/operations/declare.ts`; она присваиваема этому типу. */
+export type OperationDeclaration = Omit<OperationSpec, "wsdl" | "codecs">;
+/** @module src/operations/bind.ts. Единая таблица кодеков процесса (операции, внутренние Open/Close и сеанс используют именно её) и привязка декларации к записи реестра. */
+export declare const WSDL_CODECS: CodecTable;
+export declare function bindOperation(declaration: OperationDeclaration, wsdl: WsdlSpec): Readonly<Operation>;
+/** @module src/operations/index.ts. Декларации всех операций, по алфавиту имён. */
+export declare const DECLARATIONS: readonly OperationDeclaration[];
+
 // ───────────────────────── §2/§7. Реестр, редакция ─────────────────────────
 
 /** Описание операции в WSDL; общая часть `Operation.wsdl` и записи реестра. Ссылки символические — по именам объявлений WSDL, не по расположению в файле.

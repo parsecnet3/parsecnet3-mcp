@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CloseEventHistorySession and CloseEventHistorySessionResponse, types guid; reference docs/en/reference/CloseEventHistorySession.md and docs/ru/reference/CloseEventHistorySession.md.
 // Подтверждённое закрытие (корректный пустой ответ) инвалидирует `reportRef`; без подтверждения ссылка сохраняется, исход unknown, повторов нет. Закрытие отчёта «за пользователя» запрещено.
 
-import { REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, record } from './declare.ts';
+import { type Declaration, REPORT_ID, REPORT_REF, S2_READ, SESSION_ID, record } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CloseEventHistorySession',
@@ -20,4 +20,4 @@ export const declaration = Object.freeze({
   resultPolicy: 'emptyReceipt',
   paging: 'none',
   lifecycle: Object.freeze({ action: 'close', kind: 'report' }),
-});
+} satisfies Declaration);

@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements AddSubAccessGroup and AddSubAccessGroupResponse, types GuidResult, BaseResult, ArrayOfGuid, guid; reference docs/en/reference/AddSubAccessGroup.md and docs/ru/reference/AddSubAccessGroup.md.
 // accessGroupID и scheduleID обязательны, territories необязателен (пропуск ≠ []). По PDF территория, уже входящая в другую подгруппу той же группы, удаляется оттуда службой; MCP до и после вызова группу не читает и не откатывает.
 
-import { GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'AddSubAccessGroup',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('AddSubAccessGroup', [SESSION_ID, field('accessGroupID', GUID), field('scheduleID', GUID), field('territories', q('ArrayOfGuid'), { min: 0 })], q('GuidResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);

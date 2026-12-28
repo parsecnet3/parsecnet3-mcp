@@ -3,7 +3,7 @@
 // Consumes: operations/declare.ts. Contract: WSDL elements CloseVisitorRequest and CloseVisitorRequestResponse, types BaseResult, guid; reference docs/en/reference/CloseVisitorRequest.md and docs/ru/reference/CloseVisitorRequest.md.
 // Результат объявлен BaseResult; Result≠0 — отказ службы; без квитанции исход неизвестен. MCP не откатывает вызов и не читает заявку до и после него.
 
-import { GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
+import { type Declaration, GUID, S1_SECURITY, SESSION_ID, field, q, wire } from './declare.ts';
 
 export const declaration = Object.freeze({
   name: 'CloseVisitorRequest',
@@ -15,4 +15,4 @@ export const declaration = Object.freeze({
   ...wire('CloseVisitorRequest', [SESSION_ID, field('requestID', GUID)], q('BaseResult')),
   resultPolicy: 'baseResult',
   paging: 'none',
-});
+} satisfies Declaration);
