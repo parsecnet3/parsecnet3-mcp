@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # The full history (fetch-depth: 0) brings every branch, so `origin/<base branch>` exists for the sign-off check.
+      # The full history (fetch-depth: 0) brings every branch, so `refs/remotes/origin/<base branch>` exists for the sign-off check and for the ratchet.
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,12 +31,13 @@ jobs:
           package-manager-cache: false
       - name: Audit the tree, required files and generated pages
         run: node scripts/release-check.ts --skip-tests
+      # The base is the FULL remote-tracking reference: a tag named `origin/<branch>` would win over the short name `origin/<branch>` and could move the base (the script accepts a short name only for a manual run).
       - name: DCO sign-off
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.sha }}
-        run: node scripts/check-dco.ts "origin/${BASE_REF}" "${HEAD_SHA}"
+        run: node scripts/check-dco.ts "refs/remotes/origin/${BASE_REF}" "${HEAD_SHA}"
       # The typing backlog only shrinks: the list of the pull request must be a subset of the list of the target branch (an entry removed earlier cannot come back).
       # The base is the FULL remote-tracking reference: a tag named `origin/<branch>` would win over the short name `origin/<branch>`, and the script accepts no short name.
       - name: Typing backlog ratchet

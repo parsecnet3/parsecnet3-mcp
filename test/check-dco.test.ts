@@ -21,6 +21,8 @@ interface Sandbox {
   readonly dco: (...args: string[]) => SpawnSyncReturns<string>;
   /** One commit with exactly this message (verbatim: no clean-up of blank lines, spaces or CR) on top of the current branch. */
   readonly commit: (message: string | Buffer) => void;
+  /** One commit whose message is exactly these bytes: the commit object is written by `git hash-object` (no message clean-up, no re-encoding) and the branch is moved to it; `shown` is what `git show --format=%B` prints for it. */
+  readonly rawCommit: (message: Buffer) => { readonly id: string; readonly object: Buffer; readonly shown: Buffer };
 }
 
 /** A skipped test says why in its own line of the report. */
@@ -40,8 +42,22 @@ async function sandbox(prefix: string): Promise<Sandbox | null> {
     const made = git('commit', '--allow-empty', '--quiet', '--cleanup=verbatim', '-F', file);
     assert.equal(made.status, 0, made.stderr);
   };
+  const bytes = (args: string[], input?: Buffer): Buffer => {
+    const run = spawnSync('git', args, { cwd: repo, env, input });
+    assert.equal(run.status, 0, String(run.stderr));
+    return run.stdout;
+  };
+  const rawCommit = (message: Buffer): { id: string; object: Buffer; shown: Buffer } => {
+    const tree = git('rev-parse', 'HEAD^{tree}').stdout.trim();
+    const parent = git('rev-parse', 'HEAD').stdout.trim();
+    const stamp = '1700000000 +0000';
+    const header = ['tree ' + tree, 'parent ' + parent, 'author Tester <tester@example.com> ' + stamp, 'committer Tester <tester@example.com> ' + stamp, '', ''].join('\n');
+    const id = bytes(['hash-object', '-t', 'commit', '-w', '--stdin'], Buffer.concat([Buffer.from(header), message])).toString('latin1').trim();
+    assert.equal(git('update-ref', 'HEAD', id).status, 0);
+    return { id, object: bytes(['cat-file', 'commit', id]), shown: bytes(['show', '-s', '--format=%B', id]) };
+  };
   if (git('init', '--quiet', '-b', 'main').status !== 0) { removeTempDir(dir); return null; }
-  return { dir, repo, git, dco, commit };
+  return { dir, repo, git, dco, commit, rawCommit };
 }
 
 test('check-dco: the rule of the closing trailer block, line by line (no repository needed)', () => {
@@ -117,7 +133,7 @@ const UNICODE_SPACES: Readonly<Record<string, string>> = {
 // Characters that look like spaces but are not white space there: the no-break spaces, the zero-width and format characters, the next line, the emoji (outside the BMP) and a byte-order mark.
 const NOT_SPACES: Readonly<Record<string, string>> = {
   'U+00A0 no-break space': '\u00a0', 'U+2007 figure space': '\u2007', 'U+202F narrow no-break space': '\u202f', 'U+0085 next line': '\u0085', 'U+180E mongolian vowel separator': '\u180e',
-  'U+200B zero width space': '\u200b', 'U+2060 word joiner': '\u2060', 'U+FEFF byte order mark': '\ufeff', 'U+FFFD replacement character (an invalid byte)': '\ufffd', 'U+1F600 emoji': '\u{1F600}',
+  'U+200B zero width space': '\u200b', 'U+2060 word joiner': '\u2060', 'U+FEFF byte order mark': '\ufeff', 'U+FFFD replacement character (a real character of the message, EF BF BD)': '\ufffd', 'U+1F600 emoji': '\u{1F600}',
 };
 
 test('check-dco: Unicode separators are white space, no-break spaces and format characters are not (the rule of a UTF-8 locale; no repository needed)', () => {
@@ -147,6 +163,43 @@ test('check-dco: Unicode separators are white space, no-break spaces and format 
     assert.equal(hasSignoff(`fix: a\n\nCo-authored-by: Anna\n${character}continued\n${SIGN}\n`), false, `${name}: an indent is not a continuation`);
     assert.equal(hasSignoff(`fix: a\n\nCo-authored-by:${character}Anna <anna@example.com>\n${SIGN}\n`), false, `${name}: not a separator inside a trailer`);
   }
+});
+
+test('check-dco: a message of bytes: valid UTF-8 as a text; a stray byte in the trailer block refuses the block, elsewhere it does not matter; NUL bytes are dropped (no repository needed)', () => {
+  const bytes = (...parts: (string | readonly number[])[]): Buffer => Buffer.concat(parts.map((part) => (typeof part === 'string' ? Buffer.from(part) : Buffer.from(part))));
+  // The same answer for the bytes of a text as for the text.
+  for (const text of [`fix: a\n\n${SIGN}\n`, 'fix: a\n\nSigned-off-by: Иван Петров <ivan@example.com>\n', 'fix: a\r\n\r\nbody\r\n\r\nSigned-off-by: Ivan <ivan@example.com>\r\n', `fix: a\n\n${SIGN}\n\nprose\n`,
+    'fix: a\n\nSigned-off-by: Ivan <iv\u2003an@example.com>\n', 'fix: a\n\nSigned-off-by: Iv\ufffdan <ivan@example.com>\n', 'fix: a\n', '', `fix: a\n\n${SIGN}\n\n\n`, `fix: a\n\n${SIGN}   \n\n`]) {
+    assert.equal(hasSignoff(Buffer.from(text)), hasSignoff(text), JSON.stringify(text));
+  }
+  const stray = [0xff, 0xfe];
+  for (const [name, message] of Object.entries({
+    'in the name': bytes('fix: a\n\nSigned-off-by: Iv', stray, 'an <ivan@example.com>\n'),
+    'in the address': bytes('fix: a\n\nSigned-off-by: Ivan <iv', stray, 'an@example.com>\n'),
+    'in the domain': bytes('fix: a\n\nSigned-off-by: Ivan <ivan@exam', stray, 'ple.com>\n'),
+    'after the address': bytes(`fix: a\n\n${SIGN}`, stray, '\n'),
+    'before the key': bytes('fix: a\n\n', stray, `Co-authored-by: Anna <anna@example.com>\n${SIGN}\n`),
+    'in another trailer': bytes('fix: a\n\nCo-authored-by: An', stray, `na <anna@example.com>\n${SIGN}\n`),
+    'in a continuation line': bytes('fix: a\n\nCo-authored-by: Anna\n  con', stray, `tinued\n${SIGN}\n`),
+    'a lone continuation byte': bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0x80], 'an@example.com>\n'),
+    'a truncated sequence at the end of the line': bytes('fix: a\n\nSigned-off-by: Ivan <ivan@example.com>', [0xe2, 0x82], '\n'),
+    'an overlong sequence': bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xc0, 0xaf], 'an@example.com>\n'),
+    'an encoded surrogate': bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xed, 0xa0, 0x80], 'an@example.com>\n'),
+    'a code point beyond U+10FFFF': bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xf4, 0x90, 0x80, 0x80], 'an@example.com>\n'),
+    'a Latin-1 name': bytes('fix: a\n\nSigned-off-by: Ren', [0xe9], ' <rene@example.com>\n'),
+  })) assert.equal(hasSignoff(message), false, name);
+  // Outside the trailer block the bytes only keep the line from being blank: the sign-off stands.
+  assert.equal(hasSignoff(bytes('fix: bad ', stray, `\n\n${SIGN}\n`)), true, 'in the subject');
+  assert.equal(hasSignoff(bytes('fix: a\n\nbody ', stray, ` line\n\n${SIGN}\n`)), true, 'in the body');
+  assert.equal(hasSignoff(bytes('fix: a\n', stray, `\n${SIGN}\n`)), false, 'a line of stray bytes is not a blank line: the subject and the sign-off stay one paragraph');
+  assert.equal(hasSignoff(bytes('fix: a\n\nbody\n\n', stray, '\n')), false, 'no sign-off at all');
+  // Several valid sequences of every length are characters of a name; the no-break space as EF-less bytes C2 A0 is a character, not white space.
+  assert.equal(hasSignoff(bytes('fix: a\n\nSigned-off-by: ', [0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80], ' <x@example.com>\n')), true);
+  assert.equal(hasSignoff(bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xc2, 0xa0], 'an@example.com>\n')), true, 'U+00A0 as bytes');
+  // A NUL byte is dropped as a shell drops it: it neither breaks the line nor hides a stray byte beside it.
+  assert.equal(hasSignoff(bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0], 'an@example.com>\n')), true);
+  assert.equal(hasSignoff(bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0, ...stray, 0], 'an@example.com>\n')), false);
+  assert.equal(hasSignoff(bytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xe2, 0, 0x82, 0xac], 'an@example.com>\n')), true, 'a NUL between the bytes of one character: the character is whole again');
 });
 
 test('check-dco: a signed and an unsigned commit, a merge, an unknown base (scripts/check-dco.ts on a synthetic repository)', async (t) => {
@@ -209,7 +262,7 @@ test('check-dco: a signed and an unsigned commit, a merge, an unknown base (scri
 test('check-dco: the sign-off line in every form, on single commits; the exit codes 0, 1 and 2; the default arguments', async (t) => {
   const box = await sandbox('pn3-dco-form-');
   if (box === null) return skipWithReason(t, 'git is not available (git init failed); the forms of the sign-off line were not checked');
-  const { dir, git, dco, commit } = box;
+  const { dir, git, dco, commit, rawCommit } = box;
   try {
     commit(`chore: base\n\n${SIGN}\n`);
     git('branch', 'base');
@@ -273,11 +326,39 @@ test('check-dco: the sign-off line in every form, on single commits; the exit co
       assert.equal(result.status, 1, `${name}: ${result.stdout}${result.stderr}`);
       assert.match(result.stdout, /missing or invalid Signed-off-by: [0-9a-f]+ /, name);
     }
-    // A message is not required to be valid UTF-8: a name that is not valid UTF-8 is still a name, and a subject that is not valid UTF-8 is still named.
-    assert.equal(check(Buffer.concat([Buffer.from('fix: a\n\nSigned-off-by: Iv'), Buffer.from([0xff, 0xfe]), Buffer.from('an <ivan@example.com>\n')])).status, 0);
-    assert.equal(check(Buffer.concat([Buffer.from('fix: bad subject '), Buffer.from([0xff, 0xfe]), Buffer.from('\n')])).status, 1);
-    // The same rule on the whole path (git, the script, the bytes of the message): Unicode separators are white space, no-break spaces and invalid bytes are not.
+    // A message is not required to be valid UTF-8, but a line of the closing trailer block that is not valid UTF-8 is not a valid line of it (the bytes are NOT taken for characters of a name,
+    // an address or a value). The commit objects are written by `git hash-object`, so the bytes are exactly these: the test first shows that they reach `git show --format=%B`.
     const withBytes = (before: string, bytes: readonly number[], after: string): Buffer => Buffer.concat([Buffer.from(before), Buffer.from(bytes), Buffer.from(after)]);
+    const checkRaw = (message: Buffer, stray: readonly number[], label: string): SpawnSyncReturns<string> => {
+      assert.equal(git('checkout', '--quiet', '-B', 'case', 'base').status, 0);
+      const made = rawCommit(message);
+      assert.ok(made.object.includes(Buffer.from(stray)), `${label}: the stray bytes are in the commit object`);
+      assert.equal(git('config', 'i18n.logOutputEncoding').status, 1, `${label}: no output encoding is configured`);
+      assert.ok(made.shown.includes(Buffer.from(stray)), `${label}: the stray bytes reach the output of \`git show --format=%B\` unchanged`);
+      assert.ok(!made.shown.includes(Buffer.from([0xef, 0xbf, 0xbd])), `${label}: git did not replace them with U+FFFD`);
+      return dco('base', 'HEAD');
+    };
+    const stray = [0xff, 0xfe];
+    const invalidName = checkRaw(withBytes('fix: a\n\nSigned-off-by: Iv', stray, 'an <ivan@example.com>\n'), stray, 'in the name');
+    assert.equal(invalidName.status, 1, invalidName.stdout + invalidName.stderr);
+    assert.match(invalidName.stdout, /^missing or invalid Signed-off-by: [0-9a-f]+ fix: a\nSign off commits with: /);
+    assert.equal(invalidName.stderr, '');
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', stray, 'an@example.com>\n'), stray, 'in the address').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xff, 0xa0], 'an@example.com>\n'), [0xff, 0xa0], 'in the address, with the byte of the no-break space').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <ivan@example.com>', stray, '\n'), stray, 'after the address').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nCo-authored-by: An', stray, `na <anna@example.com>\n${SIGN}\n`), stray, 'in another trailer of the block').status, 1);
+    assert.equal(checkRaw(withBytes(`fix: a\n\nCo-authored-by: Anna\n  con`, stray, `tinued\n${SIGN}\n`), stray, 'in the continuation of a trailer').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xc2], ' an@example.com>\n'), [0xc2], 'a truncated sequence').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xc0, 0xaf], 'an@example.com>\n'), [0xc0, 0xaf], 'an overlong sequence').status, 1);
+    assert.equal(checkRaw(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xed, 0xa0, 0x80], 'an@example.com>\n'), [0xed, 0xa0, 0x80], 'an encoded surrogate').status, 1);
+    // Outside the closing block the bytes do not matter (the subject, the body, a line that is not a trailer): the sign-off still stands.
+    assert.equal(checkRaw(withBytes('fix: bad subject ', stray, `\n\n${SIGN}\n`), stray, 'in the subject').status, 0);
+    assert.equal(checkRaw(withBytes('fix: a\n\nbody ', stray, ` line\n\n${SIGN}\n`), stray, 'in the body').status, 0);
+    assert.equal(checkRaw(withBytes('fix: bad subject ', stray, '\n'), stray, 'in the subject, no sign-off at all').status, 1);
+    // Valid UTF-8 is accepted whatever it is, the replacement character that is really in the message (EF BF BD) included.
+    assert.equal(check('fix: a\n\nSigned-off-by: Iv\ufffdan <ivan@example.com>\n').status, 0);
+    assert.equal(check('fix: a\n\nSigned-off-by: Иван Петров <ivan@example.com>\n').status, 0);
+    // The same rule on the whole path (git, the script, the bytes of the message): Unicode separators are white space, no-break spaces are not.
     for (const [name, space] of [['U+2003 em space', '\u2003'], ['U+3000 ideographic space', '\u3000'], ['U+1680 ogham space mark', '\u1680'], ['U+2028 line separator', '\u2028']] as const) {
       assert.equal(check(`fix: a\n\nSigned-off-by: Ivan <iv${space}an@example.com>\n`).status, 1, `${name}: inside the address`);
       assert.equal(check(`fix: a\n\nSigned-off-by: ${space}Ivan <ivan@example.com>\n`).status, 1, `${name}: first in the name`);
@@ -290,8 +371,6 @@ test('check-dco: the sign-off line in every form, on single commits; the exit co
       assert.equal(check(`fix: a\n\nSigned-off-by: Ivan${character} <ivan@example.com>\n`).status, 0, `${name}: last in the name`);
       assert.equal(check(`fix: a\n${character}\n${SIGN}\n`).status, 1, `${name}: a line of its own is not a blank line`);
     }
-    assert.equal(check(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xff, 0xa0], 'an@example.com>\n')).status, 0, 'invalid UTF-8 bytes in the address are characters, not white space');
-    assert.equal(check(withBytes('fix: a\n\nSigned-off-by: Ivan <iv', [0xc2], ' an@example.com>\n')).status, 1, 'a truncated sequence does not hide the space that follows it');
     // An argument that is not passed takes the default; an argument passed empty is an error (code 2), never a default and never a pass.
     assert.equal(check(`fix: a\n\n${SIGN}\n`).status, 0);
     assert.equal(dco('base').status, 0, 'the head is HEAD by default');
@@ -310,7 +389,7 @@ test('check-dco: the sign-off line in every form, on single commits; the exit co
   } finally { removeTempDir(dir); }
 });
 
-test('check-dco: the references of the CI step: `origin/<base branch>` as a remote-tracking branch, the default base, a tag with the same short name', async (t) => {
+test('check-dco: the references of the CI step: the full `refs/remotes/origin/<base branch>` is exact and is not taken by a tag; the short name follows git; refusals', async (t) => {
   const box = await sandbox('pn3-dco-ci-');
   if (box === null) return skipWithReason(t, 'git is not available (git init failed); the references of the CI step were not checked');
   const { dir, git, dco, commit } = box;
@@ -326,17 +405,44 @@ test('check-dco: the references of the CI step: `origin/<base branch>` as a remo
     assert.equal(byDefault.status, 1, byDefault.stdout + byDefault.stderr);
     assert.match(byDefault.stdout, /fix: unsigned\n/);
     assert.match(byDefault.stdout, /--signoff origin\/main\)/);
-    const ci = dco('origin/main', head);
+    // The CI step: the FULL remote-tracking reference and the commit id of the head. The report is the one of the default run, but it names the reference that was passed.
+    const ci = dco('refs/remotes/origin/main', head);
     assert.equal(ci.status, 1, ci.stdout + ci.stderr);
-    assert.equal(ci.stdout, byDefault.stdout);
+    assert.match(ci.stdout, /^missing or invalid Signed-off-by: [0-9a-f]+ fix: unsigned\nSign off commits with: git commit -s --amend {2}\(or git rebase --signoff refs\/remotes\/origin\/main\);/);
+    assert.equal(ci.stderr, '');
+    assert.equal(dco('origin/main', head).status, 1, 'a manual run with the short name, no tag yet');
     // A range of the signed commit only passes; an empty range (the head is the base) passes.
     assert.equal(dco('HEAD~1', 'HEAD').status, 0);
     assert.equal(dco('HEAD', 'HEAD').status, 0);
-    // A tag named like the short remote-tracking name wins over it for git; the script follows git and does not hide the choice: the unsigned commit is outside the range of the tag.
-    assert.equal(git('tag', 'origin/main', 'HEAD~1').status, 0);
+    // The attack that the full reference closes: a tag named `origin/main` (pushed by whoever can push tags) wins over the short name for git, so the base moves to the tag and the unsigned commit
+    // is outside the range. The short name follows git (a manual run, the old behaviour); the full reference is not shadowed and finds the unsigned commit.
+    assert.equal(git('tag', 'origin/main', 'HEAD').status, 0);
     const shadowed = dco('origin/main', 'HEAD');
-    assert.equal(shadowed.status, 0, 'the tag `origin/main` points at the signed commit, the range holds only the signed head');
-    assert.equal(dco('refs/remotes/origin/main', 'HEAD').status, 1, 'the full reference is not shadowed');
+    assert.equal(shadowed.status, 0, 'the tag `origin/main` points at the head: the range is empty, the unsigned commit is not seen through the short name');
+    const full = dco('refs/remotes/origin/main', 'HEAD');
+    assert.equal(full.status, 1, 'the full reference is not shadowed by the tag');
+    assert.match(full.stdout, /fix: unsigned\n/);
+    // The tags with the names of the full reference itself: `refs/tags/refs/remotes/origin/main` is not the reference `refs/remotes/origin/main`, whichever commit it points at.
+    assert.equal(git('tag', 'refs/remotes/origin/main', 'HEAD').status, 0);
+    assert.equal(dco('refs/remotes/origin/main', 'HEAD').status, 1, 'a tag with the name of the full reference does not replace the branch');
+    // A full reference that exists only as a tag of that name is no reference: exit 2, never a pass (and never the tag taken for the base).
+    assert.equal(git('tag', 'refs/remotes/origin/ghost', 'HEAD').status, 0);
+    const ghost = dco('refs/remotes/origin/ghost', 'HEAD');
+    assert.equal(ghost.status, 2, ghost.stdout + ghost.stderr);
+    assert.equal(ghost.stderr, "DCO: cannot resolve the commit 'refs/remotes/origin/ghost'; fetch the base branch with its history (fetch-depth: 0)\n");
+    assert.equal(ghost.stdout, '');
+    // A full reference is the exact name, not a revision: a suffix, a missing reference and a reference that holds no commit are refused with the same code.
+    for (const base of ['refs/remotes/origin/main~1', 'refs/remotes/origin/main^{commit}', 'refs/remotes/origin/missing', 'refs/remotes/origin', 'refs/heads/nothing']) {
+      const refused = dco(base, 'HEAD');
+      assert.equal(refused.status, 2, `${base}: ${refused.stdout}${refused.stderr}`);
+      assert.doesNotMatch(refused.stdout, PASS);
+    }
+    // The head may be a full reference too, and so may a base that is a local branch or an annotated tag (an exact name that holds a commit under a tag object).
+    assert.equal(dco('refs/remotes/origin/main', 'refs/heads/main').status, 1);
+    assert.equal(git('tag', '-a', '-m', 'annotated', 'v-annotated', 'HEAD~1').status, 0);
+    assert.equal(dco('refs/tags/v-annotated', 'refs/heads/main').status, 0, 'the range after the annotated tag holds only the signed head');
+    assert.equal(git('update-ref', 'refs/remotes/origin/tree', 'HEAD^{tree}').status, 0);
+    assert.equal(dco('refs/remotes/origin/tree', 'HEAD').status, 2, 'a reference that names a tree is not a commit');
     // Another directory that is not a repository: the range cannot be used.
     const plain = mkdirInside(dir, 'plain');
     writeInside(dir, 'plain/x.txt', 'x');

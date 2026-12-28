@@ -589,7 +589,8 @@ test('ci.yml: задачи hygiene и checks, push только в main, дей�
   assert.match(hygiene, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
   assert.match(hygiene, /node-version: '26\.14\.0'/);
   assert.match(hygiene, /run: node scripts\/release-check\.ts --skip-tests\n/);
-  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-dco\.ts "origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
+  assert.match(hygiene, / {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-dco\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n/);
+  assert.doesNotMatch(hygiene, /check-dco\.ts "origin\//, 'the base is a full reference, never the short name that a tag can take');
   assert.equal((hygiene.match(/check-dco/g) ?? []).length, 1);
   // The ratchet of the typing backlog: the last step of the job, after the sign-off, for pull requests only, the references through `env` and never inside the command.
   assert.match(hygiene, /(?:^|\n) {6}- name: Typing backlog ratchet\n {8}if: github\.event_name == 'pull_request'\n {8}env:\n {10}BASE_REF: \$\{\{ github\.base_ref \}\}\n {10}HEAD_SHA: \$\{\{ github\.sha \}\}\n {8}run: node scripts\/check-backlog-ratchet\.ts "refs\/remotes\/origin\/\$\{BASE_REF\}" "\$\{HEAD_SHA\}"\n\s*$/);
