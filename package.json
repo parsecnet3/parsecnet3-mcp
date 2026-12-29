@@ -1,6 +1,6 @@
 {
   "name": "parsecnet3-local-mcp",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "private": true,
   "description": "Independent local MCP server for the ParsecNET 3 integration SDK. Not affiliated with the manufacturer.",
   "keywords": ["mcp", "parsecnet", "parsecnet3", "access-control", "soap", "stdio"],
